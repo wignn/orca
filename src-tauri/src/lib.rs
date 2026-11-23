@@ -497,6 +497,73 @@ async fn pia_start_realtime(
     Ok(())
 }
 
+#[derive(Deserialize, Debug)]
+pub struct NativeHttpRequest {
+    pub url: String,
+    pub method: Option<String>,
+    pub headers: Option<std::collections::HashMap<String, String>>,
+    pub body: Option<String>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct NativeHttpResponse {
+    pub status: u16,
+    pub headers: std::collections::HashMap<String, String>,
+    pub body: String,
+}
+
+#[tauri::command]
+async fn native_http_request(req: NativeHttpRequest) -> Result<NativeHttpResponse, String> {
+    let method = match req.method.as_deref().unwrap_or("GET").to_uppercase().as_str() {
+        "POST" => reqwest::Method::POST,
+        "PUT" => reqwest::Method::PUT,
+        "DELETE" => reqwest::Method::DELETE,
+        "PATCH" => reqwest::Method::PATCH,
+        "HEAD" => reqwest::Method::HEAD,
+        _ => reqwest::Method::GET,
+    };
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut request_builder = client.request(method, &req.url);
+
+    if let Some(headers) = req.headers {
+        for (k, v) in headers {
+            if let (Ok(name), Ok(val)) = (
+                reqwest::header::HeaderName::from_bytes(k.as_bytes()),
+                reqwest::header::HeaderValue::from_str(&v),
+            ) {
+                request_builder = request_builder.header(name, val);
+            }
+        }
+    }
+
+    if let Some(body) = req.body {
+        request_builder = request_builder.body(body);
+    }
+
+    let response = request_builder.send().await.map_err(|e| e.to_string())?;
+    let status = response.status().as_u16();
+
+    let mut response_headers = std::collections::HashMap::new();
+    for (k, v) in response.headers() {
+        if let Ok(val) = v.to_str() {
+            response_headers.insert(k.to_string(), val.to_string());
+        }
+    }
+
+    let body = response.text().await.map_err(|e| e.to_string())?;
+
+    Ok(NativeHttpResponse {
+        status,
+        headers: response_headers,
+        body,
+    })
+}
+
 #[tauri::command]
 async fn pia_subscribe_symbols(symbols: Vec<String>) -> Result<(), String> {
     if let Some(sender) = SUB_SENDER.lock().await.as_ref() {
@@ -532,6 +599,7 @@ pub fn run() {
             load_credentials,
             load_db,
             save_db,
+            native_http_request,
             kronos::kronos_initialize,
             kronos::kronos_forecast,
             kronos::kronos_status
