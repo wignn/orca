@@ -572,6 +572,14 @@ async fn pia_subscribe_symbols(symbols: Vec<String>) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+fn app_exit(app_handle: tauri::AppHandle) {
+    if let Some(runtime) = app_handle.try_state::<std::sync::Arc<kronos::KronosRuntime>>() {
+        runtime.shutdown();
+    }
+    app_handle.exit(0);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -579,6 +587,7 @@ pub fn run() {
         .manage(std::sync::Arc::new(kronos::KronosRuntime::default()))
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
+            app_exit,
             auth_status,
             save_credentials,
             google_login,

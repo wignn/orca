@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../lib/store";
 
 export function TitleBar(): React.JSX.Element | null {
@@ -55,15 +56,37 @@ export function TitleBar(): React.JSX.Element | null {
           await (window as any).api.system.closeApp();
           return;
         }
-        await getCurrentWindow().destroy();
-        return;
+        try {
+          await invoke("app_exit");
+          return;
+        } catch {}
+        try {
+          await getCurrentWindow().destroy();
+          return;
+        } catch {}
+        await getCurrentWindow().close();
       }
     } catch (e) {
       console.error("Close error:", e);
       try {
-        await getCurrentWindow().destroy();
-      } catch {
-        window.close();
+        await invoke("app_exit");
+      } catch {}
+    }
+  };
+
+  const handleMouseDown = async (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest(".orca-titlebar-controls")) {
+      return;
+    }
+
+    if (e.detail === 2) {
+      await handleToggleMaximize();
+    } else if (isTauri) {
+      try {
+        await getCurrentWindow().startDragging();
+      } catch (err) {
+        console.error("Start dragging error:", err);
       }
     }
   };
@@ -73,7 +96,11 @@ export function TitleBar(): React.JSX.Element | null {
   }
 
   return (
-    <div className="orca-titlebar" data-tauri-drag-region>
+    <div
+      className="orca-titlebar"
+      data-tauri-drag-region
+      onMouseDown={handleMouseDown}
+    >
       <div className="orca-titlebar-left" data-tauri-drag-region>
         <span className="orca-titlebar-tag">ORCA</span>
         <span className="orca-titlebar-title">
@@ -83,7 +110,10 @@ export function TitleBar(): React.JSX.Element | null {
 
       <div className="orca-titlebar-center" data-tauri-drag-region />
 
-      <div className="orca-titlebar-controls">
+      <div
+        className="orca-titlebar-controls"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         <button
           type="button"
           className="orca-titlebar-btn"

@@ -474,11 +474,19 @@ export async function createTauriApi(): Promise<TerminalAPI> {
                 new Promise((resolve) => setTimeout(resolve, 800))
               ])
             } catch {}
-            await getCurrentWindow().destroy()
+            try {
+              await invoke('app_exit')
+              return true
+            } catch {}
+            try {
+              await getCurrentWindow().destroy()
+              return true
+            } catch {}
+            await getCurrentWindow().close()
             return true
           }
-        } catch {
-          window.close()
+        } catch (e) {
+          console.error('[closeApp] Failed to close cleanly:', e)
         }
         return false
       }
