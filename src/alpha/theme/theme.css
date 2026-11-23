@@ -1,0 +1,305 @@
+:root {
+  --bg-app: #0b0e14;
+  --bg-surface: #11151f;
+  --bg-surface-hover: #181e2b;
+  --bg-active: #1e2638;
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-medium: rgba(255, 255, 255, 0.12);
+  --border-focus: #3b82f6;
+
+  --text-primary: #d8dce6;
+  --text-secondary: #838896;
+  --text-muted: #525766;
+  --text-bright: #f4f6fc;
+
+  --bullish: #10b981;
+  --bullish-bg: rgba(16, 185, 129, 0.12);
+  --bearish: #f43f5e;
+  --bearish-bg: rgba(244, 63, 94, 0.12);
+
+  --accent: #3b82f6;
+  --accent-hover: #2563eb;
+  --gold: #f59e0b;
+  --gold-bg: rgba(245, 158, 11, 0.12);
+
+  --modal-backdrop: rgba(5, 7, 10, 0.78);
+  --modal-shadow: 0 24px 50px -12px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.08);
+
+  --font-mono: 'SF Mono', 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI', system-ui, sans-serif;
+}
+
+[data-theme='light'] {
+  --bg-app: #f8fafc;
+  --bg-surface: #ffffff;
+  --bg-surface-hover: #f1f5f9;
+  --bg-active: #e2e8f0;
+  --border-subtle: #e2e8f0;
+  --border-medium: #cbd5e1;
+  --border-focus: #3b82f6;
+
+  --text-primary: #0f172a;
+  --text-secondary: #64748b;
+  --text-muted: #94a3b8;
+  --text-bright: #020617;
+
+  --bullish: #10b981;
+  --bullish-bg: rgba(16, 185, 129, 0.1);
+  --bearish: #f43f5e;
+  --bearish-bg: rgba(244, 63, 94, 0.1);
+
+  --accent: #3b82f6;
+  --accent-hover: #2563eb;
+  --gold: #f59e0b;
+  --gold-bg: rgba(245, 158, 11, 0.1);
+
+  --modal-backdrop: rgba(15, 23, 42, 0.4);
+  --modal-shadow: 0 20px 40px -10px rgba(15, 23, 42, 0.2), 0 0 0 1px rgba(0, 0, 0, 0.06);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+}
+
+.orca-alpha-root {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.4;
+  font-feature-settings: 'tnum' 1;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+
+input,
+button,
+select,
+textarea {
+  font-family: inherit;
+  font-size: inherit;
+}
+
+input:focus,
+button:focus {
+  outline: none;
+}
+
+/* Custom compact TradingView scrollbar */
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+[data-theme='light'] ::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+}
+
+[data-theme='light'] ::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* TradingView Button Base with Luxury Chamfer */
+.tv-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-primary);
+  padding: 0 7px;
+  height: 28px;
+  border-radius: 5px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  transition: all 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.tv-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-bright);
+  border-color: rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.04);
+}
+
+.tv-btn.active {
+  background: rgba(59, 130, 246, 0.15);
+  color: var(--accent);
+  border-color: rgba(59, 130, 246, 0.28);
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.06);
+}
+
+.tv-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* Badges with Jewel Tone Glow */
+.tv-badge {
+  padding: 2px 6px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+}
+
+.tv-badge.bullish {
+  background: var(--bullish-bg);
+  color: var(--bullish);
+  border: 1px solid rgba(16, 185, 129, 0.22);
+}
+
+.tv-badge.bearish {
+  background: var(--bearish-bg);
+  color: var(--bearish);
+  border: 1px solid rgba(244, 63, 94, 0.22);
+}
+
+.tv-badge.gold {
+  background: var(--gold-bg);
+  color: var(--gold);
+  border: 1px solid rgba(245, 158, 11, 0.22);
+}
+
+/* Institutional Live Beacon Pulse */
+@keyframes live-pulse {
+  0% {
+    transform: scale(0.95);
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55);
+  }
+  70% {
+    transform: scale(1);
+    box-shadow: 0 0 0 6px rgba(16, 185, 129, 0);
+  }
+  100% {
+    transform: scale(0.95);
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
+  }
+}
+
+.live-beacon {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--bullish);
+  display: inline-block;
+  animation: live-pulse 2s infinite ease-in-out;
+}
+
+@keyframes tv-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.tv-spin {
+  animation: tv-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tv-spin,
+  .live-beacon {
+    animation: none;
+  }
+}
+
+/* Frosted glass utility */
+.glass-panel {
+  background-color: rgba(17, 21, 31, 0.82) !important;
+  backdrop-filter: blur(16px) saturate(180%) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
+}
+
+[data-theme='light'] .glass-panel {
+  background-color: rgba(255, 255, 255, 0.85) !important;
+  backdrop-filter: blur(16px) saturate(180%) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
+}
+
+/* Tooltip container */
+.tooltip-trigger {
+  position: relative;
+}
+
+/* MapLibre Native Popup Dark Theme Overrides */
+.maplibregl-popup.macro-map-native-popup .maplibregl-popup-content {
+  background: transparent !important;
+  padding: 0 !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+}
+
+.maplibregl-popup.macro-map-native-popup .maplibregl-popup-tip {
+  display: none !important;
+}
+
+/* Top Toolbar Responsive Rules for Laptop & Compact Screens */
+@media (max-width: 1400px) {
+  .tv-toolbar-label {
+    display: none !important;
+  }
+}
+
+@media (max-width: 1280px) {
+  .tv-toolbar-hide-1280 {
+    display: none !important;
+  }
+}
+
+@media (max-width: 1100px) {
+  .tv-toolbar-hide-1100 {
+    display: none !important;
+  }
+}
+
+@media (max-width: 960px) {
+  .tv-toolbar-hide-960 {
+    display: none !important;
+  }
+}
+
+@media (max-width: 800px) {
+  .tv-toolbar-hide-800 {
+    display: none !important;
+  }
+}
+
+/* Hide scrollbars for compact toolbars */
+.tv-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.tv-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+

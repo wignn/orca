@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 160" role="img" aria-labelledby="title desc">
+  <title id="title">ORCA Enterprise</title>
+  <desc id="desc">Angular orca fin and wake beside the ORCA Enterprise wordmark.</desc>
+  <rect width="640" height="160" rx="18" fill="#151719"/>
+  <g transform="translate(26 22)">
+    <path d="M9 97 47 97 81 12 91 76 115 97 126 97" fill="none" stroke="#F2F0E9" stroke-width="8" stroke-linejoin="round" stroke-linecap="square"/>
+    <path d="M48 97 76 97 87 80" fill="none" stroke="#F39232" stroke-width="8" stroke-linecap="square"/>
+    <path d="M9 112H126" stroke="#60666A" stroke-width="2"/>
+  </g>
+  <path d="M179 30v100" stroke="#42474A" stroke-width="2"/>
+  <text x="204" y="86" fill="#F2F0E9" font-family="Bahnschrift, 'Arial Narrow', Arial, sans-serif" font-size="56" font-weight="700" letter-spacing="5">ORCA</text>
+  <text x="207" y="116" fill="#F39232" font-family="Bahnschrift, 'Arial Narrow', Arial, sans-serif" font-size="19" font-weight="600" letter-spacing="6">ENTERPRISE</text>
+</svg>
