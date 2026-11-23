@@ -1,5 +1,11 @@
+import TitleBar from "./components/TitleBar";
 import Terminal from "./components/Terminal";
 
 export default function App() {
-  return <Terminal />;
+  return (
+    <>
+      <TitleBar />
+      <Terminal />
+    </>
+  );
 }

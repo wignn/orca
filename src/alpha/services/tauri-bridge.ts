@@ -45,6 +45,8 @@ import {
   installDownloadedUpdate
 } from './auto-updater'
 
+let isCloseHandlerRegistered = false
+
 export async function createTauriApi(): Promise<TerminalAPI> {
   const credManager = new CredentialManager()
   await credManager.initialize()
@@ -55,20 +57,22 @@ export async function createTauriApi(): Promise<TerminalAPI> {
   const piaProvider = new PiaProvider(credManager)
 
   if (typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__)) {
-    let allowClose = false
-    await getCurrentWindow().onCloseRequested(async (event) => {
-      if (allowClose) return
-      event.preventDefault()
-      try {
-        await dbService.flushSync()
-        allowClose = true
-        await getCurrentWindow().close()
-      } catch (err) {
-        console.error('Unable to persist local database before closing:', err)
-        allowClose = true
-        await getCurrentWindow().close()
-      }
-    })
+    if (!isCloseHandlerRegistered) {
+      isCloseHandlerRegistered = true
+      await getCurrentWindow().onCloseRequested(async () => {
+        try {
+          await Promise.race([
+            dbService.flushSync(),
+            new Promise((resolve) => setTimeout(resolve, 800))
+          ])
+        } catch (err) {
+          console.error('Unable to persist local database before closing:', err)
+        }
+        // Do NOT call event.preventDefault()!
+        // In Tauri v2, when onCloseRequested handler finishes without preventDefault(),
+        // Tauri automatically calls this.destroy() immediately.
+      })
+    }
   }
 
   let currentUpdaterStatus: UpdaterStatus = {
@@ -459,10 +463,18 @@ export async function createTauriApi(): Promise<TerminalAPI> {
       closeApp: async () => {
         try {
           if (typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__)) {
-            await invoke('close_app')
+            try {
+              await Promise.race([
+                dbService.flushSync(),
+                new Promise((resolve) => setTimeout(resolve, 800))
+              ])
+            } catch {}
+            await getCurrentWindow().destroy()
             return true
           }
-        } catch {}
+        } catch {
+          window.close()
+        }
         return false
       }
     },
