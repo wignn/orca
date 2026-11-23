@@ -7,6 +7,7 @@ import { useTabStore } from '../../stores/useTabStore'
 import { THEME_TOKENS } from '../../theme/tokens'
 import { TIMEFRAMES, type Timeframe } from '@shared/types'
 import { SymbolLogo } from '../common/SymbolLogo'
+import { dailyChange, useDailyChanges } from '../../../lib/daily-change'
 import orcaLogoDark from '../../assets/orca-logo-dark.png'
 import orcaLogoLight from '../../assets/orca-logo-light.png'
 
@@ -69,8 +70,10 @@ export const TopToolbar: React.FC = () => {
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
 
+  useDailyChanges(symbol ? [symbol] : [])
+
   const currentPrice = quote?.price
-  const priceChange24h = quote?.change24hPercent
+  const priceChange24h = quote?.change24hPercent ?? (symbol && currentPrice ? dailyChange(symbol, currentPrice) ?? undefined : undefined)
   const isUp = (priceChange24h ?? 0) >= 0
 
   const handleSave = async (): Promise<void> => {

@@ -6,6 +6,7 @@ import { THEME_TOKENS } from '../../theme/tokens'
 import type { AssetCategory, SymbolInfo, PriceQuote } from '@shared/types'
 import { getSymbolPrecision } from '@shared/market-utils'
 import { SymbolLogo } from '../common/SymbolLogo'
+import { dailyChange, useDailyChanges } from '../../../lib/daily-change'
 
 export const WatchlistPanel: React.FC = () => {
   const {
@@ -130,6 +131,8 @@ export const WatchlistPanel: React.FC = () => {
     }
   }, [displayedSymbols])
 
+  useDailyChanges(displayedSymbols.map((item) => item.symbol))
+
   // Selected item quote and statistics for bottom card
   const selectedQuote = currentSymbol ? prices[currentSymbol] : undefined
   const selectedSymInfo = currentSymbol ? catalogMap.get(currentSymbol) : undefined
@@ -140,7 +143,7 @@ export const WatchlistPanel: React.FC = () => {
   )
 
   const currentPrice = selectedQuote?.price ?? latestBar?.close
-  const change24hPercent = selectedQuote?.change24hPercent
+  const change24hPercent = selectedQuote?.change24hPercent ?? (currentPrice ? dailyChange(currentSymbol ?? '', currentPrice) ?? undefined : undefined)
   const isUp = (change24hPercent ?? 0) >= 0
 
   // Day's high and low for Range Slider
@@ -359,7 +362,7 @@ export const WatchlistPanel: React.FC = () => {
           const isSelected = sym === currentSymbol
           const quote = prices[sym]
           const price = quote?.price
-          const changePercent = quote?.change24hPercent
+          const changePercent = quote?.change24hPercent ?? (price ? dailyChange(sym, price) ?? undefined : undefined)
           const changeVal = quote?.change24h ?? (price && changePercent !== undefined ? (price * changePercent) / 100 : undefined)
           const rowUp = (changePercent ?? 0) >= 0
           const precision = item.precision ?? (sym.includes('JPY') ? 3 : 2)

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Bar, Book, getState, pushBar, setState, Tick } from "./store";
 import { marketPythonRequest } from "./market-python";
+import { dailyChange, request as requestDailyChange } from "./daily-change";
 
 type Benchmark = { sym: string; name: string; last: number | null; pct: number | null; source: string; targetSymbol?: string; stale?: boolean; error?: string };
 let lastTreasury: Benchmark | null = null;
@@ -18,7 +19,8 @@ async function loadBenchmarks(items: any[]): Promise<Benchmark[]> {
     const item = symbols.map((code) => items.find((x) => String(x.symbol).toUpperCase() === code)).find(Boolean);
     const last = Number(item?.price);
     const rawPct = item?.change_24h_pct ?? item?.change_pct ?? item?.pct24h;
-    const pct = rawPct == null ? null : Number(rawPct);
+    const computed = item?.symbol && Number.isFinite(last) ? dailyChange(item.symbol, last) : null;
+    const pct = rawPct != null && Number.isFinite(Number(rawPct)) ? Number(rawPct) : computed;
     return { sym, name, targetSymbol: item?.symbol, last: item && Number.isFinite(last) && last > 0 ? last : null,
       pct: pct !== null && Number.isFinite(pct) ? pct : null, source: "PIA SDK" };
   });
@@ -204,13 +206,15 @@ export async function loadMonitor() {
       });
 
       const info = getState().ov?.settings?.symbolInfo ?? {};
+      requestDailyChange(items.map((item: any) => String(item.symbol || "")).filter(Boolean));
       const rows = sorted.filter((item: any) => info[item.symbol]).slice(0, 80).map((item: any) => {
         const p = Number(item.price);
         const validPrice = item.price != null && Number.isFinite(p) && p > 0;
         const spark = sparkCache.get(item.symbol)?.points ?? [];
         const lastStr = validPrice ? String(item.price) : "";
         const rawPct = item.change_24h_pct ?? item.change_pct ?? item.pct24h;
-        const pct24h = rawPct == null || !Number.isFinite(Number(rawPct)) ? null : Number(rawPct);
+        const calcPct = validPrice ? dailyChange(item.symbol, p) : null;
+        const pct24h = rawPct != null && Number.isFinite(Number(rawPct)) ? Number(rawPct) : calcPct;
         const metric = (value: unknown) => value == null || value === "" || !Number.isFinite(Number(value)) ? null : Number(value);
 
         return {
@@ -676,12 +680,13 @@ export function connectSocket() {
         const currentTicks = getState().ticks;
         const prevTick = currentTicks[sym];
 
+        const calcPct = dailyChange(sym, price);
         pendingTicks[sym] = {
           last: String(price),
           mark: String(tick.mark ?? price),
           bid: tick.bid == null ? undefined : String(tick.bid),
           ask: tick.ask == null ? undefined : String(tick.ask),
-          pct24h: prevTick?.pct24h ?? null,
+          pct24h: calcPct !== null ? calcPct : prevTick?.pct24h ?? null,
           ts: tick.trade_time_ms || tick.timestamp_ms || now,
         };
 

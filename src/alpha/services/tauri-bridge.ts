@@ -151,7 +151,12 @@ export async function createTauriApi(): Promise<TerminalAPI> {
       getAlerts: () => piaProvider.getAlerts(),
       getSmartAlerts: () => piaProvider.getSmartAlerts(),
       reconnect: () => Promise.resolve(piaProvider.reconnectRealtime('user-bridge')),
-      subscribePrice: (symbol: string) => Promise.resolve(piaProvider.subscribePrice(symbol)),
+      subscribePrice: (symbol: string) => {
+        if (typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__)) {
+          invoke('pia_subscribe_symbols', { symbols: [symbol] }).catch(() => {})
+        }
+        return Promise.resolve(piaProvider.subscribePrice(symbol))
+      },
       unsubscribePrice: (symbol: string) =>
         Promise.resolve(piaProvider.unsubscribePrice(symbol)),
       onPriceUpdate: (callback: (quote: PriceQuote) => void) =>

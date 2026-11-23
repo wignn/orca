@@ -4,6 +4,7 @@ import { useMarketStore } from '../../stores/useMarketStore'
 import { THEME_TOKENS } from '../../theme/tokens'
 import type { AssetCategory } from '@shared/types'
 import { SymbolLogo } from '../common/SymbolLogo'
+import { dailyChange } from '../../../lib/daily-change'
 
 const CATEGORIES = ['all', 'indices', 'forex', 'crypto', 'metals', 'commodities', 'stocks'] as const
 
@@ -216,7 +217,7 @@ const SymbolSearchDialog: React.FC = () => {
             const isSelected = idx === selectedIndex
             const quote = prices[item.symbol]
             const price = quote?.price
-            const changePercent = quote?.change24hPercent
+            const changePercent = quote?.change24hPercent ?? (price ? dailyChange(item.symbol, price) ?? undefined : undefined)
             const isUp = (changePercent ?? 0) >= 0
 
             return (

@@ -242,3 +242,13 @@ export const INDICES_DATASET: HeatmapItem[] = [
   { symbol: 'IHSG', name: 'IHSG Composite (Indonesia)', category: 'indices', value: 340, change24hPercent: -0.42, price: 7280.5, volume24h: 12000000000, marketCap: 340 },
   { symbol: 'VIX', name: 'CBOE Volatility Index', category: 'indices', value: 250, change24hPercent: -3.20, price: 15.4, volume24h: 18000000000, marketCap: 250 }
 ]
+
+export const ALL_HEATMAP_PRESETS: HeatmapItem[] = [
+  ...IDX_STOCKS_DATASET,
+  ...CRYPTO_HEATMAP_DATASET,
+  ...FOREX_METALS_DATASET,
+  ...US_STOCKS_DATASET,
+  ...CHINA_ADR_DATASET,
+  ...INDICES_DATASET
+]
+

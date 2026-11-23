@@ -65,6 +65,7 @@ import {
 } from '@shared/market-utils'
 import { getAllKnownInstruments, getKnownInstrument } from '@shared/instruments'
 import { parseCalendarTimestamp } from '@shared/calendar-helpers'
+import { getDayClose, request as requestDailyChange } from '../../lib/daily-change'
 import type { CredentialManager } from './credentials'
 
 const SYMBOL_CATALOG_TTL_MS = 60_000
@@ -526,25 +527,27 @@ export class PiaProvider {
     let change24h: number | undefined
     let change24hPercent: number | undefined
 
+    const rawAny = raw as any
     if (raw.change_24h_pct !== undefined && !isNaN(Number(raw.change_24h_pct))) {
       change24hPercent = Number(raw.change_24h_pct)
       change24h = (price * change24hPercent) / 100
+    } else if (rawAny.change_24h !== undefined && !isNaN(Number(rawAny.change_24h))) {
+      change24hPercent = Number(rawAny.change_24h)
+      change24h = (price * change24hPercent) / 100
     } else {
+      const dayClose = getDayClose(cleanSymbol)
       const cached = this.dayOpenCache.get(cleanSymbol)
-      let baseline: number | undefined
+      let baseline: number | undefined = dayClose ?? (cached && cached.open > 0 ? cached.open : undefined)
 
-      if (cached && cached.open > 0) {
-        baseline = cached.open
-      } else {
-        if (!this.sessionBaselinePrices.has(cleanSymbol)) {
-          this.sessionBaselinePrices.set(cleanSymbol, price)
-        }
+      if (baseline === undefined) {
         baseline = this.sessionBaselinePrices.get(cleanSymbol)
       }
 
       if (baseline !== undefined && baseline > 0) {
         change24h = price - baseline
         change24hPercent = ((price - baseline) / baseline) * 100
+      } else {
+        requestDailyChange([cleanSymbol])
       }
     }
 
@@ -584,10 +587,25 @@ export class PiaProvider {
     if (!tick.s || typeof tick.p !== 'number') return
     const cleanSymbol = tick.s.trim().toUpperCase()
     const existing = this.latestQuotes.get(cleanSymbol)
+
+    const dayClose = getDayClose(cleanSymbol)
+    const cached = this.dayOpenCache.get(cleanSymbol)
+    const baseline = dayClose ?? (cached && cached.open > 0 ? cached.open : undefined) ?? this.sessionBaselinePrices.get(cleanSymbol)
+
+    let change24h = existing?.change24h
+    let change24hPercent = existing?.change24hPercent
+
+    if (baseline !== undefined && baseline > 0) {
+      change24h = tick.p - baseline
+      change24hPercent = ((tick.p - baseline) / baseline) * 100
+    }
+
     const quote: PriceQuote = {
       ...existing,
       symbol: cleanSymbol,
       price: tick.p,
+      change24h,
+      change24hPercent,
       timestamp: tick.t || existing?.timestamp || Date.now(),
       receivedAt: tick.t || Date.now(),
       timestampEstimated: false
@@ -862,6 +880,10 @@ export class PiaProvider {
           }
         }
         this.latestPricesAt = Date.now()
+        const symbolsToRequest = res.items.map((i: any) => String(i.symbol || '')).filter(Boolean)
+        if (symbolsToRequest.length > 0) {
+          requestDailyChange(symbolsToRequest)
+        }
         return quotes
       } catch (err) {
         console.warn('getPrices unavailable:', this.formatProviderError(err))
