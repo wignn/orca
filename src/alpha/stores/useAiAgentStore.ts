@@ -600,9 +600,9 @@ async function universalFetch(url: string, options: RequestInit = {}): Promise<U
         json: async () => parseLlmResponseBody(res.body)
       }
     } catch (err: any) {
-      const msg = err?.message || String(err)
-      if (!msg.includes('command not found')) {
-        throw new Error(msg)
+      const msg = (err?.message || String(err)).toLowerCase()
+      if (!msg.includes('command') && !msg.includes('not found')) {
+        throw new Error(err?.message || String(err))
       }
     }
   }
