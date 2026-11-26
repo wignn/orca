@@ -190,7 +190,7 @@ export function FKeys() {
     { key: "F5", id: "news", label: "NEWS" },
     { key: "F6", id: "trades", label: "TRADES" },
     { key: "F7", id: "log", label: "SYSTEM LOG" },
-    { key: "F8", id: "valid", label: "VALIDATION" },
+    { key: "F8", id: "valid", label: "VESSELS" },
   ] as const;
 
   return (

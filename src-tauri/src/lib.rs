@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 mod market_worker;
 mod kronos;
 mod market_ipc;
+mod maritime;
 
 #[tauri::command]
 async fn market_python_request(
@@ -598,6 +599,8 @@ pub fn run() {
             market_ipc::subscribe_market_ticks,
             pia_get_news,
             pia_get_orderbook,
+            maritime::maritime_preview_enabled,
+            maritime::maritime_preview_snapshot,
             pia_get_symbols,
             pia_get_fear_greed,
             get_market_fear_greed,

@@ -15,7 +15,7 @@ import { LogView, NewsView, TradesView } from "./Views";
 const AlphaWorkspace = lazy(() => import("./AlphaWorkspace").then((module) => ({ default: module.AlphaWorkspace })));
 const MarketHeatmapView = lazy(() => import("../alpha/components/heatmap/MarketHeatmapView").then((module) => ({ default: module.MarketHeatmapView })));
 const MacroMapsView = lazy(() => import("../alpha/components/macromaps/MacroMapsView").then((module) => ({ default: module.MacroMapsView })));
-import { ValidationView } from "./Validation";
+import { F8Workspace } from "./F8Workspace";
 import { Modals } from "./Modals";
 import { Tip } from "./Tip";
 
@@ -108,13 +108,13 @@ export default function Terminal() {
         <div className="empty" style={{ paddingTop: "80px" }}>
           Sign in to load market data. <button className="kbtn amber" onClick={() => setState({ modal: { kind: "keys" } })}>SIGN IN WITH GOOGLE</button>
         </div>
-      ) : ready ? (
+      ) : ready || view === "valid" ? (
         <>
-          <MonitorView hidden={view !== "mon"} />
+          {ready && <MonitorView hidden={view !== "mon"} />}
           {view === "eval" && <Suspense fallback={<div className="empty">Loading ORCA Alpha chart…</div>}><AlphaWorkspace /></Suspense>}
           {view === "heatmap" && <Suspense fallback={<div className="empty">Loading heatmap…</div>}><AlphaWorkspace><MarketHeatmapView onSelectSymbol={() => setState({ view: "eval" })} /></AlphaWorkspace></Suspense>}
           {view === "macromaps" && <Suspense fallback={<div className="empty">Loading macro maps…</div>}><AlphaWorkspace><MacroMapsView onOpenChart={() => setState({ view: "eval" })} /></AlphaWorkspace></Suspense>}
-          {view === "valid" && <ValidationView />}
+          {view === "valid" && <F8Workspace />}
           {view === "trades" && <TradesView />}
           {view === "news" && <NewsView />}
           {view === "log" && <LogView />}
