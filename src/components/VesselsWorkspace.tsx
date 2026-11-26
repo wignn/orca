@@ -3,10 +3,10 @@ import { ValidationView } from "./Validation";
 
 const VesselMap = lazy(() => import("./maritime/VesselMap"));
 
-export function F8Workspace() {
+export function VesselsWorkspace() {
   const [view, setView] = useState<"vessels" | "validation">("vessels");
   return <>
-    <nav aria-label="F8 views" style={{ display: "flex", gap: 4, padding: "6px 10px 0" }}>
+    <nav aria-label="Vessel views" style={{ display: "flex", gap: 4, padding: "6px 10px 0" }}>
       <button className={`kbtn ${view === "vessels" ? "amber" : ""}`} aria-pressed={view === "vessels"} onClick={() => setView("vessels")}>Vessel Map</button>
       <button className={`kbtn ${view === "validation" ? "amber" : ""}`} aria-pressed={view === "validation"} onClick={() => setView("validation")}>Validation</button>
     </nav>

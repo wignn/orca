@@ -9,13 +9,14 @@ import {
   loadOverview,
 } from "../lib/data";
 import { setState, useStore, type AuthProfile } from "../lib/store";
+import { viewNavigation } from "../lib/view-navigation";
 import { Alerts, CommandBar, FKeys, StatusLine } from "./TopBar";
 import { MonitorView } from "./Monitor";
 import { LogView, NewsView, TradesView } from "./Views";
 const AlphaWorkspace = lazy(() => import("./AlphaWorkspace").then((module) => ({ default: module.AlphaWorkspace })));
 const MarketHeatmapView = lazy(() => import("../alpha/components/heatmap/MarketHeatmapView").then((module) => ({ default: module.MarketHeatmapView })));
 const MacroMapsView = lazy(() => import("../alpha/components/macromaps/MacroMapsView").then((module) => ({ default: module.MacroMapsView })));
-import { F8Workspace } from "./F8Workspace";
+import { VesselsWorkspace } from "./VesselsWorkspace";
 import { Modals } from "./Modals";
 import { Tip } from "./Tip";
 
@@ -63,20 +64,11 @@ export default function Terminal() {
     })();
 
     const onKey = (e: KeyboardEvent) => {
-      const fk = ({
-        F1: "mon",
-        F2: "eval",
-        F3: "heatmap",
-        F4: "macromaps",
-        F5: "news",
-        F6: "trades",
-        F7: "log",
-        F8: "valid",
-      } as const)[e.key as "F1"];
+      const fk = viewNavigation.find((entry) => entry.key === e.key);
 
       if (fk) {
         e.preventDefault();
-        setState({ view: fk });
+        setState({ view: fk.id });
         return;
       }
 
@@ -114,7 +106,7 @@ export default function Terminal() {
           {view === "eval" && <Suspense fallback={<div className="empty">Loading ORCA Alpha chart…</div>}><AlphaWorkspace /></Suspense>}
           {view === "heatmap" && <Suspense fallback={<div className="empty">Loading heatmap…</div>}><AlphaWorkspace><MarketHeatmapView onSelectSymbol={() => setState({ view: "eval" })} /></AlphaWorkspace></Suspense>}
           {view === "macromaps" && <Suspense fallback={<div className="empty">Loading macro maps…</div>}><AlphaWorkspace><MacroMapsView onOpenChart={() => setState({ view: "eval" })} /></AlphaWorkspace></Suspense>}
-          {view === "valid" && <F8Workspace />}
+          {view === "valid" && <VesselsWorkspace />}
           {view === "trades" && <TradesView />}
           {view === "news" && <NewsView />}
           {view === "log" && <LogView />}

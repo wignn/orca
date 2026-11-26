@@ -3,6 +3,7 @@ import { post } from "../lib/api";
 import { loadOverview, selectSymbol, selectTf } from "../lib/data";
 import { getState, setState, useStore } from "../lib/store";
 import { age, short } from "../lib/format";
+import { viewNavigation } from "../lib/view-navigation";
 
 
 export function useNow(ms = 1000) {
@@ -109,26 +110,20 @@ export function CommandBar() {
     const syms: string[] = ov?.settings?.symbols || [];
     const sym = findSymbol(raw, syms);
     const tfm = ({ "1M": "1", "5M": "5", "15M": "15", "1H": "60", "4H": "240" } as Record<string, string>)[raw];
-    const views: Record<string, any> = {
-      MON: "mon",
+    const views: Partial<Record<string, (typeof viewNavigation)[number]["id"]>> = {
       EVAL: "eval",
-      ALPHA: "eval",
-      HEATMAP: "heatmap",
       HEAT: "heatmap",
-      MACRO: "macromaps",
       MAPS: "macromaps",
       VALID: "valid",
       VAL: "valid",
-      TRD: "trades",
       TRADES: "trades",
-      NEWS: "news",
       N: "news",
-      LOG: "log",
     };
+    const targetView = viewNavigation.find((entry) => entry.command === raw)?.id ?? views[raw];
 
     if (sym) return selectSymbol(sym);
     if (tfm) return selectTf(tfm);
-    if (views[raw]) return setState({ view: views[raw] });
+    if (targetView) return setState({ view: targetView });
     if (raw === "KEYS" || raw === "LOGIN") return setState({ modal: { kind: "keys" } });
     if (raw === "HELP" || raw === "?") return setState({ modal: { kind: "help" } });
     if (raw === "UNIV" || raw === "SYMBOLS") return setState({ modal: { kind: "universe" } });
@@ -182,22 +177,13 @@ export function CommandBar() {
 
 export function FKeys() {
   const view = useStore((s) => s.view);
-  const keys = [
-    { key: "F1", id: "mon", label: "MONITOR" },
-    { key: "F2", id: "eval", label: "ORCA ALPHA" },
-    { key: "F3", id: "heatmap", label: "HEATMAP" },
-    { key: "F4", id: "macromaps", label: "MACRO MAPS" },
-    { key: "F5", id: "news", label: "NEWS" },
-    { key: "F6", id: "trades", label: "TRADES" },
-    { key: "F7", id: "log", label: "SYSTEM LOG" },
-    { key: "F8", id: "valid", label: "VESSELS" },
-  ] as const;
 
   return (
     <div className="fkeys">
-      {keys.map((k) => (
+      {viewNavigation.map((k) => (
         <button
           key={k.id}
+          aria-keyshortcuts={k.key}
           className={view === k.id ? "on" : ""}
           onClick={() => setState({ view: k.id })}
         >

@@ -15,11 +15,13 @@ Bloomberg-style institutional desktop terminal powered by **Tauri v2**, **React 
   - **Institutional News Wire**: Direct feed from global macroeconomic & financial reporting services.
   - **Keyboard Navigation**:
     - `F1`: Monitor dashboard
-    - `F2`: Quant model evaluation
-    - `F3`: Execution & order routing
-    - `F4`: Institutional news wire
-    - `F5`: Realtime engine logs
-    - `F6`: Statistical validation & consistency probes
+    - `F2`: ORCA Alpha
+    - `F3`: Heatmap
+    - `F4`: Macro Maps
+    - `F5`: Vessels and Validation
+    - `F6`: News
+    - `F7`: Trades
+    - `F8`: System Log
     - `/` or `` ` ``: Focus command line prompt
 
 ---
@@ -44,8 +46,8 @@ bun run tauri dev
 bun run tauri build
 ```
 
-## Private F8 vessel map
+## Private vessel map
 
-Sign in and open **F8 → Vessel Map**. **Validation** remains available in F8. The detailed [OpenFreeMap](https://openfreemap.org/) basemap uses OpenStreetMap data and requires internet access but no key. If it is unavailable, F8 shows a bundled coastline overview with a retry button. The desktop requests only basemap assets directly from the provider; AIS reports and credentials are not attached to those requests.
+Sign in and open **F5 → Vessel Map**. **Validation** remains available next to **Vessel Map**. The detailed [OpenFreeMap](https://openfreemap.org/) basemap uses OpenStreetMap data and requires internet access but no key. If it is unavailable, F5 shows a bundled coastline overview with a retry button. The desktop requests only basemap assets directly from the provider; AIS reports and credentials are not attached to those requests.
 
 For live vessel reports, get an [AIS Stream key](https://aisstream.io/account) and set `AISSTREAM_API_KEY` and `AISSTREAM_BOUNDS` in `~/pia-engine/infra/env/.env.maritime` on the VPS with permissions `0600`. This file is excluded from Git and Docker builds. Launch the private PIA Engine maritime service with `docker compose --env-file infra/env/.env.maritime -p pia-maritime -f infra/compose/prod.maritime.yml up --build -d --wait maritime` from the engine checkout after coverage and provider use are approved. Forward its loopback port `55478` to local loopback and set `ORCA_MARITIME_PREVIEW=1` before launching the desktop. Never put the key in the desktop app. AIS ship and cargo categories are vessel-reported; they are not actual cargo manifests.
