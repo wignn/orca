@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cargoCategory, parseSnapshot, vesselType } from "../src/components/maritime/model";
+import { cargoCategory, parseSnapshot, vesselType, worldBounds } from "../src/components/maritime/model";
 
 const now = Date.UTC(2026, 10, 26, 12);
 const base = { version: 1, source: "AIS Stream", status: "connected", generated_at_ms: now,
@@ -22,4 +22,11 @@ test("reports vessel and cargo categories independently without inferring onboar
   expect(cargoCategory(80)).toBe("Not reported");
   expect(cargoCategory(52)).toBe("Not reported");
   expect(cargoCategory(null)).toBe("Not reported");
+});
+
+test("accepts explicit world coverage without relaxing the regional bounds check", () => {
+  const vessels = [vessel, { ...vessel, mmsi: 123456788, lat: 38, lon: -122 }];
+  expect(parseSnapshot({ ...base, coverage: [worldBounds], vessels }).vessels).toHaveLength(2);
+  expect(() => parseSnapshot({ ...base, coverage: [worldBounds, ...base.coverage], vessels })).toThrow();
+  expect(() => parseSnapshot({ ...base, coverage: [[-90, -85, 90, 85]], vessels })).toThrow();
 });

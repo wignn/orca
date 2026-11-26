@@ -2,7 +2,7 @@ import { useEffect, useState, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Navigation, Ship } from "lucide-react";
 import { VesselChart } from "./VesselChart";
-import { cargoCategory, parseSnapshot, vesselType, type Vessel } from "./model";
+import { cargoCategory, isWorldBounds, parseSnapshot, vesselType, type Vessel } from "./model";
 import "./maritime.css";
 
 const reportedTime = new Intl.DateTimeFormat("en-GB", { dateStyle: "short", timeStyle: "medium", timeZone: "UTC" });
@@ -64,6 +64,7 @@ export default function VesselMap() {
   }, []);
 
   const data = snapshot?.data;
+  const global = data?.coverage.length === 1 && isWorldBounds(data.coverage[0]);
   const elapsed = snapshot ? Math.max(0, now - snapshot.received) : 0;
   const age = (v: Vessel) => (data?.generated ?? 0) - v.position_at_ms + elapsed;
   const stale = (v: Vessel) => age(v) >= (data?.stale ?? 0);
@@ -76,7 +77,7 @@ export default function VesselMap() {
     data?.status === "connected" ? "Feed connected" : data?.status === "reconnecting" ? "Reconnecting" : "Connecting";
   return <main className="view on maritime" aria-label="Vessel map workspace">
     <header className="maritime-header">
-      <div><h1><Navigation size={19} aria-hidden="true" /> Vessel map</h1><p>AIS Stream · Regional preview · Not for navigation</p></div>
+      <div><h1><Navigation size={19} aria-hidden="true" /> Vessel map</h1><p>AIS Stream · {global ? "Global preview · Recent reports only" : "Private preview"} · Not for navigation</p></div>
       <div role="status" className="maritime-feed" data-live={state === "polling" && data?.status === "connected"}>{label}</div>
     </header>
     <div className="maritime-grid">

@@ -1,4 +1,6 @@
 export type Bounds = [number, number, number, number];
+export const worldBounds: Bounds = [-180, -85, 180, 85];
+export const isWorldBounds = (box: Bounds) => box.every((value, index) => value === worldBounds[index]);
 export type Vessel = {
   mmsi: number; lat: number; lon: number; position_at_ms: number; position_time_source: "received" | "provider";
   name: string | null; call_sign: string | null; destination: string | null; imo: number | null;
@@ -21,11 +23,14 @@ export function parseSnapshot(input: unknown) {
   if (s.version !== 1 || s.source !== "AIS Stream" || (status !== "connecting" && status !== "connected" && status !== "reconnecting") ||
     !generated || !stale || !expires || expires <= stale || !Array.isArray(s.coverage) || !s.coverage.length || s.coverage.length > 8 ||
     !Array.isArray(s.vessels) || s.vessels.length > 5000) throw new Error("Invalid AIS snapshot");
+  const count = s.coverage.length;
   const coverage = s.coverage.map((box): Bounds => {
     if (!Array.isArray(box) || box.length !== 4) throw new Error("Invalid AIS coverage");
     const [w, south, e, n] = [num(box[0], -180, 180), num(box[1], -85, 85), num(box[2], -180, 180), num(box[3], -85, 85)];
-    if (w === null || south === null || e === null || n === null || e <= w || n <= south || e - w > 30 || n - south > 30) throw new Error("Invalid AIS coverage");
-    return [w, south, e, n];
+    if (w === null || south === null || e === null || n === null || e <= w || n <= south) throw new Error("Invalid AIS coverage");
+    const bounds: Bounds = [w, south, e, n];
+    if ((e - w > 30 || n - south > 30) && !(count === 1 && isWorldBounds(bounds))) throw new Error("Invalid AIS coverage");
+    return bounds;
   });
   const vessels = new Map<number, Vessel>();
   for (const entry of s.vessels) {

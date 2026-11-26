@@ -3,11 +3,10 @@ import { Map as MapLibre, NavigationControl, setWorkerUrl, type GeoJSONSource, t
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import "maplibre-gl/dist/maplibre-gl.css";
 import countries from "../../alpha/components/macromaps/world-countries.json";
-import type { Bounds, Vessel } from "./model";
+import { isWorldBounds, worldBounds, type Bounds, type Vessel } from "./model";
 
 setWorkerUrl(workerUrl);
 const empty: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
-const fallback: Bounds = [94, -11, 142, 8];
 const tileHost = "https://tiles.openfreemap.org/";
 const detailStyle = `${tileHost}styles/fiord`;
 const detailSource = "openmaptiles";
@@ -36,7 +35,7 @@ function withOverlays(style: StyleSpecification): StyleSpecification {
 
 function fit(map: MapLibre, coverage: Bounds[]) {
   const bounds: Bounds = coverage.length ? [Math.min(...coverage.map(b => b[0])), Math.min(...coverage.map(b => b[1])),
-    Math.max(...coverage.map(b => b[2])), Math.max(...coverage.map(b => b[3]))] : fallback;
+    Math.max(...coverage.map(b => b[2])), Math.max(...coverage.map(b => b[3]))] : worldBounds;
   map.fitBounds(bounds, { padding: 36, duration: 0, maxZoom: 8 });
 }
 
@@ -52,6 +51,7 @@ export function VesselChart({ vessels, coverage, selected, onPick, isStale }: {
   const [basemap, setBasemap] = useState<"loading" | "detail" | "overview">("loading");
   const [failed, setFailed] = useState(false);
   const coverageKey = JSON.stringify(coverage);
+  const regional = coverage.length > 0 && !coverage.some(isWorldBounds);
   const fitted = useRef<string | null>(null);
 
   useEffect(() => {
@@ -142,7 +142,7 @@ export function VesselChart({ vessels, coverage, selected, onPick, isStale }: {
     const map = mapRef.current;
     const source = map?.getSource<GeoJSONSource>("coverage");
     if (!map || !source) return;
-    source.setData({ type: "FeatureCollection", features: coverage.map(([w, s, e, n]) => ({
+    source.setData({ type: "FeatureCollection", features: coverage.filter(b => !isWorldBounds(b)).map(([w, s, e, n]) => ({
       type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [[[w, s], [e, s], [e, n], [w, n], [w, s]]] },
     })) });
     if (fitted.current !== coverageKey) {
@@ -174,6 +174,6 @@ export function VesselChart({ vessels, coverage, selected, onPick, isStale }: {
         {basemap === "loading" && <span className="maritime-map-status" role="status">Loading detailed map…</span>}
         {basemap === "overview" && <button className="kbtn" onClick={() => retry.current?.()}>Overview only · Retry detailed map</button>}
       </div>}
-    <div className="maritime-map-note"><span>Dashed line: feed region</span><span>Gray: stale position</span></div>
+    <div className="maritime-map-note">{regional && <span>Dashed line: feed region</span>}<span>Gray: stale position</span></div>
   </div>;
 }
