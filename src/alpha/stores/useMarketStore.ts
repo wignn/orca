@@ -4,6 +4,7 @@
  */
 
 import { create } from 'zustand'
+import { retainInstrumentSelection } from '../../lib/catalog-selection'
 import { TIMEFRAMES } from '@shared/types'
 import type { ConnectionState, PriceQuote, SymbolInfo, Timeframe } from '@shared/types'
 import { getAllKnownInstruments } from '@shared/instruments'
@@ -178,10 +179,7 @@ export const useMarketStore = create<MarketState>((set, get) => ({
           symbols.length > 0 ? symbols : state.symbols.length > 0 ? state.symbols : getAllKnownInstruments()
         return {
           symbols: resolvedSymbols,
-          symbol:
-            state.symbol && resolvedSymbols.some((item) => item.symbol === state.symbol)
-              ? state.symbol
-              : resolvedSymbols[0]?.symbol || null,
+          symbol: retainInstrumentSelection(state.symbol, resolvedSymbols),
           prices: { ...priceMap, ...state.prices }
         }
       })

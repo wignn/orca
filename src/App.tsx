@@ -1,6 +1,7 @@
 import React, { Component, type ErrorInfo, type ReactNode } from "react";
 import TitleBar from "./components/TitleBar";
 import Terminal from "./components/Terminal";
+import { DetachedChart } from "./components/DetachedChart";
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -89,17 +90,18 @@ class TerminalErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryS
 }
 
 export default function App() {
+  const isDetached = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("detached") === "chart";
+
+  if (isDetached) {
+    return (
+      <TerminalErrorBoundary>
+        <DetachedChart />
+      </TerminalErrorBoundary>
+    );
+  }
+
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        width: "100vw",
-        height: "100vh",
-        background: "#08090b",
-        overflow: "hidden",
-      }}
-    >
+    <div className="orca-app-shell">
       <TitleBar />
       <TerminalErrorBoundary>
         <Terminal />

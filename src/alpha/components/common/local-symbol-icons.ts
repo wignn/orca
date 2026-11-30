@@ -330,6 +330,7 @@ export const LOCAL_SYMBOL_ICONS = new Set<string>([
   'PLNJPYM',
   'PLNSEK',
   'PLNSEKM',
+  'PLTR',
   'PTBA',
   'PYPL',
   'QCOM',

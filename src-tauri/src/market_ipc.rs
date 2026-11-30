@@ -35,21 +35,32 @@ pub fn register_tick_channel(channel: Channel<MarketTick>) {
 /// Binary packing for candles:
 /// 6x f64 (48 bytes) per bar (little-endian): [timestamp_ms, open, high, low, close, volume]
 pub fn pack_candles_binary(raw_candles: &[serde_json::Value]) -> Vec<u8> {
+    fn number(item: &serde_json::Value, field: &str) -> Option<f64> {
+        let value = item.get(field)?;
+        value
+            .as_f64()
+            .or_else(|| value.as_str()?.trim().parse().ok())
+            .filter(|value| value.is_finite())
+    }
+
     let mut bytes = Vec::with_capacity(raw_candles.len() * 48);
     for item in raw_candles {
-        let ts = item
-            .get("timestamp")
-            .or_else(|| item.get("time"))
-            .and_then(|v| v.as_f64().or_else(|| v.as_i64().map(|i| i as f64)))
-            .unwrap_or(0.0);
-        let open = item.get("open").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let high = item.get("high").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let low = item.get("low").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let close = item.get("close").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let volume = item
-            .get("volume")
-            .and_then(|v| v.as_f64().or_else(|| v.as_i64().map(|i| i as f64)))
-            .unwrap_or(0.0);
+        let (Some(ts), Some(open), Some(high), Some(low), Some(close)) = (
+            number(item, "time").or_else(|| number(item, "timestamp")),
+            number(item, "open"),
+            number(item, "high"),
+            number(item, "low"),
+            number(item, "close"),
+        ) else {
+            continue;
+        };
+        if ts <= 0.0 || open <= 0.0 || high <= 0.0 || low <= 0.0 || close <= 0.0 {
+            continue;
+        }
+        let ts = if ts < 1e11 { ts * 1000.0 } else { ts };
+        let high = high.max(open).max(close);
+        let low = low.min(open).min(close);
+        let volume = number(item, "volume").unwrap_or(0.0);
 
         bytes.extend_from_slice(&ts.to_le_bytes());
         bytes.extend_from_slice(&open.to_le_bytes());
@@ -86,18 +97,41 @@ pub async fn pia_native_candles_binary(
         .await
         .map_err(|e| e.to_string())?;
 
-    let array_ref = if let Some(arr) = json_val.as_array() {
-        arr
-    } else if let Some(arr) = json_val.get("candles").and_then(|v| v.as_array()) {
-        arr
-    } else if let Some(arr) = json_val.get("data").and_then(|v| v.as_array()) {
-        arr
-    } else {
-        return Err("Unexpected candles JSON structure from backend".to_string());
-    };
+    let array_ref = candle_rows(&json_val)
+        .ok_or_else(|| "Unexpected candles JSON structure from backend".to_string())?;
 
     let packed = pack_candles_binary(array_ref);
     Ok(Response::new(packed))
+}
+
+fn candle_rows(payload: &serde_json::Value) -> Option<&[serde_json::Value]> {
+    payload.as_array().map(Vec::as_slice).or_else(|| {
+        ["items", "candles", "data"]
+            .into_iter()
+            .find_map(|key| payload.get(key)?.as_array().map(Vec::as_slice))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn packs_history_items_with_millisecond_timestamps_and_skips_invalid_rows() {
+        let payload = json!({"items": [
+            {"time": 1700000000, "open": "10", "high": 12, "low": 9, "close": 11},
+            {"timestamp": 1700000060000_i64, "open": 11, "high": 14, "low": 10, "close": 13},
+            {"time": 1700000120, "open": null, "high": 14, "low": 10, "close": 13}
+        ]});
+        let bytes = pack_candles_binary(candle_rows(&payload).unwrap());
+        assert_eq!(bytes.len(), 96);
+        let read =
+            |offset: usize| f64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
+        assert_eq!(read(0), 1700000000000.0);
+        assert_eq!(read(8), 10.0);
+        assert_eq!(read(48), 1700000060000.0);
+    }
 }
 
 #[tauri::command]
@@ -105,4 +139,3 @@ pub fn subscribe_market_ticks(channel: Channel<MarketTick>) -> Result<(), String
     register_tick_channel(channel);
     Ok(())
 }
-

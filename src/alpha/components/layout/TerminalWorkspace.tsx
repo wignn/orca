@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react'
+import { invoke } from '@tauri-apps/api/core'
 import { TabBar } from './TabBar'
 import { TopToolbar } from './TopToolbar'
 import { LeftDrawingToolbar } from './LeftDrawingToolbar'
@@ -6,6 +7,8 @@ import { RightIconRail } from './RightIconRail'
 import { BottomStatusBar } from './BottomStatusBar'
 import { BottomDockPanel } from './BottomDockPanel'
 import { ChartContainer } from '../chart/ChartContainer'
+import { FootprintPanel } from '../chart/footprint/FootprintPanel'
+import { isFootprintResolution, isFootprintSymbol, type Resolution } from '../chart/footprint/footprint-model'
 import { ChartRangeBar } from '../chart/ChartRangeBar'
 import { WatchlistPanel } from '../panels/WatchlistPanel'
 import { NewsPanel } from '../panels/NewsPanel'
@@ -32,6 +35,33 @@ import { THEME_TOKENS } from '../../theme/tokens'
 export function TerminalWorkspace(): React.JSX.Element {
   const fetchSymbols = useMarketStore((state) => state.fetchSymbols)
   const subscribeToMarketEvents = useMarketStore((state) => state.subscribeToMarketEvents)
+  const symbol = useMarketStore((state) => state.symbol)
+  const chartTab = useTabStore((state) => state.tabs.find((tab) => tab.id === state.activeTabId && tab.type === 'chart')?.id)
+  const timeframe = useMarketStore((state) => state.timeframe)
+  const theme = useWorkspaceStore((state) => state.theme)
+  const footprintSymbol = isFootprintSymbol(symbol) ? symbol : null
+  const eligible = !!chartTab && footprintSymbol !== null
+  const [previewEnabled, setPreviewEnabled] = useState(false)
+  const [footprintSelection, setFootprintSelection] = useState<{ tab: string; interval: Resolution } | null>(null)
+  const [footprintFocus, setFootprintFocus] = useState(false)
+  const footprint = eligible && previewEnabled && footprintSelection?.tab === chartTab ? footprintSelection?.interval : undefined
+  const focused = !!footprint && footprintFocus
+  useEffect(() => {
+    if (!eligible) return
+    let current = true
+    void invoke<boolean>('footprint_preview_enabled').then((allowed) => {
+      if (current) setPreviewEnabled(allowed === true)
+    }).catch(() => { if (current) setPreviewEnabled(false) })
+    return () => { current = false }
+  }, [eligible])
+  useEffect(() => {
+    setFootprintSelection(null)
+    setFootprintFocus(false)
+  }, [eligible, chartTab])
+  const closeFootprint = (): void => {
+    setFootprintSelection(null)
+    setFootprintFocus(false)
+  }
   const loadPaperAccount = usePaperTradingStore((state) => state.loadAccount)
   const activeTab = useWorkspaceStore((state) => state.activeTab)
   const isRightPanelOpen = useWorkspaceStore((state) => state.isRightPanelOpen)
@@ -182,7 +212,12 @@ export function TerminalWorkspace(): React.JSX.Element {
 
         <>
           {/* Top TradingView Toolbar */}
-          <TopToolbar />
+          <TopToolbar footprint={eligible && previewEnabled ? {
+            interval: footprint,
+            open: () => { if (chartTab) setFootprintSelection({ tab: chartTab, interval: isFootprintResolution(timeframe) ? timeframe : '1m' }) },
+            close: closeFootprint,
+            setInterval: (interval) => { if (chartTab) setFootprintSelection({ tab: chartTab, interval }) }
+          } : undefined} />
 
           {/* Main Workspace (Left Rail + Canvas + Right Dock + Far Right Rail) */}
           <div
@@ -194,7 +229,7 @@ export function TerminalWorkspace(): React.JSX.Element {
             }}
           >
             {/* Left Drawing Tools Toolbar */}
-            <LeftDrawingToolbar />
+            {!footprint && <LeftDrawingToolbar />}
 
             {/* Central Chart Workspace */}
             <div
@@ -207,15 +242,18 @@ export function TerminalWorkspace(): React.JSX.Element {
                 overflow: 'hidden'
               }}
             >
-              <div style={{ flex: 1, position: 'relative', minHeight: 0 }}>
-                <ChartContainer />
+              <div style={{ flex: 1, display: 'flex', flexDirection: 'column', position: 'relative', minHeight: 0 }}>
+                <div aria-hidden={!!footprint} inert={!!footprint} style={{ flex: 1, position: 'relative', minHeight: 0, visibility: footprint ? 'hidden' : undefined }}>
+                  <ChartContainer />
+                </div>
+                {footprint && footprintSymbol && <FootprintPanel symbol={footprintSymbol} resolution={footprint} focused={focused} onFocus={() => setFootprintFocus(!focused)} theme={theme} />}
               </div>
-              <ChartRangeBar />
-              <BottomDockPanel />
+              {!footprint && <ChartRangeBar />}
+              <div hidden={focused}><BottomDockPanel /></div>
             </div>
 
             {/* Collapsible Right Dock Panel (Resizable) */}
-            {isRightPanelOpen && (
+            {isRightPanelOpen && !focused && (
               <div
                 style={{
                   width: dockWidth,
@@ -252,7 +290,7 @@ export function TerminalWorkspace(): React.JSX.Element {
             )}
 
             {/* Far-Right Rail Icons */}
-            <RightIconRail />
+            {!focused && <RightIconRail />}
 
             {/* Floating Triggered Alert Toast Banner */}
             {lastTriggeredAlert && (

@@ -82,6 +82,7 @@ const loadSavedChartType = (): ChartType => {
 interface ChartState {
   chartType: ChartType
   activeTool: DrawingToolType
+  drawingToolSignal: number
   magnetMode: boolean
   stayInDrawingMode: boolean
   isDrawingsLocked: boolean
@@ -119,6 +120,7 @@ interface ChartState {
 export const useChartStore = create<ChartState>((set, get) => ({
   chartType: loadSavedChartType(),
   activeTool: 'cursor',
+  drawingToolSignal: 0,
   magnetMode: false,
   stayInDrawingMode: false,
   isDrawingsLocked: false,
@@ -142,7 +144,7 @@ export const useChartStore = create<ChartState>((set, get) => ({
       // ignore
     }
   },
-  setActiveTool: (tool: DrawingToolType) => set({ activeTool: tool }),
+  setActiveTool: (tool: DrawingToolType) => set((state) => ({ activeTool: tool, drawingToolSignal: state.drawingToolSignal + 1 })),
   toggleMagnetMode: () => set((state) => ({ magnetMode: !state.magnetMode })),
   toggleStayInDrawingMode: () => set((state) => ({ stayInDrawingMode: !state.stayInDrawingMode })),
   toggleLockDrawings: () => set((state) => ({ isDrawingsLocked: !state.isDrawingsLocked })),
@@ -169,7 +171,7 @@ export const useChartStore = create<ChartState>((set, get) => ({
     }
   },
 
-  clearAllDrawings: () => set((state) => ({ drawingsClearSignal: state.drawingsClearSignal + 1 })),
+  clearAllDrawings: () => set((state) => ({ activeTool: 'cursor', drawingsClearSignal: state.drawingsClearSignal + 1 })),
   triggerSnapshot: () => set((state) => ({ snapshotSignal: state.snapshotSignal + 1 })),
   setSnapshotToast: (msg: string | null) => set({ snapshotToast: msg }),
 

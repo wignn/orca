@@ -54,8 +54,7 @@ const getInitialTabs = (): TerminalTabItem[] => {
       type: 'chart',
       layoutId: 'layout_live_main',
       symbol,
-      timeframe,
-      customName: symbol || 'Live Chart'
+      timeframe
     }
   ]
 }

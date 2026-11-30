@@ -8,10 +8,13 @@ import { THEME_TOKENS } from '../../theme/tokens'
 import { TIMEFRAMES, type Timeframe } from '@shared/types'
 import { SymbolLogo } from '../common/SymbolLogo'
 import { dailyChange, useDailyChanges } from '../../../lib/daily-change'
+import { isFootprintResolution, type Resolution } from '../chart/footprint/footprint-model'
 import orcaLogoDark from '../../assets/orca-logo-dark.png'
 import orcaLogoLight from '../../assets/orca-logo-light.png'
 
-export const TopToolbar: React.FC = () => {
+type FootprintControls = { interval?: Resolution; open: () => void; close: () => void; setInterval: (interval: Resolution) => void }
+
+export const TopToolbar: React.FC<{ footprint?: FootprintControls }> = ({ footprint }) => {
   const symbol = useMarketStore((state) => state.symbol)
   const timeframe = useMarketStore((state) => state.timeframe)
   const setTimeframe = useMarketStore((state) => state.setTimeframe)
@@ -105,6 +108,8 @@ export const TopToolbar: React.FC = () => {
 
   // Common quick timeframes shown directly on the toolbar
   const pinnedTimeframes: Timeframe[] = ['1m', '5m', '15m', '1h', '4h', '1d']
+  const footprintActive = !!footprint?.interval
+  const displayedTimeframe = footprint?.interval ?? timeframe
 
   return (
     <div
@@ -133,7 +138,7 @@ export const TopToolbar: React.FC = () => {
       }}
     >
       {/* 1. Hamburger / Profile Menu Button (Exact TradingView 3-bar icon) */}
-      <div style={{ position: 'relative' }}>
+      {/* <div style={{ position: 'relative' }}>
         <button
           type="button"
           onClick={() => {
@@ -205,7 +210,7 @@ export const TopToolbar: React.FC = () => {
             </div>
           </div>
         )}
-      </div>
+      </div> */}
 
       <div style={{ width: 1, height: 16, backgroundColor: THEME_TOKENS.colors.borderSubtle, margin: '0 2px', flexShrink: 0 }} />
 
@@ -305,9 +310,9 @@ export const TopToolbar: React.FC = () => {
 
       {/* 4. Timeframe Selector (TradingView style pills + dropdown arrow) */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0 }}>
-        {pinnedTimeframes.map((tf) => {
+        {(footprintActive ? pinnedTimeframes.filter(isFootprintResolution) : pinnedTimeframes).map((tf) => {
           let hideClass = ''
-          if (timeframe !== tf) {
+          if (!footprintActive && timeframe !== tf) {
             if (tf === '1m' || tf === '4h') hideClass = 'tv-toolbar-hide-1280'
             else if (tf === '5m') hideClass = 'tv-toolbar-hide-960'
           }
@@ -316,14 +321,15 @@ export const TopToolbar: React.FC = () => {
             <button
               key={tf}
               type="button"
-              onClick={() => setTimeframe(tf)}
-              className={`tv-btn ${timeframe === tf ? 'active' : ''} ${hideClass}`.trim()}
+              onClick={() => footprintActive && isFootprintResolution(tf) ? footprint?.setInterval(tf) : setTimeframe(tf)}
+              aria-pressed={displayedTimeframe === tf}
+              className={`tv-btn ${displayedTimeframe === tf ? 'active' : ''} ${hideClass}`.trim()}
               style={{
                 fontSize: 12,
                 height: 28,
                 padding: '0 6px',
                 minWidth: 26,
-                color: timeframe === tf ? THEME_TOKENS.colors.accent : THEME_TOKENS.colors.textPrimary,
+                color: displayedTimeframe === tf ? THEME_TOKENS.colors.accent : THEME_TOKENS.colors.textPrimary,
                 flexShrink: 0
               }}
             >
@@ -333,7 +339,7 @@ export const TopToolbar: React.FC = () => {
         })}
 
         {/* Dropdown for all timeframes */}
-        <div style={{ position: 'relative' }}>
+        {!footprintActive && <div style={{ position: 'relative' }}>
           <button
             type="button"
             onClick={() => {
@@ -393,7 +399,7 @@ export const TopToolbar: React.FC = () => {
               ))}
             </div>
           )}
-        </div>
+        </div>}
       </div>
 
       <div style={{ width: 1, height: 16, backgroundColor: THEME_TOKENS.colors.borderSubtle, margin: '0 2px' }} />
@@ -407,25 +413,28 @@ export const TopToolbar: React.FC = () => {
             closeAllMenus()
             setIsChartTypeMenuOpen(next)
           }}
-          className={`tv-btn ${isChartTypeMenuOpen ? 'active' : ''}`}
+          className={`tv-btn ${isChartTypeMenuOpen || footprintActive ? 'active' : ''}`}
           style={{ height: 28, padding: '0 4px', display: 'flex', alignItems: 'center', gap: 3 }}
           title="Chart Type"
+          aria-label="Chart Type"
+          aria-expanded={isChartTypeMenuOpen}
         >
-          {chartType === 'candle_solid' && (
+          {footprintActive && <span className="alpha-footprint-chart-type">Footprint</span>}
+          {!footprintActive && chartType === 'candle_solid' && (
             <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
               <rect x="9" y="5" width="6" height="14" rx="1" />
               <line x1="12" y1="2" x2="12" y2="5" stroke="currentColor" strokeWidth="2" />
               <line x1="12" y1="19" x2="12" y2="22" stroke="currentColor" strokeWidth="2" />
             </svg>
           )}
-          {chartType === 'candle_stroke' && (
+          {!footprintActive && chartType === 'candle_stroke' && (
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <rect x="9" y="5" width="6" height="14" rx="1" />
               <line x1="12" y1="2" x2="12" y2="5" />
               <line x1="12" y1="19" x2="12" y2="22" />
             </svg>
           )}
-          {(chartType === 'line' || chartType === 'area') && (
+          {!footprintActive && (chartType === 'line' || chartType === 'area') && (
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <polyline points="3 17 9 11 13 15 21 7" />
             </svg>
@@ -459,7 +468,7 @@ export const TopToolbar: React.FC = () => {
             ].map((style) => (
               <div
                 key={style.id}
-                onClick={() => { setChartType(style.id as any); setIsChartTypeMenuOpen(false) }}
+                onClick={() => { footprint?.close(); setChartType(style.id as any); setIsChartTypeMenuOpen(false) }}
                 style={{
                   padding: '6px 12px',
                   fontSize: 12,
@@ -467,20 +476,24 @@ export const TopToolbar: React.FC = () => {
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
-                  backgroundColor: chartType === style.id ? THEME_TOKENS.colors.bgActive : 'transparent',
-                  color: chartType === style.id ? THEME_TOKENS.colors.accent : THEME_TOKENS.colors.textPrimary
+                  backgroundColor: !footprintActive && chartType === style.id ? THEME_TOKENS.colors.bgActive : 'transparent',
+                  color: !footprintActive && chartType === style.id ? THEME_TOKENS.colors.accent : THEME_TOKENS.colors.textPrimary
                 }}
                 onMouseEnter={(e) => {
-                  if (chartType !== style.id) e.currentTarget.style.backgroundColor = THEME_TOKENS.colors.bgSurfaceHover
+                  if (footprintActive || chartType !== style.id) e.currentTarget.style.backgroundColor = THEME_TOKENS.colors.bgSurfaceHover
                 }}
                 onMouseLeave={(e) => {
-                  if (chartType !== style.id) e.currentTarget.style.backgroundColor = 'transparent'
+                  if (footprintActive || chartType !== style.id) e.currentTarget.style.backgroundColor = 'transparent'
                 }}
               >
                 <span>{style.label}</span>
-                {chartType === style.id && <span style={{ fontSize: 10 }}>✓</span>}
+                {!footprintActive && chartType === style.id && <span style={{ fontSize: 10 }}>✓</span>}
               </div>
             ))}
+            {footprint && <button type="button" className="tv-btn alpha-footprint-menu-option"
+              aria-pressed={footprintActive} onClick={() => { footprint.open(); setIsChartTypeMenuOpen(false) }}>
+              <span>Footprint</span>{footprintActive && <span aria-hidden="true">✓</span>}
+            </button>}
           </div>
         )}
       </div>
@@ -491,6 +504,7 @@ export const TopToolbar: React.FC = () => {
       <button
         type="button"
         onClick={() => setIndicatorModalOpen(true)}
+        disabled={footprintActive}
         className="tv-btn"
         style={{ height: 28, fontSize: 12, padding: '0 6px', display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}
         title="Indicators, Metrics & Strategies (Alt+I)"
@@ -519,6 +533,7 @@ export const TopToolbar: React.FC = () => {
       <button
         type="button"
         onClick={() => toggleIndicator('KRONOS')}
+        disabled={footprintActive}
         className={`tv-btn ${isKronosActive ? 'active' : ''}`}
         aria-pressed={isKronosActive}
         style={{
@@ -570,6 +585,7 @@ export const TopToolbar: React.FC = () => {
       <button
         type="button"
         onClick={() => setReplaying(!isReplaying)}
+        disabled={footprintActive}
         className={`tv-btn ${isReplaying ? 'active' : ''}`}
         style={{
           height: 28,
@@ -598,6 +614,7 @@ export const TopToolbar: React.FC = () => {
       <button
         type="button"
         onClick={() => clearAllDrawings()}
+        disabled={footprintActive}
         className="tv-btn"
         style={{ width: 26, height: 28, padding: 0, flexShrink: 0 }}
         title="Undo / Clear Drawings"
@@ -730,7 +747,7 @@ export const TopToolbar: React.FC = () => {
       </button>
 
       {/* 13. Chart Settings (Gear Icon) */}
-      <button
+      {/* <button
         type="button"
         onClick={() => setSettingsModalOpen(true)}
         className="tv-btn"
@@ -741,7 +758,7 @@ export const TopToolbar: React.FC = () => {
           <circle cx="12" cy="12" r="3" />
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
         </svg>
-      </button>
+      </button> */}
 
       {/* 14. Fullscreen Button */}
       <button
@@ -774,6 +791,34 @@ export const TopToolbar: React.FC = () => {
           <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
           <circle cx="12" cy="13" r="4" />
         </svg>
+      </button>
+
+      {/* 16. Multi-window Detach Button */}
+      <button
+        type="button"
+        onClick={async () => {
+          if (!symbol) return;
+          try {
+            const { invoke } = await import('@tauri-apps/api/core');
+            await invoke('detach_chart_window', { symbol, title: `Orca Chart — ${symbol}` });
+          } catch (e) {
+            console.warn('Detach failed:', e);
+          }
+        }}
+        className="tv-btn"
+        style={{
+          height: 28,
+          fontSize: 11,
+          padding: '0 6px',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 4,
+          flexShrink: 0
+        }}
+        title="Detach Chart to Independent Window (Multi-Monitor)"
+      >
+        <span>⧉</span>
+        <span className="tv-toolbar-label">Detach</span>
       </button>
 
     </div>

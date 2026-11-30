@@ -47,6 +47,19 @@ import {
 
 let isCloseHandlerRegistered = false
 
+let apiPromise: Promise<TerminalAPI> | null = null
+/** Alpha and the inspector must share one provider, database initialization and native tick channel. */
+export function ensureTauriApi(): Promise<TerminalAPI> {
+  if (typeof window !== 'undefined' && window.api) return Promise.resolve(window.api)
+  if (!apiPromise) {
+    apiPromise = createTauriApi().then((api) => {
+      window.api = api
+      return api
+    }).catch((error) => { apiPromise = null; throw error })
+  }
+  return apiPromise
+}
+
 export async function createTauriApi(): Promise<TerminalAPI> {
   const credManager = new CredentialManager()
   await credManager.initialize()
@@ -116,8 +129,9 @@ export async function createTauriApi(): Promise<TerminalAPI> {
     market: {
       getSymbols: () => piaProvider.getSymbols(),
       getCandles: async (params: GetCandlesInput) => {
-        // Prefer native binary IPC when running inside Tauri desktop app
-        if (typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__)) {
+        // The binary endpoint only supports unfiltered latest history.
+        if (params.from == null && params.to == null && !params.measurement && !params.providerSource &&
+            typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__)) {
           try {
             const apiKey = credManager.getApiKey() || undefined
             const baseUrl = credManager.getBaseUrl() || undefined
@@ -133,9 +147,8 @@ export async function createTauriApi(): Promise<TerminalAPI> {
                 binaryResponse instanceof ArrayBuffer
                   ? binaryResponse
                   : new Uint8Array(binaryResponse).buffer
-              if (buffer.byteLength > 0 && buffer.byteLength % 48 === 0) {
-                return decodeBinaryCandles(buffer)
-              }
+              const bars = decodeBinaryCandles(buffer)
+              if (bars.length > 0) return bars
             }
           } catch (nativeErr) {
             console.warn('[tauri-bridge] Native binary candles fallback to JS SDK:', nativeErr)

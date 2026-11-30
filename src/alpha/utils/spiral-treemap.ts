@@ -9,7 +9,7 @@ export interface HeatmapItem {
   name: string
   category: 'crypto' | 'forex' | 'metals' | 'stocks_idx' | 'stocks_us' | 'stocks_asia' | 'indices' | 'commodities' | string
   value: number // Weight/Market Cap/Volume
-  change24hPercent: number // e.g. -20.33, +4.5
+  change24hPercent?: number // e.g. -20.33, +4.5
   price?: number
   volume24h?: number
   marketCap?: number

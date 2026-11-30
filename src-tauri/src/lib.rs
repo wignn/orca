@@ -7,17 +7,43 @@ use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 use tokio::sync::mpsc;
 mod market_worker;
+mod treasury;
+mod tls;
 mod kronos;
 mod market_ipc;
+mod footprint;
 mod maritime;
+mod flights;
+mod private_analytics;
+mod sentiment;
+mod us_liquidity;
+mod ai_credentials;
 
 #[tauri::command]
 async fn market_python_request(
     state: tauri::State<'_, market_worker::MarketWorker>,
+    treasury: tauri::State<'_, treasury::TreasuryFeed>,
     method: String,
     params: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
+    // Compatibility for an already-open webview; never dispatch TradingView to Python.
+    if method == "treasury_us10y" {
+        return serde_json::to_value(treasury.get().await?).map_err(|e| e.to_string());
+    }
     state.request(&method, params).await
+}
+
+#[tauri::command]
+async fn get_macro_snapshot(
+    state: tauri::State<'_, market_worker::MarketWorker>,
+    country: Option<String>,
+) -> Result<serde_json::Value, String> {
+    state
+        .request(
+            "macro_indicators",
+            serde_json::json!({ "country": country }),
+        )
+        .await
 }
 
 const DEFAULT_BASE_URL: &str = "https://api-engine.wign.dev";
@@ -319,25 +345,6 @@ async fn pia_get_fear_greed() -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-async fn get_market_fear_greed() -> Result<serde_json::Value, String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
-        .build().map_err(|e| e.to_string())?;
-    let response = client.get("https://feargreedchart.com/api/?action=all")
-        .send().await.map_err(|e| e.to_string())?
-        .error_for_status().map_err(|e| e.to_string())?;
-    let data: serde_json::Value = response.json().await.map_err(|e| e.to_string())?;
-    let score = data["score"]["score"].as_f64()
-        .filter(|value| value.is_finite() && (0.0..=100.0).contains(value))
-        .ok_or("Invalid fear and greed score")?;
-    Ok(serde_json::json!({
-        "score": score,
-        "ts": data["ts"],
-        "components": data["score"]["components"]
-    }))
-}
-
-#[tauri::command]
 async fn pia_get_calendar() -> Result<serde_json::Value, String> {
     get_pia_client()?
         .request(reqwest::Method::GET, "/api/v1/economic/calendar", Some(&[("limit", "100")]), None)
@@ -359,6 +366,18 @@ async fn pia_get_social_posts() -> Result<serde_json::Value, String> {
 // ----------------------------------------------------------------
 
 static REALTIME_RUNNING: AtomicBool = AtomicBool::new(false);
+static REALTIME_STATUS: std::sync::LazyLock<std::sync::Mutex<serde_json::Value>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(serde_json::json!({
+        "connected": false, "status": "CONNECTING"
+    })));
+
+fn emit_realtime_status(app: &tauri::AppHandle, status: serde_json::Value) {
+    if let Ok(mut latest) = REALTIME_STATUS.lock() {
+        *latest = status;
+        let _ = app.emit("pia-realtime-status", &*latest);
+    }
+}
+
 type SymbolSender = Arc<tokio::sync::Mutex<Option<mpsc::UnboundedSender<Vec<String>>>>>;
 static SUB_SENDER: std::sync::LazyLock<SymbolSender> =
     std::sync::LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(None)));
@@ -369,7 +388,11 @@ async fn pia_start_realtime(
     initial_symbols: Vec<String>,
 ) -> Result<(), String> {
     if REALTIME_RUNNING.swap(true, Ordering::SeqCst) {
-        // Already running in background
+        // A reloaded webview missed earlier events. Replay actual transport state,
+        // not a guessed connected=true based on a running background task.
+        if let Ok(latest) = REALTIME_STATUS.lock() {
+            let _ = app.emit("pia-realtime-status", &*latest);
+        }
         if let Some(sender) = SUB_SENDER.lock().await.as_ref() {
             let _ = sender.send(initial_symbols);
         }
@@ -394,7 +417,7 @@ async fn pia_start_realtime(
             let client = match get_pia_client() {
                 Ok(c) => c,
                 Err(e) => {
-                    let _ = app.emit("pia-realtime-status", serde_json::json!({
+                    emit_realtime_status(&app, serde_json::json!({
                         "connected": false,
                         "error": format!("Client init error: {}", e)
                     }));
@@ -403,7 +426,7 @@ async fn pia_start_realtime(
                 }
             };
 
-            let _ = app.emit("pia-realtime-status", serde_json::json!({
+            emit_realtime_status(&app, serde_json::json!({
                 "connected": false,
                 "status": "CONNECTING"
             }));
@@ -411,7 +434,7 @@ async fn pia_start_realtime(
             let mut stream = match client.connect_realtime().await {
                 Ok(s) => s,
                 Err(e) => {
-                    let _ = app.emit("pia-realtime-status", serde_json::json!({
+                    emit_realtime_status(&app, serde_json::json!({
                         "connected": false,
                         "error": format!("WebSocket connect error: {}", e)
                     }));
@@ -420,7 +443,7 @@ async fn pia_start_realtime(
                 }
             };
 
-            let _ = app.emit("pia-realtime-status", serde_json::json!({
+            emit_realtime_status(&app, serde_json::json!({
                 "connected": true,
                 "status": "AUTHENTICATED"
             }));
@@ -477,10 +500,13 @@ async fn pia_start_realtime(
                             }
                             Ok(None) => {
                                 // Stream closed
+                                emit_realtime_status(&app, serde_json::json!({
+                                    "connected": false, "status": "DISCONNECTED"
+                                }));
                                 break;
                             }
                             Err(e) => {
-                                let _ = app.emit("pia-realtime-status", serde_json::json!({
+                                emit_realtime_status(&app, serde_json::json!({
                                     "connected": false,
                                     "error": format!("Stream error: {}", e)
                                 }));
@@ -573,8 +599,51 @@ async fn pia_subscribe_symbols(symbols: Vec<String>) -> Result<(), String> {
     Ok(())
 }
 
+static DETACHED_WINDOW_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[tauri::command]
+async fn detach_chart_window(app: tauri::AppHandle, symbol: String, title: String) -> Result<(), String> {
+    let clean = symbol.trim().to_uppercase();
+    let id = DETACHED_WINDOW_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let label = format!("detached-chart-{id}");
+    let url = format!("/?detached=chart&symbol={clean}&windowId={id}");
+    let window_title = if title.is_empty() {
+        format!("Orca Chart — {clean} (#{id})")
+    } else {
+        format!("{title} (#{id})")
+    };
+
+    let offset = ((id % 8) as f64) * 28.0;
+
+    let window = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App(url.into()))
+        .title(&window_title)
+        .inner_size(960.0, 620.0)
+        .min_inner_size(480.0, 320.0)
+        .position(100.0 + offset, 80.0 + offset)
+        .decorations(true)
+        .resizable(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let _ = window.show();
+    let _ = window.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+async fn close_all_detached_windows(app: tauri::AppHandle) -> Result<usize, String> {
+    let mut count = 0;
+    for (label, window) in app.webview_windows() {
+        if label.starts_with("detached-chart-") {
+            let _ = window.close();
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 #[tauri::command]
 fn app_exit(app_handle: tauri::AppHandle) {
+    app_handle.state::<treasury::TreasuryFeed>().shutdown();
     if let Some(runtime) = app_handle.try_state::<std::sync::Arc<kronos::KronosRuntime>>() {
         runtime.shutdown();
     }
@@ -583,32 +652,47 @@ fn app_exit(app_handle: tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    tls::initialize();
     tauri::Builder::default()
         .manage(market_worker::MarketWorker::new())
+        .manage(treasury::TreasuryFeed::new())
         .manage(std::sync::Arc::new(kronos::KronosRuntime::default()))
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             app_exit,
+            detach_chart_window,
+            close_all_detached_windows,
             auth_status,
             save_credentials,
             google_login,
             market_python_request,
+            treasury::get_treasury_us10y,
+            get_macro_snapshot,
+            private_analytics::private_analytics_enabled,
+            private_analytics::private_research_enabled,
+            private_analytics::private_analytics_run,
             pia_get_prices,
             pia_get_candles,
             market_ipc::pia_native_candles_binary,
             market_ipc::subscribe_market_ticks,
             pia_get_news,
             pia_get_orderbook,
+            footprint::footprint_preview_enabled,
+            footprint::footprint_preview_snapshot,
             maritime::maritime_preview_enabled,
             maritime::maritime_preview_snapshot,
+            flights::get_flights_snapshot,
             pia_get_symbols,
             pia_get_fear_greed,
-            get_market_fear_greed,
+            sentiment::get_market_fear_greed,
+            us_liquidity::get_us_liquidity,
             pia_get_calendar,
             pia_get_social_posts,
             pia_start_realtime,
             pia_subscribe_symbols,
             load_credentials,
+            ai_credentials::load_ai_provider_credentials,
+            ai_credentials::save_ai_provider_credentials,
             load_db,
             save_db,
             native_http_request,
@@ -624,9 +708,18 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                if window.label() == "main" {
+                    window.state::<treasury::TreasuryFeed>().shutdown();
+                }
                 window.state::<std::sync::Arc<kronos::KronosRuntime>>().shutdown();
             }
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
+// Tauri embeds the application manifest, but not the lib unit-test harness.
+// Keep the Common Controls v6 dependency strictly inside the test executable.
+#[cfg(all(test, target_os = "windows", target_env = "msvc"))]
+#[used]
+#[link_section = ".drectve"]
+static TEST_WINDOWS_MANIFEST: [u8; b" /MANIFESTDEPENDENCY:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\" ".len()] = *b" /MANIFESTDEPENDENCY:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\" ";

@@ -10,7 +10,6 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
-treasury = ["tvscraper @ git+https://github.com/Tekyyy/tvscraper.git"]
 stream = ["websockets>=12"]
 display = ["rich>=13"]
 dataframe = ["pandas>=2"]

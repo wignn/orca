@@ -1,0 +1,67 @@
+.alpha-footprint {
+  position: absolute;
+  inset: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font: 12px/1.25 'Segoe UI', system-ui, sans-serif;
+}
+.alpha-footprint-toolbar, .alpha-footprint-inspector {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 5px 10px;
+  background: var(--bg-surface);
+}
+.alpha-footprint-toolbar { min-height: 38px; border-bottom: 1px solid var(--border-subtle); }
+.alpha-footprint-status { display: flex; align-items: center; gap: 6px; color: var(--text-secondary); }
+.alpha-footprint-status i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.alpha-footprint-status[data-status='Live'] { color: var(--bullish); }
+.alpha-footprint-status:is([data-status='Incomplete'], [data-status='Reconnecting']) { color: var(--gold); }
+.alpha-footprint-status span { color: var(--text-secondary); }
+.alpha-footprint-controls { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.alpha-footprint-segment { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border-subtle); border-radius: 5px; background: var(--bg-app); }
+.alpha-footprint-controls button, .alpha-footprint-settings summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 24px;
+  min-width: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font: 600 11px/1 'Segoe UI', system-ui, sans-serif;
+  white-space: nowrap;
+}
+.alpha-footprint-controls button:hover, .alpha-footprint-settings summary:hover { background: var(--bg-surface-hover); color: var(--text-bright); }
+.alpha-footprint-controls button[aria-pressed='true'], .alpha-footprint-settings[open] summary { background: var(--bg-active); color: var(--text-bright); }
+.alpha-footprint-controls button:focus-visible, .alpha-footprint-settings summary:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }
+.alpha-footprint-settings { position: relative; }
+.alpha-footprint-settings summary { list-style: none; }
+.alpha-footprint-settings summary::-webkit-details-marker { display: none; }
+.alpha-footprint-popover { position: absolute; z-index: 5; top: calc(100% + 7px); right: 0; min-width: 155px; padding: 4px; border: 1px solid var(--border-medium); border-radius: 6px; background: var(--bg-surface); }
+.alpha-footprint-popover label { display: flex; align-items: center; gap: 6px; padding: 5px 6px; white-space: nowrap; cursor: pointer; }
+.alpha-footprint-popover label:hover { background: var(--bg-surface-hover); }
+.alpha-footprint-popover input { accent-color: var(--accent); }
+.alpha-footprint-viewport { position: relative; flex: 1; min-height: 0; }
+.alpha-footprint-canvas { position: absolute; inset: 0; overflow: hidden; }
+.alpha-footprint-empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 10px; color: var(--text-secondary); text-align: center; pointer-events: none; }
+.alpha-footprint-inspector { min-height: 33px; justify-content: space-between; border-top: 1px solid var(--border-subtle); color: var(--text-secondary); font-size: 11px; }
+.alpha-footprint-values, .alpha-footprint-key { display: flex; align-items: center; gap: 4px 13px; flex-wrap: wrap; }
+.alpha-footprint-values :is(strong, b) { color: var(--text-bright); font-family: Consolas, monospace; font-weight: 500; font-variant-numeric: tabular-nums; }
+.alpha-footprint-values [data-side='sell'] b { color: var(--bearish); }
+.alpha-footprint-values [data-side='buy'] b { color: var(--bullish); }
+.alpha-footprint-values em { color: var(--gold); font-style: normal; }
+.alpha-footprint-key span { white-space: nowrap; }
+.alpha-footprint-key i { display: inline-block; width: 10px; height: 7px; border: 1px solid var(--gold); }
+.alpha-footprint-chart-type { padding-inline: 3px; font-weight: 600; }
+.tv-btn.alpha-footprint-menu-option { width: 100%; justify-content: space-between; padding: 6px 12px; border-radius: 0; font-size: 12px; }
+.tv-btn.alpha-footprint-menu-option[aria-pressed='true'] { color: var(--accent); background: var(--bg-active); }

@@ -6,6 +6,7 @@
 
 import { create } from 'zustand'
 import type { PriceAlert, PriceQuote } from '@shared/types'
+import { validateAlertInput } from '../../lib/instrument-context'
 
 function playAlertSound(): void {
   try {
@@ -71,9 +72,10 @@ export const useAlertsStore = create<AlertsState>((set, get) => ({
   },
 
   createAlert: async (params) => {
+    if (!validateAlertInput(params.symbol, params.targetPrice, params.direction)) return false
     const newAlert: PriceAlert = {
       id: 'alert_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
-      symbol: params.symbol.toUpperCase(),
+      symbol: params.symbol.trim().toUpperCase(),
       targetPrice: params.targetPrice,
       direction: params.direction,
       triggered: false,
@@ -118,6 +120,7 @@ export const useAlertsStore = create<AlertsState>((set, get) => ({
   checkPriceAlerts: (quote: PriceQuote) => {
     const { alerts } = get()
     const currentPrice = quote.price
+    if (!Number.isFinite(currentPrice) || currentPrice <= 0) return
     const symbol = quote.symbol
     const prevPrice = previousPrices[symbol] ?? currentPrice
     previousPrices[symbol] = currentPrice

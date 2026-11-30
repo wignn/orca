@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import type { AnalyticsSubmit } from "../lib/private-analytics-dev";
 import { post } from "../lib/api";
 import { loadOverview, selectSymbol, selectTf } from "../lib/data";
 import { getState, setState, useStore } from "../lib/store";
 import { age, short } from "../lib/format";
 import { viewNavigation } from "../lib/view-navigation";
+import { playTerminalSound, getAudioConfig, setAudioConfig } from "../lib/audio";
 
 
 export function useNow(ms = 1000) {
@@ -82,7 +84,7 @@ export function findSymbol(raw: string, symbols: string[] = []): string | null {
   return null;
 }
 
-export function CommandBar() {
+export function CommandBar({ submitAnalytics }: { submitAnalytics?: AnalyticsSubmit }) {
   const symbol = useStore((s) => s.symbol);
   const ov = useStore((s) => s.ov);
   const hint = useStore((s) => s.cmdHint);
@@ -106,18 +108,37 @@ export function CommandBar() {
     if (input.current) input.current.value = "";
     setQuery("");
     if (!raw) return;
+    playTerminalSound("click");
 
     const syms: string[] = ov?.settings?.symbols || [];
+    if (submitAnalytics && /^(SCAN|CORR)(\s|$)/.test(raw)) {
+      const result = await submitAnalytics(raw);
+      if (result.handled) {
+        if (result.error) flash(result.error);
+        return;
+      }
+    }
     const sym = findSymbol(raw, syms);
     const tfm = ({ "1M": "1", "5M": "5", "15M": "15", "1H": "60", "4H": "240" } as Record<string, string>)[raw];
     const views: Partial<Record<string, (typeof viewNavigation)[number]["id"]>> = {
       EVAL: "eval",
       HEAT: "heatmap",
+      MAP: "macromaps",
       MAPS: "macromaps",
-      VALID: "valid",
-      VAL: "valid",
-      TRADES: "trades",
+      GEO: "macromaps",
+      GEOINT: "macromaps",
+      VALID: "macromaps",
+      VAL: "macromaps",
+      VESSEL: "macromaps",
+      VESSELS: "macromaps",
+      NEWS: "news",
       N: "news",
+      TRADES: "trades",
+      LOG: "log",
+      SET: "settings",
+      SETTINGS: "settings",
+      CONFIG: "settings",
+      PREF: "settings",
     };
     const targetView = viewNavigation.find((entry) => entry.command === raw)?.id ?? views[raw];
 
@@ -185,7 +206,10 @@ export function FKeys() {
           key={k.id}
           aria-keyshortcuts={k.key}
           className={view === k.id ? "on" : ""}
-          onClick={() => setState({ view: k.id })}
+          onClick={() => {
+            playTerminalSound("click");
+            setState({ view: k.id });
+          }}
         >
           <b>{k.key}</b>
           {k.label}
@@ -212,6 +236,17 @@ export function Alerts() {
 export function StatusLine() {
   const socket = useStore((s) => s.socket);
   const creds = useStore((s) => s.credentials);
+  const [audioEnabled, setAudioEnabled] = useState(() => getAudioConfig().enabled);
+
+  useEffect(() => {
+    const onUpdate = (e: any) => {
+      if (typeof e.detail?.enabled === "boolean") {
+        setAudioEnabled(e.detail.enabled);
+      }
+    };
+    window.addEventListener("orca-audio-update", onUpdate);
+    return () => window.removeEventListener("orca-audio-update", onUpdate);
+  }, []);
 
   return (
     <footer className="statusline">
@@ -226,8 +261,22 @@ export function StatusLine() {
       <div>
         LATENCY: <b>{socket.latencyMs == null ? "—" : `${socket.latencyMs} ms`}</b>
       </div>
-      <div style={{ marginLeft: "auto" }}>
-        VERSION: <b>v1.0.1-ENTERPRISE</b>
+      <div style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 12 }}>
+        <button
+          type="button"
+          className={`kbtn mini ${audioEnabled ? "on" : ""}`}
+          style={{ padding: "0 6px", display: "inline-flex", alignItems: "center", cursor: "pointer", fontSize: "10px" }}
+          onClick={() => {
+            const next = !audioEnabled;
+            setAudioConfig({ enabled: next });
+            setAudioEnabled(next);
+            if (next) playTerminalSound("click");
+          }}
+          title="Toggle Terminal Audio Cues"
+        >
+          {audioEnabled ? "AUDIO ON" : "AUDIO MUTED"}
+        </button>
+        <span>VERSION: <b>v2.0.0-ENTERPRISE</b></span>
       </div>
     </footer>
   );

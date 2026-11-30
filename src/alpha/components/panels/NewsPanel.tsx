@@ -2,6 +2,9 @@ import React, { useState, useEffect } from 'react'
 import { useNewsStore } from '../../stores/useNewsStore'
 import { THEME_TOKENS } from '../../theme/tokens'
 import type { NewsArticle } from '@shared/types'
+import { useStore } from '../../../lib/store'
+import { newsMatchesSymbol } from '../../../lib/news-context'
+import { NewsContextFilter } from '../../../components/NewsContextFilter'
 
 const CATEGORIES = ['All', 'Macro', 'Crypto', 'Stocks', 'Commodities', 'Energy']
 
@@ -18,9 +21,12 @@ export const NewsPanel: React.FC<NewsPanelProps> = ({ customArticles }) => {
   const startRealtimeSync = useNewsStore((state) => state.startRealtimeSync)
 
   const selectedArticle = useNewsStore((state) => state.selectedArticle)
-  const articles = customArticles ?? (selectedArticle
+  const scope = useStore((state) => state.newsScope)
+  const symbol = useStore((state) => state.symbol)
+  const availableArticles = customArticles ?? (selectedArticle
     ? [selectedArticle, ...storeArticles.filter((item) => item.id !== selectedArticle.id && item.url !== selectedArticle.url)]
     : storeArticles)
+  const articles = availableArticles.filter((article) => scope === 'all' || newsMatchesSymbol(article, symbol))
   const [currentTimestamp, setCurrentTimestamp] = useState<number>(() => Date.now())
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({})
 
@@ -133,6 +139,8 @@ export const NewsPanel: React.FC<NewsPanelProps> = ({ customArticles }) => {
         </button>
       </div>
 
+      <NewsContextFilter />
+      {scope === 'symbol' && articles.length === 0 && <div style={{ padding: 12, color: THEME_TOKENS.colors.textSecondary }}>No text matches for {symbol ?? 'the active symbol'} in the loaded articles. Select ALL NEWS for broader context.</div>}
       {/* Category Pills Strip */}
       <div
         style={{

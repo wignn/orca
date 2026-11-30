@@ -61,3 +61,36 @@ export function cargoCategory(code: number | null) {
   const digit = code % 10;
   return digit >= 1 && digit <= 4 ? `Hazard category ${"ABCD"[digit - 1]}` : "Not reported";
 }
+
+export type VesselCategory = "tanker" | "cargo" | "passenger" | "fishing" | "tug" | "pleasure" | "other";
+
+export function resolveVesselCategory(code: number | null): VesselCategory {
+  if (code === null) return "other";
+  if (code >= 80 && code <= 89) return "tanker";
+  if (code >= 70 && code <= 79) return "cargo";
+  if (code >= 60 && code <= 69) return "passenger";
+  if (code === 30) return "fishing";
+  if (code === 52 || code === 31 || code === 32 || code === 50 || code === 53) return "tug";
+  if (code === 36 || code === 37) return "pleasure";
+  return "other";
+}
+
+export function vesselCategoryColor(cat: VesselCategory): string {
+  switch (cat) {
+    case "tanker":
+      return "#ff6b35"; // Vibrant Amber-Orange
+    case "cargo":
+      return "#00e5ff"; // Electric Cyan
+    case "passenger":
+      return "#4ade80"; // Emerald Green
+    case "fishing":
+      return "#facc15"; // Yellow
+    case "tug":
+      return "#c084fc"; // Purple / Violet
+    case "pleasure":
+      return "#f43f5e"; // Rose
+    default:
+      return "#94a3b8"; // Slate Gray
+  }
+}
+

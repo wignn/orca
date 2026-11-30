@@ -83,6 +83,9 @@ export function mapPiaAssetTypeToCategory(assetType: string, symbol: string): As
   const cleanSym = (symbol || '').toUpperCase().trim()
   const cleanType = (assetType || '').toLowerCase().trim()
 
+  if (cleanType === 'bond' || cleanType === 'credit') return 'bonds'
+  if (cleanType === 'fund' || cleanType === 'etf') return 'funds'
+
   const known = getKnownInstrument(cleanSym)
   if (known) return known.category
 

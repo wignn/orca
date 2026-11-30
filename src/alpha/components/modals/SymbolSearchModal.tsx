@@ -2,11 +2,11 @@ import React, { useState, useEffect, useRef } from 'react'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { useMarketStore } from '../../stores/useMarketStore'
 import { THEME_TOKENS } from '../../theme/tokens'
-import type { AssetCategory } from '@shared/types'
+import type { AssetCategory } from '../../shared/types'
 import { SymbolLogo } from '../common/SymbolLogo'
 import { dailyChange } from '../../../lib/daily-change'
 
-const CATEGORIES = ['all', 'indices', 'forex', 'crypto', 'metals', 'commodities', 'stocks'] as const
+const CATEGORIES = ['all', 'indices', 'forex', 'crypto', 'metals', 'commodities', 'stocks', 'bonds', 'funds'] as const
 
 export const SymbolSearchModal: React.FC = () => {
   const { isSymbolSearchOpen, setSymbolSearchOpen } = useWorkspaceStore()

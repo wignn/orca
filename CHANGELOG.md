@@ -1,0 +1,75 @@
+# Changelog
+
+Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
+semantic versioning. An unreleased entry does not indicate a published installer
+or an available automatic update.
+
+## [2.0.0] - Unreleased
+
+### Added
+
+- Linked Monitor, Alpha and News instrument context through LINK A, preserving
+  exact provider symbols rather than substituting spot, perpetual or broker aliases.
+- Instrument Overview with loaded market observations, related headlines and
+  device-local alert controls.
+- Cross-Asset Monitor grouped by loaded catalog categories.
+- Economic Events with independent country and impact filters, UTC scheduling,
+  actual/forecast/previous values and explicit release phases.
+- Market Movers with category filtering, top gainers and decliners, last prices
+  and comparable provider 24-hour changes from the loaded universe.
+- Market Breadth sharing the Movers category and valid sample, with advancing,
+  declining and unchanged counts, distribution and coverage.
+- Private, opt-in Research with bounded symbol sets, common-period comparisons
+  and account/context result isolation. It remains off by default and descriptive;
+  it does not create orders.
+
+### Changed
+
+- Reorganized the lower Monitor dashboard into balanced, responsive panel rows
+  with consistent headers, spacing and numerical alignment.
+- Replaced Watchlist Scan and Chart Correlation in Monitor with Market Movers and
+  Market Breadth. The private analytics implementation is retained but is no
+  longer requested by opening Monitor.
+- Widened Economic Events, allowed event names to wrap without clipping and
+  removed redundant identical country/currency labels.
+- Simplified calendar metadata and grouped the US10Y yield observation under
+  Bonds, retaining compact delayed/stale indicators without verbose provider text.
+- Migrated the existing `TVC:US10Y` TradingView path from the Python worker to a
+  native Rust feed using pinned `tradingview-rs`. Other Python services remain.
+- Synchronized application metadata, Cargo lockfiles and visible version labels
+  to `2.0.0`.
+
+### Fixed
+
+- Selected the process-wide Rustls crypto provider at application startup, before
+  network clients can encounter ambiguous `ring`/`aws-lc-rs` defaults. Certificate
+  verification remains enabled.
+- Prevented partial Alpha catalog refreshes from replacing the selected exact
+  instrument or propagating an unwanted replacement into Monitor.
+- Registered realtime listeners before stream startup, replayed transport status
+  on reattachment and reported clean stream closure as disconnected.
+- Preserved Treasury price receipt times across cached requests and partial
+  updates, with bounded startup waits, reconnect handling and shutdown.
+- Excluded invalid, approximate, unknown-period and old/unverified receipt data
+  from Movers/Breadth instead of counting missing observations as unchanged.
+
+### Scope and validation
+
+- Movers/Breadth use existing loaded snapshots without additional acquisition.
+  They are not full-exchange breadth or synchronized live rankings. Eligibility
+  requires an explicit provider 24-hour change and a receipt within five minutes;
+  receipt age does not establish source freshness.
+- Frontend validation: 80 tests and 445 assertions passed; production build passed
+  with existing dependency annotation, mixed-import and bundle-size warnings.
+- Native validation: `cargo check --lib --locked` passed; 26 unit tests passed and
+  two external live-endpoint tests were ignored, including a passing isolated
+  child-process TLS startup regression test.
+- Browser component tests with mocked native transport passed six widths from
+  390px to 1920px, shared filtering, exact-symbol navigation and coverage checks.
+  This is not full native/live acceptance. Desktop restart validation, real alert
+  triggers/restart persistence and genuine-history Research acceptance remain open.
+- The version bump itself was checked for metadata/label consistency; no installer
+  was built or published. Rebuild and restart the native app to apply Rust and
+  native version changes. Frontend hot reload alone is insufficient.
+- No account enforcement, quotas, server-side historical storage, cTrader
+  subscriptions or production configuration changes are part of this release note.

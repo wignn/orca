@@ -1,0 +1,50 @@
+.movers-toolbar { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-bottom: 1px solid var(--line-2); min-width: 0; }
+.movers-toolbar label { color: var(--muted); font-size: 10px; }
+.movers-toolbar select { min-width: 0; max-width: 160px; height: 26px; border: 1px solid var(--line); background: var(--bg); color: var(--text); padding: 3px 7px; font: 11px var(--mono); border-radius: 0; }
+.movers-toolbar > span { margin-left: auto; color: var(--muted); font-size: 10px; }
+.movers-tables { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.movers-price-fallback { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.movers-side { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.movers-side + .movers-side { border-left: 1px solid var(--line); }
+.movers-side h3 { margin: 0; padding: 5px 9px; background: var(--bar-2); font: 500 12px var(--cond); color: var(--text-2); }
+.movers-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.market-movers .t { table-layout: fixed; }
+.market-movers .t th:first-child { width: 45%; }
+.market-movers .t :is(th, td) { padding: 5px 7px; font-size: 10px; }
+.market-movers .t thead th { font: 500 10px var(--cond); }
+.market-movers .t tbody th { position: static; text-align: left; background: transparent; border-bottom: 1px solid var(--line-2); }
+.market-movers .t td { overflow-wrap: anywhere; white-space: normal; }
+.market-movers .t tbody button { display: block; max-width: 100%; padding: 0; border: 0; background: transparent; color: var(--amber); font: 500 10px/1.4 var(--mono); overflow-wrap: anywhere; text-align: left; }
+.market-movers .t tbody tr:hover { background: var(--bar-2); }
+.market-movers .t td.up { color: var(--up); }
+.market-movers .t td.dn { color: var(--down); }
+.movers-empty { margin: 0; padding: 12px 9px; color: var(--muted); font-size: 10px; line-height: 1.6; }
+.movers-coverage { display: flex; flex-wrap: wrap; gap: 3px 8px; padding: 5px 9px; border-top: 1px solid var(--line-2); color: var(--muted); font-size: 9px; }
+.movers-coverage > span { margin-left: auto; }
+.breadth-body { display: flex; flex-direction: column; justify-content: space-between; height: 100%; overflow: hidden; }
+.breadth-heading { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px; align-items: baseline; font-size: 11px; }
+.breadth-heading strong { font-weight: 500; }
+.breadth-heading > span { color: var(--muted); font-size: 9px; }
+.breadth-counts { margin: 0; }
+.breadth-counts > div { display: flex; justify-content: space-between; align-items: center; padding: 3px 0; border-bottom: 1px solid var(--line-2); }
+.breadth-counts dt { display: flex; align-items: center; gap: 7px; color: var(--text-2); font-size: 11px; }
+.breadth-counts dd { margin: 0; font: 600 13px/1 var(--cond); }
+.breadth-dot { display: inline-block; width: 5px; height: 5px; background: currentColor; }
+.breadth-distribution { display: flex; height: 5px; flex: none; background: var(--bar); gap: 1px; margin-block: 2px; }
+.breadth-up { background: var(--up); }
+.breadth-down { background: var(--down); }
+.breadth-flat { background: var(--muted); }
+.breadth-ratio { display: flex; align-items: baseline; gap: 7px; }
+.breadth-ratio strong { color: var(--text); font: 600 24px/1 var(--cond); }
+.breadth-ratio > span { color: var(--muted); font-size: 10px; }
+.breadth-coverage { margin: 0; color: var(--muted); font-size: 9px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.breadth-coverage > span { display: inline; }
+@media (max-width: 760px) {
+  .movers-toolbar { flex-wrap: wrap; }
+  .movers-toolbar select { min-height: 44px; }
+  .movers-toolbar > span { font-size: 9px; }
+  .movers-tables { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
+  .movers-side { min-height: 150px; }
+  .movers-side + .movers-side { border-left: 0; border-top: 1px solid var(--line); }
+  .market-movers .t tbody button { padding-block: 6px; }
+}

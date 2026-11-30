@@ -905,16 +905,11 @@ export const IntelligencePanel: React.FC = () => {
     analysisSnapshots,
     isBusy,
     statusMessage,
-    isConfigOpen,
     committeeMode,
     setCommitteeMode,
-    setConfigOpen,
-    updateConfig,
-    applyPreset,
     sendMessage,
     abortGeneration,
-    clearChat,
-    testConnection
+    clearChat
   } = useAiAgentStore()
   const sentinelHookState = useSentinelStore()
   const sentinelLiveState = useSentinelStore.getState()
@@ -932,14 +927,6 @@ export const IntelligencePanel: React.FC = () => {
     ? latestSnapshot
     : null
 
-  // Local draft for settings modal
-  const [draftBaseUrl, setDraftBaseUrl] = useState(config.baseUrl)
-  const [draftApiKey, setDraftApiKey] = useState(config.apiKey)
-  const [draftModel, setDraftModel] = useState(config.model)
-  const [draftTemperature, setDraftTemperature] = useState(config.temperature ?? 0.1)
-  const [showApiKey, setShowApiKey] = useState(false)
-  const [testStatus, setTestStatus] = useState<{ testing: boolean; result?: string; isError?: boolean } | null>(null)
-
   const messagesEndRef = useRef<HTMLDivElement>(null)
 
   const precision = getSymbolPrecision(symbol ?? '', symInfo?.category, currentPrice)
@@ -956,17 +943,6 @@ export const IntelligencePanel: React.FC = () => {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, statusMessage])
-
-  // Sync draft config when modal opens
-  useEffect(() => {
-    if (isConfigOpen) {
-      setDraftBaseUrl(config.baseUrl)
-      setDraftApiKey(config.apiKey)
-      setDraftModel(config.model)
-      setDraftTemperature(config.temperature ?? 0.1)
-      setTestStatus(null)
-    }
-  }, [isConfigOpen, config])
 
   // Load Desk Quant insights
   useEffect(() => {
@@ -1017,38 +993,6 @@ export const IntelligencePanel: React.FC = () => {
   const handleQuickAction = async (promptText: string): Promise<void> => {
     if (isBusy || !symbol) return
     await sendMessage(promptText, symbol)
-  }
-
-  const handleSaveConfig = (): void => {
-    updateConfig({
-      baseUrl: draftBaseUrl.trim(),
-      apiKey: draftApiKey.trim(),
-      model: draftModel.trim(),
-      temperature: draftTemperature
-    })
-    setConfigOpen(false)
-  }
-
-  const handleTestConnection = async (): Promise<void> => {
-    setTestStatus({ testing: true })
-    const res = await testConnection({
-      baseUrl: draftBaseUrl.trim(),
-      apiKey: draftApiKey.trim(),
-      model: draftModel.trim()
-    })
-    if (res.success) {
-      setTestStatus({
-        testing: false,
-        result: `Connected successfully (${res.latencyMs}ms)`,
-        isError: false
-      })
-    } else {
-      setTestStatus({
-        testing: false,
-        result: res.error || 'Connection failed',
-        isError: true
-      })
-    }
   }
 
   const getSentimentColor = (sentiment?: string): string => {
@@ -1144,7 +1088,7 @@ export const IntelligencePanel: React.FC = () => {
             type="button"
             aria-pressed={committeeMode}
             onClick={() => setCommitteeMode(!committeeMode)}
-            title="Toggle 3-Agent Trading Committee (Technical + Quant + Risk)"
+            title="Cross-check relevant evidence and review risks without forcing unrelated tools"
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -1161,7 +1105,7 @@ export const IntelligencePanel: React.FC = () => {
             }}
           >
             <ShieldCheck size={10} color={committeeMode ? '#FDE68A' : '#64748B'} />
-            <span>Committee</span>
+            <span>Deep review</span>
           </button>
 
           <button
@@ -1206,8 +1150,8 @@ export const IntelligencePanel: React.FC = () => {
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <button
             type="button"
-            onClick={() => setConfigOpen(true)}
-            title="Configure AI Model & Provider (OpenAI, DeepSeek, etc.)"
+            onClick={() => window.dispatchEvent(new CustomEvent('orca:open-ai-settings'))}
+            title="Open Settings > AI Agent"
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -1224,7 +1168,7 @@ export const IntelligencePanel: React.FC = () => {
           >
             <Settings size={11} color="#64748B" />
             <span style={{ fontFamily: THEME_TOKENS.typography.fontMono, fontSize: 9.5 }}>
-              {config.provider === 'openai' ? config.model : 'Built-in'}
+              {config.model}
             </span>
           </button>
         </div>
@@ -1303,7 +1247,7 @@ export const IntelligencePanel: React.FC = () => {
                             cursor: isBusy ? 'not-allowed' : 'pointer'
                           }}
                         >
-                          Run Committee
+                          Review with AI
                         </button>
                         <button
                           type="button"
@@ -1403,7 +1347,7 @@ export const IntelligencePanel: React.FC = () => {
                           <Terminal size={12} color="#38BDF8" />
                           <span style={{ letterSpacing: '0.04em' }}>ORCA ALPHA</span>
                           <span style={{ color: '#64748B', fontWeight: 400, fontFamily: THEME_TOKENS.typography.fontMono, fontSize: 9 }}>
-                            [{config.provider === 'openai' ? config.model : 'Quant Engine'}]
+                            [{config.model}]
                           </span>
                         </div>
                       </div>
@@ -1927,347 +1871,6 @@ export const IntelligencePanel: React.FC = () => {
         </div>
       )}
 
-      {/* MODAL: AI MODEL & PROVIDER CONFIGURATION */}
-      {isConfigOpen && (
-        <div
-          style={{
-            position: 'absolute',
-            inset: 0,
-            backgroundColor: 'rgba(7, 9, 14, 0.88)',
-            backdropFilter: 'blur(6px)',
-            zIndex: 50,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 16
-          }}
-        >
-          <div
-            style={{
-              width: '100%',
-              maxWidth: 380,
-              backgroundColor: '#0D111A',
-              border: '1px solid rgba(255, 255, 255, 0.12)',
-              borderRadius: 8,
-              padding: 18,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 14,
-              boxShadow: '0 20px 40px rgba(0, 0, 0, 0.8)'
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-                <Settings size={14} color="#D4AF37" />
-                <span style={{ fontWeight: 700, fontSize: 13, color: '#F4F6FC' }}>
-                  ORCA Alpha Configuration
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setConfigOpen(false)}
-                style={{
-                  border: 'none',
-                  background: 'none',
-                  color: '#838896',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  padding: 2
-                }}
-              >
-                <X size={15} />
-              </button>
-            </div>
-
-            {/* Provider Selector Switch */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <span style={{ fontSize: 11, color: '#838896' }}>Engine Mode:</span>
-              <div
-                style={{
-                  display: 'flex',
-                  backgroundColor: '#07090E',
-                  padding: 3,
-                  borderRadius: 6,
-                  border: '1px solid rgba(255, 255, 255, 0.08)'
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => updateConfig({ provider: 'builtin' })}
-                  style={{
-                    flex: 1,
-                    padding: '6px 8px',
-                    borderRadius: 4,
-                    border: 'none',
-                    backgroundColor: config.provider === 'builtin' ? '#D4AF37' : 'transparent',
-                    color: config.provider === 'builtin' ? '#07090E' : '#838896',
-                    fontWeight: 700,
-                    fontSize: 11,
-                    cursor: 'pointer'
-                  }}
-                >
-                  Built-in Quant
-                </button>
-                <button
-                  type="button"
-                  onClick={() => updateConfig({ provider: 'openai' })}
-                  style={{
-                    flex: 1,
-                    padding: '6px 8px',
-                    borderRadius: 4,
-                    border: 'none',
-                    backgroundColor: config.provider === 'openai' ? '#D4AF37' : 'transparent',
-                    color: config.provider === 'openai' ? '#07090E' : '#838896',
-                    fontWeight: 700,
-                    fontSize: 11,
-                    cursor: 'pointer'
-                  }}
-                >
-                  OpenAI Compatible
-                </button>
-              </div>
-            </div>
-
-            {/* OpenAI-compatible Details */}
-            {config.provider === 'openai' ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {/* 1-Click Presets */}
-                <div>
-                  <span style={{ fontSize: 10, color: '#838896' }}>Quick Presets:</span>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
-                    {(['openai', 'deepseek', 'openrouter', 'groq', 'ollama'] as const).map(
-                      (preset) => (
-                        <button
-                          key={preset}
-                          type="button"
-                          onClick={() => {
-                            applyPreset(preset)
-                            const next = useAiAgentStore.getState().config
-                            setDraftBaseUrl(next.baseUrl)
-                            setDraftModel(next.model)
-                            setDraftTemperature(next.temperature ?? 0.1)
-                          }}
-                          style={{
-                            padding: '3px 7px',
-                            backgroundColor: 'rgba(255, 255, 255, 0.04)',
-                            border: '1px solid rgba(255, 255, 255, 0.1)',
-                            borderRadius: 4,
-                            color: '#CBD5E1',
-                            fontSize: 10,
-                            cursor: 'pointer'
-                          }}
-                        >
-                          {preset.toUpperCase()}
-                        </button>
-                      )
-                    )}
-                  </div>
-                </div>
-
-                {/* Base URL */}
-                <div>
-                  <label style={{ display: 'block', fontSize: 10, color: '#838896', marginBottom: 4 }}>
-                    Base URL:
-                  </label>
-                  <input
-                    type="text"
-                    value={draftBaseUrl}
-                    onChange={(e) => setDraftBaseUrl(e.target.value)}
-                    placeholder="https://api.openai.com/v1"
-                    style={{
-                      width: '100%',
-                      padding: '7px 10px',
-                      backgroundColor: '#07090E',
-                      border: '1px solid rgba(255, 255, 255, 0.12)',
-                      borderRadius: 6,
-                      color: '#F4F6FC',
-                      fontSize: 11,
-                      fontFamily: THEME_TOKENS.typography?.fontMono || 'monospace',
-                      boxSizing: 'border-box'
-                    }}
-                  />
-                </div>
-
-                {/* API Key */}
-                <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                    <label style={{ fontSize: 10, color: '#838896' }}>API Key:</label>
-                    <button
-                      type="button"
-                      onClick={() => setShowApiKey(!showApiKey)}
-                      style={{
-                        background: 'none',
-                        border: 'none',
-                        color: '#D4AF37',
-                        fontSize: 10,
-                        cursor: 'pointer'
-                      }}
-                    >
-                      {showApiKey ? 'Hide' : 'Show'}
-                    </button>
-                  </div>
-                  <input
-                    type={showApiKey ? 'text' : 'password'}
-                    value={draftApiKey}
-                    onChange={(e) => setDraftApiKey(e.target.value)}
-                    placeholder="sk-... (leave empty for local models)"
-                    style={{
-                      width: '100%',
-                      padding: '7px 10px',
-                      backgroundColor: '#07090E',
-                      border: '1px solid rgba(255, 255, 255, 0.12)',
-                      borderRadius: 6,
-                      color: '#F4F6FC',
-                      fontSize: 11,
-                      fontFamily: THEME_TOKENS.typography?.fontMono || 'monospace',
-                      boxSizing: 'border-box'
-                    }}
-                  />
-                </div>
-
-                {/* Model Name */}
-                <div>
-                  <label style={{ display: 'block', fontSize: 10, color: '#838896', marginBottom: 4 }}>
-                    Model:
-                  </label>
-                  <input
-                    type="text"
-                    value={draftModel}
-                    onChange={(e) => setDraftModel(e.target.value)}
-                    placeholder="gpt-4o-mini / deepseek-chat / llama3.1"
-                    style={{
-                      width: '100%',
-                      padding: '7px 10px',
-                      backgroundColor: '#07090E',
-                      border: '1px solid rgba(255, 255, 255, 0.12)',
-                      borderRadius: 6,
-                      color: '#F4F6FC',
-                      fontSize: 11,
-                      fontFamily: THEME_TOKENS.typography?.fontMono || 'monospace',
-                      boxSizing: 'border-box'
-                    }}
-                  />
-                </div>
-
-                {/* Temperature Slider */}
-                <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                    <label style={{ fontSize: 10, color: '#838896' }}>
-                      Temperature (Quant Determinism):
-                    </label>
-                    <span style={{ fontSize: 10, fontFamily: THEME_TOKENS.typography.fontMono, color: '#D4AF37' }}>
-                      {draftTemperature}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0"
-                    max="1"
-                    step="0.05"
-                    value={draftTemperature}
-                    onChange={(e) => setDraftTemperature(parseFloat(e.target.value))}
-                    style={{ width: '100%', accentColor: '#D4AF37' }}
-                  />
-                </div>
-
-                {/* Test Connection Button */}
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <button
-                    type="button"
-                    disabled={testStatus?.testing}
-                    onClick={handleTestConnection}
-                    style={{
-                      padding: '5px 10px',
-                      backgroundColor: 'rgba(255, 255, 255, 0.05)',
-                      border: '1px solid rgba(255, 255, 255, 0.12)',
-                      borderRadius: 4,
-                      color: '#CBD5E1',
-                      fontSize: 10,
-                      cursor: testStatus?.testing ? 'not-allowed' : 'pointer'
-                    }}
-                  >
-                    {testStatus?.testing ? 'Testing...' : 'Test Connection'}
-                  </button>
-
-                  {testStatus?.result && (
-                    <span
-                      style={{
-                        fontSize: 10,
-                        fontFamily: THEME_TOKENS.typography.fontMono,
-                        color: testStatus.isError ? '#F43F5E' : '#10B981',
-                        maxWidth: 200,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap'
-                      }}
-                    >
-                      {testStatus.result}
-                    </span>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <div
-                style={{
-                  fontSize: 11,
-                  color: '#94A3B8',
-                  lineHeight: 1.5,
-                  padding: 10,
-                  backgroundColor: '#07090E',
-                  borderRadius: 6,
-                  border: '1px solid rgba(255, 255, 255, 0.06)',
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  gap: 8
-                }}
-              >
-                <ShieldCheck size={16} color="#10B981" style={{ flexShrink: 0, marginTop: 2 }} />
-                <span>
-                  <strong>Zero Configuration:</strong> Powered by ORCA Alpha built-in quantitative engine. No external API key required. Ingests news sentiment, orderbook depth, and projects support/resistance and trendlines directly to the chart.
-                </span>
-              </div>
-            )}
-
-            {/* Save / Close Buttons */}
-            <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
-              <button
-                type="button"
-                onClick={handleSaveConfig}
-                style={{
-                  flex: 1,
-                  padding: '8px 12px',
-                  backgroundColor: '#D4AF37',
-                  color: '#07090E',
-                  border: 'none',
-                  borderRadius: 6,
-                  fontWeight: 700,
-                  fontSize: 11,
-                  cursor: 'pointer'
-                }}
-              >
-                Save &amp; Apply
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfigOpen(false)}
-                style={{
-                  padding: '8px 12px',
-                  backgroundColor: 'transparent',
-                  border: '1px solid rgba(255, 255, 255, 0.1)',
-                  color: '#838896',
-                  borderRadius: 6,
-                  fontSize: 11,
-                  cursor: 'pointer'
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   )
 }

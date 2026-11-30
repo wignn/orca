@@ -1,0 +1,25 @@
+.research-workspace { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--panel); overflow: auto; }
+.research-header { display: flex; align-items: start; justify-content: space-between; gap: 16px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+.research-header h1 { margin: 0; font: 600 28px var(--cond); }
+.research-header small { color: var(--amber); font: 11px var(--mono); margin-left: 12px; }
+.research-header p { margin: 5px 0 0; color: var(--text-2); }
+.research-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px 20px; }
+.research-controls label { display: flex; align-items: center; gap: 8px; }
+.research-controls select { max-width: 220px; background: var(--bg); color: var(--text); padding: 6px; border: 1px solid var(--line); font: inherit; }
+.research-controls > span { flex: 1; color: var(--muted); }
+.research-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 20px 12px; border-bottom: 1px solid var(--line); }
+.research-content { flex: 1; padding: 16px 20px; min-height: 180px; }
+.research-content h2 { font: 600 22px var(--cond); margin: 12px 0 6px; }
+.research-content p { max-width: 90ch; color: var(--text-2); line-height: 1.7; }
+.research-content .research-source { color: var(--muted); margin-top: 0; }
+.research-content .research-window { color: var(--amber); padding: 8px 0; }
+.research-table { overflow: auto; border: 1px solid var(--line); }
+.research-table table { min-width: 780px; width: 100%; table-layout: auto; }
+.research-table th, .research-table td { white-space: nowrap; padding: 9px 12px; text-align: right; }
+.research-table th:first-child, .research-table td:last-child { text-align: left; }
+.research-symbol { color: var(--amber); background: none; border: 0; padding: 0; font: inherit; text-align: left; }
+.research-symbol:hover { text-decoration: underline; }
+.research-workspace footer { padding: 10px 20px; color: var(--muted); border-top: 1px solid var(--line); }
+.research-workspace :focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.research-workspace button:disabled { opacity: .5; cursor: default; }
+@media (max-width: 700px) { .research-header, .research-content, .research-controls { padding: 12px; } .research-header { flex-wrap: wrap; } .research-controls > span { flex-basis: 100%; } .research-tabs { padding-left: 12px; } }

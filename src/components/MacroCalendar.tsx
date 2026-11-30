@@ -1,91 +1,90 @@
-import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { calendarPayload, economicEventTime, eventImpact, eventTimeLabel, eventValue, groupEconomicEvents, type EconomicEventRow } from '../lib/economic-events';
+import './economic-events.css';
 
-type Event = {
-  id?: string;
-  title?: string;
-  event?: string;
-  country?: string;
-  currency?: string;
-  date?: string;
-  time?: string;
-  actual?: string | number | null;
-  forecast?: string | number | null;
-  impact?: string;
-};
-
-function eventTime(event: Event): number | null {
-  if (!event.date) return null;
-  const date = event.time && !event.date.includes("T") ? `${event.date}T${event.time}` : event.date;
-  const millis = Date.parse(date);
-  return Number.isFinite(millis) ? millis : null;
-}
+type CalendarSnapshot = { events: EconomicEventRow[]; source?: string; timezone?: string; receivedAt: number };
 
 export function MacroCalendarPanel() {
-  const [events, setEvents] = useState<Event[]>([]);
+  const [snapshot, setSnapshot] = useState<CalendarSnapshot>();
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState<"ALL" | "HIGH" | "USD">("ALL");
+  const [country, setCountry] = useState('');
+  const [impact, setImpact] = useState('');
   const [now, setNow] = useState(Date.now());
+  const refresh = useRef<() => void>(() => {});
 
   useEffect(() => {
     let active = true;
-    const refresh = async () => {
+    let inFlight = false;
+    const fetchEvents = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      setLoading(true);
       try {
-        const response: any = await invoke("pia_get_calendar");
-        const payload = response?.data ?? response;
-        const rows = payload?.events ?? payload?.items ?? (Array.isArray(payload) ? payload : []);
-        if (!Array.isArray(rows)) throw new Error("Invalid calendar response");
+        const payload = calendarPayload(await invoke('pia_get_calendar'));
         if (active) {
-          setEvents([...rows].sort((a, b) => (eventTime(a) ?? Infinity) - (eventTime(b) ?? Infinity)));
+          setSnapshot({ ...payload, receivedAt: Date.now() });
           setError(null);
         }
       } catch (reason) {
-        if (active) setError(String(reason));
+        if (active) setError(reason instanceof Error ? reason.message : String(reason));
       } finally {
+        inFlight = false;
         if (active) setLoading(false);
       }
     };
-    refresh();
-    const refreshTimer = setInterval(refresh, 5 * 60_000);
-    const clock = setInterval(() => setNow(Date.now()), 1000);
-    return () => { active = false; clearInterval(refreshTimer); clearInterval(clock); };
+    refresh.current = () => { void fetchEvents(); };
+    void fetchEvents();
+    // Retain the existing five-minute calendar refresh, not another feed.
+    const refreshTimer = setInterval(() => { void fetchEvents(); }, 5 * 60_000);
+    const clock = setInterval(() => setNow(Date.now()), 30_000);
+    return () => { active = false; refresh.current = () => {}; clearInterval(refreshTimer); clearInterval(clock); };
   }, []);
 
-  const visible = events.filter((event) => {
-    if (filter === "HIGH" && event.impact?.toLowerCase() !== "high") return false;
-    if (filter === "USD" && event.currency?.toUpperCase() !== "USD") return false;
-    return true;
-  });
+  const events = snapshot?.events ?? [];
+  const countries = [...new Set(events.flatMap((event) => event.country ? [event.country] : []))].sort();
+  const groups = groupEconomicEvents(events, country, impact, now, snapshot?.timezone);
+  const visibleCount = groups.reduce((sum, group) => sum + group.events.length, 0);
 
-  return (
-    <div className="macro-cal-container">
-      <div className="ph"><span className="code">ECON</span>Economic Calendar 
-        <span className="ph-r">
-          {(["ALL", "HIGH", "USD"] as const).map((value) => <button key={value} className="mini" onClick={() => setFilter(value)} aria-pressed={filter === value}>{value}</button>)}
-        </span>
-      </div>
-      <div className="pb tight scroll cal-table-wrap">
-        {error && <div className="empty" title={error}>Calendar unavailable: {error}</div>}
-        {!error && !loading && !visible.length && <div className="empty">No calendar events.</div>}
-        {loading && <div className="empty">Loading calendar</div>}
-        {!!visible.length && <table className="t cal-table">
-          <thead><tr><th>Time</th><th>Cur</th><th>Macro Event</th><th>Imp</th><th className="r">Actual</th><th className="r">Fcst</th></tr></thead>
-          <tbody>{visible.map((event, index) => {
-            const time = eventTime(event);
-            const released = time !== null && time < now;
-            const impact = (event.impact ?? "low").toLowerCase();
-            const currency = (event.currency ?? "—").toUpperCase();
-            return <tr key={`${event.id ?? `${event.date}-${event.title ?? event.event}`}-${index}`} className={released ? "row-released" : "row-upcoming"}>
-              <td title={time === null ? "Time unavailable" : new Date(time).toLocaleString()}>{time === null ? "—" : new Date(time).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</td>
-              <td><span className={`cur-tag cur-${currency.toLowerCase()}`}>{currency}</span></td>
-              <td className="cal-event-name" title={event.title ?? event.event ?? ""}><b>{event.title ?? event.event ?? "Unnamed event"}</b></td>
-              <td><span className={`impact-badge imp-${impact}`}>{impact === "high" ? "HI" : impact === "medium" ? "MED" : impact.toUpperCase()}</span></td>
-              <td className="r">{event.actual ?? "—"}</td><td className="r muted">{event.forecast ?? "—"}</td>
-            </tr>;
-          })}</tbody>
-        </table>}
-      </div>
+  return <div className="macro-cal-container economic-events" aria-label="Economic Events">
+    <div className="ph"><span className="code">ECON</span>Economic Events
+      <button type="button" className="mini ph-r" aria-label="Refresh economic events" disabled={loading} onClick={() => refresh.current()}>{loading ? 'Loading' : 'Refresh'}</button>
     </div>
-  );
+    <div className="econ-filters" role="group" aria-label="Economic event filters">
+      <select aria-label="Event country" value={country} onChange={(e) => setCountry(e.target.value)}>
+        <option value="">All countries</option>
+        {country && !countries.includes(country) && <option value={country}>{country} (not loaded)</option>}
+        {countries.map((value) => <option key={value} value={value}>{value}</option>)}
+      </select>
+      <select aria-label="Event importance" value={impact} onChange={(e) => setImpact(e.target.value)}>
+        <option value="">All impact</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="unknown">Unknown</option>
+      </select>
+      <span title="Visible / loaded events">{visibleCount}/{events.length}</span>
+    </div>
+    {error && <div className="econ-error" role="alert">Refresh failed. {snapshot ? 'Showing retained snapshot; it may be stale.' : 'Calendar unavailable. Use Refresh to retry.'}<small>{error}</small></div>}
+    <div className="econ-scroll" tabIndex={0} aria-label="Economic event observations" aria-busy={loading}>
+      {loading && !snapshot && <div className="empty" role="status">Loading economic events…</div>}
+      {snapshot && !groups.length && <div className="empty">{events.length ? 'No loaded events match these filters.' : 'No events in the received calendar response.'}</div>}
+      {!!groups.length && <table className="t econ-table" aria-label="Economic events in UTC">
+        <colgroup><col style={{ width: '17%' }} /><col style={{ width: '10%' }} /><col style={{ width: '40%' }} /><col style={{ width: '11%' }} /><col style={{ width: '11%' }} /><col style={{ width: '11%' }} /></colgroup>
+        <thead><tr><th scope="col">UTC</th><th scope="col">Country</th><th scope="col">Event / impact</th><th scope="col" className="r">Actual</th><th scope="col" className="r" title="Forecast">Fcst</th><th scope="col" className="r" title="Previous">Prev</th></tr></thead>
+        {groups.map((group) => <tbody key={group.phase} aria-label={group.phase}>
+          <tr className="econ-group"><th colSpan={6} scope="rowgroup">{group.phase}<small>{group.events.length}</small></th></tr>
+          {group.events.map((event, index) => {
+            const time = economicEventTime(event, snapshot?.timezone);
+            const importance = eventImpact(event);
+            const rawTime = [event.date, event.time, event.timezone ?? snapshot?.timezone].filter(Boolean).join(' ');
+            const title = event.title ?? event.event ?? 'Unnamed event';
+            return <tr key={`${event.id ?? title}-${index}`}>
+              <td title={time === null ? `Time / timezone unverified: ${rawTime || 'not supplied'}` : new Date(time).toISOString()}>{eventTimeLabel(event, snapshot?.timezone)}</td>
+              <td title={`${event.country || 'Country not supplied'}${event.currency ? ` · ${event.currency}` : ''}`}>{event.country || '—'}{event.currency && event.currency !== event.country && <small>{event.currency}</small>}</td>
+              <th scope="row" className="econ-event" title={`${title} · Source: ${event.source ?? snapshot?.source ?? 'not supplied'}`}><strong>{title}</strong><small className={`econ-impact econ-impact-${importance}`}>{importance === 'unknown' ? 'Impact unknown' : importance}</small></th>
+              <td className="r" title={eventValue(event.actual)}>{eventValue(event.actual)}</td><td className="r" title={eventValue(event.forecast)}>{eventValue(event.forecast)}</td><td className="r" title={eventValue(event.previous)}>{eventValue(event.previous)}</td>
+            </tr>;
+          })}
+        </tbody>)}
+      </table>}
+    </div>
+  </div>;
 }

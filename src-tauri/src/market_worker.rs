@@ -74,7 +74,16 @@ impl MarketWorker {
     }
 
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
-        const METHODS: &[&str] = &["ping", "price", "prices", "candles", "orderbook", "tape", "fear_greed", "treasury_us10y"];
+        const METHODS: &[&str] = &[
+            "ping",
+            "price",
+            "prices",
+            "candles",
+            "orderbook",
+            "tape",
+            "fear_greed",
+            "macro_indicators",
+        ];
         if !METHODS.contains(&method) {
             return Err("Unsupported market method".into());
         }

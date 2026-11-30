@@ -17,7 +17,7 @@ export function registerCustomOverlays(): void {
     needDefaultPointFigure: true,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
-    createPointFigures: ({ coordinates }) => {
+    createPointFigures: ({ coordinates, overlay }) => {
       if (coordinates.length > 1) {
         const minX = Math.min(coordinates[0].x, coordinates[1].x)
         const maxX = Math.max(coordinates[0].x, coordinates[1].x)
@@ -37,9 +37,7 @@ export function registerCustomOverlays(): void {
             },
             styles: {
               style: 'stroke_fill',
-              color: 'rgba(41, 98, 255, 0.15)',
-              borderColor: '#2962ff',
-              borderSize: 1
+              ...overlay.styles?.polygon
             }
           }
         ]
@@ -55,7 +53,7 @@ export function registerCustomOverlays(): void {
     needDefaultPointFigure: true,
     needDefaultXAxisFigure: true,
     needDefaultYAxisFigure: true,
-    createPointFigures: ({ coordinates }) => {
+    createPointFigures: ({ coordinates, overlay }) => {
       if (coordinates.length > 1) {
         const dx = coordinates[1].x - coordinates[0].x
         const dy = coordinates[1].y - coordinates[0].y
@@ -71,9 +69,7 @@ export function registerCustomOverlays(): void {
             },
             styles: {
               style: 'stroke_fill',
-              color: 'rgba(41, 98, 255, 0.15)',
-              borderColor: '#2962ff',
-              borderSize: 1
+              ...overlay.styles?.circle
             }
           }
         ]

@@ -2,12 +2,16 @@ import React, { useState, useEffect } from 'react'
 import { useAlertsStore } from '../../stores/useAlertsStore'
 import { useMarketStore } from '../../stores/useMarketStore'
 import { THEME_TOKENS } from '../../theme/tokens'
+import { alertsForSymbol, validateAlertInput } from '../../../lib/instrument-context'
 
-export const AlertsPanel: React.FC = () => {
+export const AlertsPanel: React.FC<{ contextSymbol?: string | null; contextPrice?: number }> = ({ contextSymbol, contextPrice }) => {
   const { alerts, loadAlerts, createAlert, deleteAlert, isLoading } = useAlertsStore()
-  const symbol = useMarketStore((state) => state.symbol)
+  const marketSymbol = useMarketStore((state) => state.symbol)
+  const symbol = contextSymbol === undefined ? marketSymbol : contextSymbol
   const prices = useMarketStore((state) => state.prices)
-  const currentPrice = symbol ? prices[symbol]?.price : undefined
+  const currentPrice = contextPrice ?? (symbol ? prices[symbol]?.price : undefined)
+  const [scope, setScope] = useState<'symbol' | 'all'>('symbol')
+  const [isSaving, setIsSaving] = useState(false)
 
   const [isCreating, setIsCreating] = useState(false)
   const [alertSymbol, setAlertSymbol] = useState(symbol ?? '')
@@ -24,6 +28,7 @@ export const AlertsPanel: React.FC = () => {
   const handleOpenCreate = (): void => {
     setAlertSymbol(symbol ?? '')
     setTargetPrice(currentPrice ? currentPrice.toString() : '')
+    setNote('')
     setFormError(null)
     setIsCreating(true)
   }
@@ -32,8 +37,9 @@ export const AlertsPanel: React.FC = () => {
     e.preventDefault()
     setFormError(null)
 
-    const priceNum = parseFloat(targetPrice)
-    if (isNaN(priceNum) || priceNum <= 0) {
+    if (isSaving) return
+    const priceNum = Number(targetPrice)
+    if (!validateAlertInput(alertSymbol, priceNum, direction)) {
       setFormError('Please enter a valid positive target price')
       return
     }
@@ -43,12 +49,14 @@ export const AlertsPanel: React.FC = () => {
       return
     }
 
+    setIsSaving(true)
     const success = await createAlert({
       symbol: alertSymbol.trim().toUpperCase(),
       targetPrice: priceNum,
       direction,
       note: note.trim() || undefined
     })
+    setIsSaving(false)
 
     if (success) {
       setIsCreating(false)
@@ -58,8 +66,9 @@ export const AlertsPanel: React.FC = () => {
     }
   }
 
-  const activeAlerts = alerts.filter((a) => !a.triggered)
-  const triggeredAlerts = alerts.filter((a) => a.triggered)
+  const visibleAlerts = scope === 'symbol' ? alertsForSymbol(alerts, symbol) : alerts
+  const activeAlerts = visibleAlerts.filter((a) => !a.triggered)
+  const triggeredAlerts = visibleAlerts.filter((a) => a.triggered)
 
   return (
     <div
@@ -100,6 +109,7 @@ export const AlertsPanel: React.FC = () => {
 
         <button
           type="button"
+          disabled={isSaving || (!symbol && !isCreating)}
           onClick={() => (isCreating ? setIsCreating(false) : handleOpenCreate())}
           className="tv-btn active"
           style={{
@@ -125,6 +135,14 @@ export const AlertsPanel: React.FC = () => {
         </button>
       </div>
 
+      <div style={{ padding: '8px 14px', borderBottom: `1px solid ${THEME_TOKENS.colors.borderSubtle}`, fontSize: 11 }}>
+        <div role="group" aria-label="Alert instrument filter" style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+          <button type="button" className="tv-btn" aria-pressed={scope === 'symbol'} onClick={() => setScope('symbol')}>{symbol ?? 'No symbol'}</button>
+          <button type="button" className="tv-btn" aria-pressed={scope === 'all'} onClick={() => setScope('all')}>All instruments</button>
+        </div>
+        <span style={{ color: THEME_TOKENS.colors.textSecondary }}>Local device alerts, not account-isolated or server notifications. Evaluation requires this app and incoming quotes; inactive instruments may not be monitored.</span>
+      </div>
+
       {/* Create Alert Form Modal / Drawer */}
       {isCreating && (
         <form
@@ -141,6 +159,7 @@ export const AlertsPanel: React.FC = () => {
           <div style={{ fontSize: 11, fontWeight: 700, color: THEME_TOKENS.colors.textBright }}>
             Create New Alert
           </div>
+          {alertSymbol !== symbol && <div role="status" style={{ color: THEME_TOKENS.colors.gold, fontSize: 11 }}>Chart changed to {symbol ?? 'no symbol'}. This draft remains on {alertSymbol}; cancel and create a new alert to use the chart.</div>}
 
           <div style={{ display: 'flex', gap: 8 }}>
             <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -149,8 +168,9 @@ export const AlertsPanel: React.FC = () => {
               </label>
               <input
                 type="text"
+                aria-label="Alert instrument"
+                readOnly
                 value={alertSymbol}
-                onChange={(e) => setAlertSymbol(e.target.value.toUpperCase())}
                 className="tv-input"
                 style={{ fontSize: 12, padding: '4px 8px' }}
                 placeholder="Live symbol"
@@ -167,8 +187,8 @@ export const AlertsPanel: React.FC = () => {
                 className="tv-input"
                 style={{ fontSize: 12, padding: '4px 6px' }}
               >
-                <option value="above">Crossing Above</option>
-                <option value="below">Crossing Below</option>
+                <option value="above">At or above</option>
+                <option value="below">At or below</option>
                 <option value="cross">Touching / Crossing</option>
               </select>
             </div>
@@ -184,6 +204,7 @@ export const AlertsPanel: React.FC = () => {
             </label>
             <input
               type="number"
+              aria-label="Alert target price"
               step="any"
               value={targetPrice}
               onChange={(e) => setTargetPrice(e.target.value)}
@@ -214,6 +235,7 @@ export const AlertsPanel: React.FC = () => {
 
           <button
             type="submit"
+            disabled={isSaving}
             className="tv-btn active"
             style={{
               padding: '6px 12px',
@@ -224,7 +246,7 @@ export const AlertsPanel: React.FC = () => {
               color: '#ffffff'
             }}
           >
-            Save Alert
+            {isSaving ? 'Saving…' : 'Save Alert'}
           </button>
         </form>
       )}
@@ -242,7 +264,7 @@ export const AlertsPanel: React.FC = () => {
           >
             Loading price alerts...
           </div>
-        ) : alerts.length === 0 ? (
+        ) : visibleAlerts.length === 0 ? (
           <div
             style={{
               display: 'flex',
@@ -268,7 +290,7 @@ export const AlertsPanel: React.FC = () => {
               <path d="M13.73 21a2 2 0 0 1-3.46 0" />
             </svg>
             <div style={{ fontSize: 12, maxWidth: 180 }}>
-              No price alerts set. Click &quot;New Alert&quot; to monitor live levels.
+              No alerts for {scope === 'symbol' ? symbol ?? 'the active instrument' : 'any instrument'}. Create an alert or select All instruments.
             </div>
           </div>
         ) : (

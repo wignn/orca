@@ -1,0 +1,127 @@
+/* The lower desk has its own tracks: upper chart proportions must not squeeze it. */
+.monitor-lower {
+  grid-area: lower;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-rows: 280px 260px;
+  grid-template-areas: "news stats perf perf" "scan scan corr liquidity";
+  gap: 6px;
+  min-width: 0;
+}
+.monitor-lower > .monitor-scan { grid-area: scan; }
+.monitor-lower > .monitor-corr { grid-area: corr; }
+.monitor-lower .ph {
+  height: 28px;
+  min-height: 28px;
+  gap: 7px;
+  font-size: 12px;
+}
+.monitor-lower .ph-r { min-width: 0; font-size: 10px; }
+.monitor-lower .ph .code { min-width: 40px; justify-content: center; }
+.monitor-lower .ph :is(.mini, .kbtn) {
+  height: 20px;
+  padding: 1px 7px;
+  font: 400 10px/16px var(--mono);
+  letter-spacing: 0;
+}
+.monitor-lower .pb { padding: 10px; }
+.monitor-lower :is(.pb.scroll, .econ-scroll, .monitor-scan-scroll) {
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+.monitor-lower :is(button, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: -2px;
+}
+
+/* Sentiment: compact score, consistent component baselines. */
+.monitor-lower .fg-panel { gap: 9px; }
+.monitor-lower .fg-score { min-height: 58px; gap: 12px; padding-bottom: 9px; }
+.monitor-lower .fg-score strong { font-size: 48px; }
+.monitor-lower .fg-components { gap: 7px; padding-top: 8px; }
+.monitor-lower .fg-component { grid-template-columns: minmax(76px, 1fr) minmax(35px, 1fr) 24px; font-size: 10px; }
+.monitor-lower .fg-ends { font-size: 9px; }
+
+/* Pulse: the price leads; rate and transport status remain secondary. */
+.monitor-lower .pulse-panel { padding: 10px; }
+.monitor-lower .pulse-summary { flex-wrap: wrap; gap: 4px 8px; font-size: 10px; }
+.monitor-lower .pulse-summary > :first-child { font-size: 17px; font-weight: 500; }
+.monitor-lower .pulse-summary > :nth-child(2) { order: 3; flex-basis: 100%; color: var(--muted); font-size: 10px; font-weight: 400; }
+.monitor-lower .pulse-summary > :last-child { margin-left: auto; font-size: 9px; }
+.monitor-lower .pulse-chart { min-height: 90px; }
+.monitor-lower .depth-footnote { font-size: 9px; line-height: 1.5; text-align: left; }
+.monitor-lower .a-stats .ph-r { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Calendar: give the event the space, not repeated country/currency labels. */
+.monitor-lower .econ-filters { gap: 6px; padding: 7px 8px; }
+.monitor-lower .econ-filters select { height: 26px; padding-inline: 6px; }
+.monitor-lower .econ-filters > span { font-size: 9px; color: var(--muted); }
+.economic-events .econ-table :is(th, td) { padding: 7px 6px; font-size: 10px; line-height: 1.4; }
+.economic-events .econ-table thead th { padding-block: 5px; font: 500 10px var(--cond); color: var(--amber-dim); }
+.economic-events .econ-table .econ-event { white-space: normal; overflow-wrap: anywhere; }
+.economic-events .econ-table .econ-event strong { max-height: none; overflow: visible; line-height: 1.4; font-weight: 500; }
+.economic-events .econ-table small { font-size: 9px; margin-top: 2px; }
+.economic-events .econ-table .econ-group th { padding: 4px 8px; font-size: 10px; }
+.economic-events .econ-table .econ-group small { margin-top: 0; }
+.economic-events .econ-table tbody tr:not(.econ-group):hover { background: var(--bar-2); }
+
+/* Scan: a full-height data surface with one sticky header, no nested blank space. */
+.monitor-lower .monitor-scan .pb { display: flex; flex-direction: column; padding: 0; overflow: auto; }
+.monitor-lower .monitor-scan-scroll { flex: 1; max-height: none; min-height: 0; }
+.monitor-lower .monitor-scan .pb > p { padding: 10px; }
+.monitor-lower .monitor-scan-scroll .t :is(th, td) { padding: 6px 9px; font-size: 11px; line-height: 1.35; }
+.monitor-lower .monitor-scan-scroll .t thead th { font: 500 11px var(--cond); }
+.monitor-lower .monitor-scan-scroll .t tbody th { background: transparent; font-family: var(--mono); letter-spacing: 0; text-transform: none; text-align: left; }
+.monitor-lower .monitor-scan-scroll tbody tr:hover { background: var(--bar-2); }
+.monitor-lower .monitor-scan-scroll .sym { overflow-wrap: anywhere; }
+.monitor-lower .monitor-scan-scroll .tag { font-size: 9px; line-height: 13px; }
+.monitor-scan-identity { display: flex; flex-wrap: wrap; gap: 3px 6px; align-items: center; }
+
+/* Correlation: separate pair selection, result, and coverage diagnostics. */
+.monitor-lower .monitor-corr .pb { overflow-y: auto; }
+.monitor-lower .market-breadth .pb { padding: 8px 10px; overflow: hidden; }
+.monitor-lower .monitor-analytics-body { gap: 12px; font-size: 11px; }
+.monitor-lower .monitor-analytics-pair { gap: 10px; }
+.monitor-lower .monitor-analytics-pair > * > span { color: var(--muted); font-size: 10px; }
+.monitor-lower .monitor-analytics-symbol strong { padding-block: 6px; font-size: 11px; font-weight: 500; }
+.monitor-lower .monitor-analytics-pair select { height: 28px; padding: 4px 6px; font-size: 11px; }
+.monitor-lower .monitor-corr-result { padding-top: 10px; border-top: 1px solid var(--line-2); gap: 8px; }
+.monitor-lower .monitor-corr-result strong { font: 600 32px/1 var(--cond); }
+.monitor-lower .monitor-corr-result > span { font-size: 10px; color: var(--muted); }
+.monitor-lower .monitor-corr-result p { font-size: 10px; line-height: 1.6; }
+
+/* Liquidity: score plus a balanced two-by-two balance sheet. */
+.monitor-lower .liquidity-body { gap: 8px; overflow: hidden; font-size: 11px; }
+.monitor-lower .liquidity-score { gap: 8px; }
+.monitor-lower .liquidity-score strong { font: 600 32px/1 var(--cond); }
+.monitor-lower .liquidity-body > p:not(.liquidity-score) { color: var(--text-2); font-size: 10px; line-height: 1.6; }
+.monitor-lower .liquidity-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.monitor-lower .liquidity-metrics div { padding-top: 8px; border-color: var(--line-2); }
+.monitor-lower .liquidity-metrics dt { color: var(--muted); font-size: 10px; }
+.monitor-lower .liquidity-metrics dd { margin-top: 3px; font-size: 14px; font-weight: 500; }
+
+@media (min-width: 1600px) {
+  .monitor-lower { grid-template-rows: 300px 280px; }
+}
+@media (min-width: 761px) and (max-width: 1200px) {
+  .monitor-lower {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: 270px 320px 280px 250px;
+    grid-template-areas: "news stats" "perf perf" "scan scan" "corr liquidity";
+  }
+}
+@media (max-width: 760px) {
+  .monitor-lower {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+    grid-template-areas: "news" "stats" "perf" "scan" "corr" "liquidity";
+  }
+  .monitor-lower > .pnl { min-height: 260px; }
+  .monitor-lower > :is(.a-perf, .monitor-scan) { height: 360px; }
+  .monitor-lower .ph { min-height: 36px; height: 36px; }
+  .monitor-lower .ph :is(.mini, .kbtn) { height: 28px; }
+  .monitor-lower :is(.econ-filters, .monitor-analytics-pair) select { min-height: 44px; }
+  .economic-events .econ-table :is(th, td) { padding-inline: 4px; font-size: 9px; }
+  .monitor-lower .monitor-scan-scroll .t :is(th, td) { padding-inline: 6px; font-size: 10px; }
+}

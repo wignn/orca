@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { useChartStore, type DrawingToolType } from '../../stores/useChartStore'
 import { THEME_TOKENS } from '../../theme/tokens'
 
@@ -29,7 +30,19 @@ export const LeftDrawingToolbar: React.FC = () => {
     isDrawingsHidden,
     toggleHideDrawings,
     clearAllDrawings
-  } = useChartStore()
+  } = useChartStore(useShallow((state) => ({
+    activeTool: state.activeTool,
+    setActiveTool: state.setActiveTool,
+    magnetMode: state.magnetMode,
+    toggleMagnetMode: state.toggleMagnetMode,
+    stayInDrawingMode: state.stayInDrawingMode,
+    toggleStayInDrawingMode: state.toggleStayInDrawingMode,
+    isDrawingsLocked: state.isDrawingsLocked,
+    toggleLockDrawings: state.toggleLockDrawings,
+    isDrawingsHidden: state.isDrawingsHidden,
+    toggleHideDrawings: state.toggleHideDrawings,
+    clearAllDrawings: state.clearAllDrawings
+  })))
 
   const [activeFlyout, setActiveFlyout] = useState<string | null>(null)
   const [isStarred, setIsStarred] = useState(false)
@@ -232,8 +245,8 @@ export const LeftDrawingToolbar: React.FC = () => {
                       position: 'absolute',
                       bottom: 0,
                       right: 0,
-                      width: 14,
-                      height: 14,
+                       width: 9,
+                       height: 9,
                       display: 'flex',
                       alignItems: 'flex-end',
                       justifyContent: 'flex-end',

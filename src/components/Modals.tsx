@@ -158,9 +158,12 @@ function KeysModal() {
   );
 }
 
+const EMPTY_SYMBOLS: string[] = [];
+const EMPTY_INFO: Record<string, any> = {};
+
 function UniverseModal() {
-  const symbols = useStore((s) => s.ov?.settings?.symbols ?? []);
-  const symbolInfo = useStore((s) => s.ov?.settings?.symbolInfo ?? {});
+  const symbols = useStore((s) => s.ov?.settings?.symbols) ?? EMPTY_SYMBOLS;
+  const symbolInfo = useStore((s) => s.ov?.settings?.symbolInfo) ?? EMPTY_INFO;
   const currentSymbol = useStore((s) => s.symbol);
   const [query, setQuery] = useState("");
   const normalized = query.trim().toUpperCase().replace(/[\/\-\s_]/g, "");

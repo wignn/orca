@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import type { PrivateAnalyticsCommand } from "../lib/private-analytics-dev";
 import { invoke } from "@tauri-apps/api/core";
 import {
   connectSocket,
@@ -8,29 +9,89 @@ import {
   loadNews,
   loadOverview,
 } from "../lib/data";
-import { setState, useStore, type AuthProfile } from "../lib/store";
+import { getState, setState, useStore, type AuthProfile } from "../lib/store";
 import { viewNavigation } from "../lib/view-navigation";
 import { Alerts, CommandBar, FKeys, StatusLine } from "./TopBar";
 import { MonitorView } from "./Monitor";
 import { LogView, NewsView, TradesView } from "./Views";
 const AlphaWorkspace = lazy(() => import("./AlphaWorkspace").then((module) => ({ default: module.AlphaWorkspace })));
 const MarketHeatmapView = lazy(() => import("../alpha/components/heatmap/MarketHeatmapView").then((module) => ({ default: module.MarketHeatmapView })));
-const MacroMapsView = lazy(() => import("../alpha/components/macromaps/MacroMapsView").then((module) => ({ default: module.MacroMapsView })));
 import { VesselsWorkspace } from "./VesselsWorkspace";
+const SettingsView = lazy(() => import("./SettingsView").then((module) => ({ default: module.SettingsView })));
 import { Modals } from "./Modals";
 import { Tip } from "./Tip";
+import { WorkspaceContext } from "./WorkspaceContext";
+import { every } from "../lib/polling";
 
-function every(ms: number, fn: () => Promise<unknown>) {
-  const id = setInterval(() => {
-    if (!document.hidden) fn().catch(() => {});
-  }, ms);
-  return () => clearInterval(id);
-}
+const PrivateAnalyticsPreview = lazy(() => import("./PrivateAnalyticsPreview"));
+const InstrumentInspector = lazy(() => import("./InstrumentInspector"));
+const ResearchWorkspace = lazy(() => import("./ResearchWorkspace"));
 
 export default function Terminal() {
+  useEffect(() => {
+    // Browser credentials are session-only; do not load the agent runtime at startup.
+    let active = true;
+    if ((window as any).__TAURI_INTERNALS__) {
+      void import("../alpha/stores/useAiAgentStore").then(({ useAiAgentStore }) => {
+        if (active) void useAiAgentStore.getState().hydrateProviderCredentials();
+      });
+    }
+    const openAiSettings = () => setState({ view: 'settings' });
+    window.addEventListener('orca:open-ai-settings', openAiSettings);
+    return () => { active = false; window.removeEventListener('orca:open-ai-settings', openAiSettings); };
+  }, []);
   const view = useStore((s) => s.view);
   const ready = useStore((s) => !!s.ov);
   const auth = useStore((s) => s.auth);
+  const inspectorOpen = useStore((s) => s.inspectorOpen);
+  const [inspectorLoaded, setInspectorLoaded] = useState(false);
+  useEffect(() => { if (inspectorOpen) setInspectorLoaded(true); }, [inspectorOpen]);
+  const [analyticsUser, setAnalyticsUser] = useState<AuthProfile | null>(null);
+  const [preview, setPreview] = useState<{ command: PrivateAnalyticsCommand; request: number; user: AuthProfile } | null>(null);
+  const requestNumber = useRef(0);
+  const analyticsEnabled = auth.user !== null && analyticsUser === auth.user;
+  const [researchUser, setResearchUser] = useState<AuthProfile | null>(null);
+  const researchEnabled = analyticsEnabled && researchUser === auth.user;
+  useEffect(() => {
+    const user = auth.user;
+    if (!user) return;
+    let active = true;
+    void invoke<boolean>('private_research_enabled').then((enabled) => {
+      if (active && enabled === true) setResearchUser(user);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [auth.user]);
+
+  useEffect(() => {
+    if (!auth.user) return;
+    const user = auth.user;
+    let active = true;
+    void invoke<boolean>("private_analytics_enabled").then((enabled) => {
+      if (active && enabled === true) setAnalyticsUser(user);
+    }).catch(() => {});
+    return () => { active = false; requestNumber.current++; };
+  }, [auth.user]);
+
+  async function submitAnalytics(raw: string): Promise<{ handled: boolean; error?: string }> {
+    const user = auth.user;
+    if (!analyticsEnabled || !user) return { handled: false };
+    const request = ++requestNumber.current;
+    try {
+      const { parsePrivateAnalyticsCommand } = await import("../lib/private-analytics-dev");
+      const state = getState();
+      if (request !== requestNumber.current || state.auth.user !== user) return { handled: true };
+      const rows = state.mon?.rows;
+      const command = parsePrivateAnalyticsCommand(raw, state.ov?.settings?.symbols ?? [], Array.isArray(rows)
+        ? rows.flatMap((row) => typeof row?.symbol === "string" ? [row.symbol] : []) : []);
+      if (!command) return { handled: false };
+      if ("error" in command) return { handled: true, error: command.error };
+      setPreview({ command, request, user });
+      return { handled: true };
+    } catch {
+      if (request !== requestNumber.current || getState().auth.user !== user) return { handled: true };
+      return { handled: true, error: "Internal command preview unavailable." };
+    }
+  }
 
   useEffect(() => {
     let stop: (() => void)[] = [];
@@ -47,12 +108,6 @@ export default function Terminal() {
       }
       await loadOverview().catch(() => {});
       if (cancelled) return;
-      await Promise.all([
-        loadMonitor(),
-        loadMarket(),
-        loadNews(),
-      ].map((p) => p.catch(() => {})));
-
       stop = [
         connectSocket(),
         every(10_000, loadOverview),
@@ -61,6 +116,7 @@ export default function Terminal() {
         every(3_000, loadOrderbook),
         every(60_000, loadNews),
       ];
+      void Promise.allSettled([loadMonitor(), loadMarket(), loadOrderbook(), loadNews()]);
     })();
 
     const onKey = (e: KeyboardEvent) => {
@@ -93,8 +149,9 @@ export default function Terminal() {
 
   return (
     <>
-      <CommandBar />
+      <CommandBar submitAnalytics={analyticsEnabled ? submitAnalytics : undefined} />
       <FKeys />
+      <WorkspaceContext researchEnabled={researchEnabled} />
       <Alerts />
       {!auth.checked ? <div className="empty" style={{ paddingTop: "80px" }}>CHECKING SIGN-IN…</div> : !auth.user ? (
         <div className="empty" style={{ paddingTop: "80px" }}>
@@ -102,14 +159,15 @@ export default function Terminal() {
         </div>
       ) : ready || view === "valid" ? (
         <>
-          {ready && <MonitorView hidden={view !== "mon"} />}
+          {ready && <MonitorView hidden={view !== "mon"} submitAnalytics={analyticsEnabled && view === "mon" ? submitAnalytics : undefined} />}
           {view === "eval" && <Suspense fallback={<div className="empty">Loading ORCA Alpha chart…</div>}><AlphaWorkspace /></Suspense>}
           {view === "heatmap" && <Suspense fallback={<div className="empty">Loading heatmap…</div>}><AlphaWorkspace><MarketHeatmapView onSelectSymbol={() => setState({ view: "eval" })} /></AlphaWorkspace></Suspense>}
-          {view === "macromaps" && <Suspense fallback={<div className="empty">Loading macro maps…</div>}><AlphaWorkspace><MacroMapsView onOpenChart={() => setState({ view: "eval" })} /></AlphaWorkspace></Suspense>}
-          {view === "valid" && <VesselsWorkspace />}
+          {(view === "macromaps" || view === "valid") && <Suspense fallback={<div className="empty">Loading global map…</div>}><VesselsWorkspace /></Suspense>}
           {view === "trades" && <TradesView />}
           {view === "news" && <NewsView />}
           {view === "log" && <LogView />}
+          {view === "settings" && <Suspense fallback={<div className="empty">Loading Settings…</div>}><SettingsView /></Suspense>}
+          {view === 'research' && (researchEnabled && auth.user ? <Suspense fallback={<div role="status">Loading Research…</div>}><ResearchWorkspace key={auth.user.email} user={auth.user} /></Suspense> : <div className="empty">Private Research is not enabled for this session.</div>)}
         </>
       ) : (
         <div className="empty" style={{ paddingTop: "80px" }}>
@@ -118,6 +176,14 @@ export default function Terminal() {
       )}
       <StatusLine />
       <Modals />
+      {auth.user && (inspectorOpen || inspectorLoaded) && <Suspense fallback={<div role="status">Loading instrument inspector…</div>}><InstrumentInspector /></Suspense>}
+      {PrivateAnalyticsPreview && analyticsEnabled && preview && preview.user === auth.user && (
+        <Suspense fallback={<div className="empty" role="status">Loading analytics…</div>}>
+          <PrivateAnalyticsPreview key={preview.request} command={preview.command} user={preview.user} onClose={() => {
+            setPreview((current) => current?.request === preview.request ? null : current);
+          }} />
+        </Suspense>
+      )}
       <Tip />
     </>
   );

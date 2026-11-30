@@ -44,7 +44,7 @@ const PRESET_MAP = new Map<string, HeatmapItem>(
 const GROUP_LABELS: Record<string, string> = {
   crypto: 'Crypto', forex: 'Forex', metals: 'Metals', commodities: 'Commodities',
   indices: 'Indices', stocks_idx: 'Indonesia equities', stocks_asia: 'Asia equities',
-  stocks_us: 'US equities', other: 'Other instruments'
+  stocks_us: 'US equities', bonds: 'Bonds & credit', funds: 'Funds & benchmarks', other: 'Other instruments'
 }
 
 type MarketSnapshot = { price: number; volume?: number }
@@ -59,6 +59,8 @@ function categoryFor(assetType: string, symbol: string): HeatmapItem['category']
   if (type.includes('index') || type.includes('indices')) return 'indices'
   if (type.includes('metal')) return 'metals'
   if (type.includes('commodity') || type.includes('energy')) return 'commodities'
+  if (type === 'bond' || type === 'credit') return 'bonds'
+  if (type === 'fund' || type === 'etf') return 'funds'
   if (type.includes('forex') || type.includes('fx') || type.includes('currency')) return 'forex'
   if (type.includes('idx') || type.includes('indonesia') || /^(BBCA|BBRI|BMRI|BBNI|TLKM|ASII|UNVR|GOTO|AMMN|BREN|BRIS|ICBP|INDF|KLBF|PGAS|PTBA|SMGR|TPIA|ADRO|ANTM|CPIN|MDKA|MEDC|INCO|INKP|ITMG|UNTR|ACES|AKRA|BUKK|ESSA|HRUM|ISAT|MAPA|MAPI|MIKA|MYOR|PGEO|SCMA|TBIG|TOWR)$/.test(sym)) return 'stocks_idx'
   if (type.includes('china') || type.includes('asia') || /^(BABA|PDD|JD|BIDU|NIO|LI|XPEV|TME|FUTU|TCOM|ZTO|YUMC|BEKE|BILI|IQ|VNET|KC|HUYA|DOYU)$/.test(sym)) return 'stocks_asia'
@@ -137,7 +139,7 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
             ...(volume != null && Number.isFinite(Number(volume)) && Number(volume) > 0 ? { volume: Number(volume) } : {})
           }
         }
-        if (active) { setSnapshot(next); setSnapshotError(null) }
+        if (active) { setSnapshot((previous) => ({ ...previous, ...next })); setSnapshotError(null) }
       } catch (error) {
         if (active) setSnapshotError(String(error))
       } finally {
@@ -210,16 +212,6 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
       if (!price || !Number.isFinite(price) || price <= 0) return []
 
       const volume = quote?.volume24h ?? snapshot[symbol]?.volume ?? preset?.volume24h
-      const changeFromDaily = dailyChange(symbol, price)
-      const change24hPercent =
-        quote?.change24hPercent !== undefined && Number.isFinite(quote.change24hPercent)
-          ? quote.change24hPercent
-          : changeFromDaily !== null
-            ? changeFromDaily
-            : tick?.pct24h !== undefined && tick.pct24h !== null && Number.isFinite(tick.pct24h)
-              ? tick.pct24h
-              : preset?.change24hPercent ?? 0
-
       const baseValue = preset?.value ?? preset?.marketCap ?? (volume && volume > 0 ? volume / 1e6 : 1)
 
       return [{
@@ -227,7 +219,6 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
         name: preset?.name || info?.name || symbol,
         category,
         price,
-        change24hPercent,
         volume24h: volume,
         value: baseValue,
         marketCap: preset?.marketCap
@@ -245,25 +236,26 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
     const ranks = new Map<string, number>()
     for (const category of new Set(items.map((item) => item.category))) {
       items.filter((item) => item.category === category)
-        .sort((a, b) => (b.value ?? b.volume24h ?? -1) - (a.value ?? a.volume24h ?? -1) || a.symbol.localeCompare(b.symbol))
+        .sort((a, b) => (b.marketCap ?? b.value ?? b.volume24h ?? -1) - (a.marketCap ?? a.value ?? a.volume24h ?? -1) || a.symbol.localeCompare(b.symbol))
         .forEach((item, index) => ranks.set(item.symbol, index))
     }
     return items.map((item) => ({
       ...item,
-      value: item.value > 1 ? item.value : (1 / Math.pow(1 + (ranks.get(item.symbol) ?? 0), 1.15))
+      value: (item.marketCap ?? item.value) > 1 ? (item.marketCap ?? item.value) : (1 / Math.pow(1 + (ranks.get(item.symbol) ?? 0), 1.15))
     }))
   }, [activeFilter, activeListId, catalog, livePrices, sizingMetric, snapshot, storeSymbolMap, storeSymbols, ticks, watchlists])
 
-  // Filter items by search query if any
+  // Filter items by search query and sort strictly descending by market cap / valuation
   const filteredItems = useMemo((): HeatmapItem[] => {
     const q = searchQuery.trim().toUpperCase()
-    return processedItems.filter(
+    const items = processedItems.filter(
       (item) => (!focusedGroup || item.category === focusedGroup) &&
         (!q || item.symbol.toUpperCase().includes(q) || item.name.toUpperCase().includes(q))
     )
+    return items.sort((a, b) => (b.marketCap ?? b.value ?? 0) - (a.marketCap ?? a.value ?? 0) || a.symbol.localeCompare(b.symbol))
   }, [processedItems, searchQuery, focusedGroup])
 
-  useDailyChanges(filteredItems.map((item) => item.symbol))
+  useDailyChanges(filteredItems.slice(0, 60).map((item) => item.symbol))
 
   // Dynamically subscribe to visible instruments for native realtime ticks
   useEffect(() => {
@@ -273,26 +265,25 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
     }
   }, [filteredItems])
 
-  const changeFor = (symbol: string, price?: number, nodeChange?: number): number | null => {
+  const changeFor = (symbol: string): number | null => {
     const quote = livePrices[symbol]
     if (quote?.change24hPercent !== undefined && Number.isFinite(quote.change24hPercent)) {
       return quote.change24hPercent
     }
+    const tick = ticks[symbol]
+    const last = Number(tick?.last)
+    const price = Number.isFinite(last) && last > 0 ? last : quote?.price ?? snapshot[symbol]?.price
     const computed = dailyChange(symbol, price)
     if (computed !== null && Number.isFinite(computed)) {
       return computed
     }
-    const tick = ticks[symbol]
     if (tick?.pct24h !== undefined && tick.pct24h !== null && Number.isFinite(tick.pct24h)) {
       return tick.pct24h
-    }
-    if (nodeChange !== undefined && Number.isFinite(nodeChange)) {
-      return nodeChange
     }
     return null
   }
 
-  const availableChanges = filteredItems.map((item) => changeFor(item.symbol, item.price, item.change24hPercent))
+  const availableChanges = filteredItems.map((item) => changeFor(item.symbol))
   const advancing = availableChanges.filter((value) => value !== null && value > 0).length
   const declining = availableChanges.filter((value) => value !== null && value < 0).length
   const unavailable = availableChanges.filter((value) => value === null).length
@@ -309,7 +300,7 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
     const entries = [...byCategory.entries()].sort(([a], [b]) => a.localeCompare(b))
     const parentItems: HeatmapItem[] = entries.map(([category, items]) => ({
       symbol: category, name: GROUP_LABELS[category] ?? category, category,
-      value: items.reduce((sum, item) => sum + item.value, 0), change24hPercent: 0
+      value: items.reduce((sum, item) => sum + item.value, 0)
     }))
     const parentRects = computeSquarifiedTreemap(parentItems, dimensions.width, dimensions.height)
     const groups: MarketGroup[] = []
@@ -604,8 +595,8 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
             {group.label} <span style={{ color: '#8b949e', fontWeight: 400 }}>({group.count})</span>
           </button>)}
           {treemapNodes.map((node) => {
-            const livePrice = livePrices[node.symbol]?.price ?? (ticks[node.symbol]?.last ? Number(ticks[node.symbol]?.last) : undefined) ?? node.price
-            const change = changeFor(node.symbol, livePrice, node.change24hPercent)
+            const livePrice = node.price
+            const change = changeFor(node.symbol)
             const hasChange = typeof change === 'number' && Number.isFinite(change)
             const { bg, text } = hasChange ? getHighchartsHeatmapColor(change) : { bg: '#2a2e39', text: '#d1d4dc' }
             const isHovered = hoveredNode?.symbol === node.symbol
@@ -945,8 +936,9 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11 }}>
             {(() => {
-              const hPrice = livePrices[hoveredNode.symbol]?.price ?? (ticks[hoveredNode.symbol]?.last ? Number(ticks[hoveredNode.symbol]?.last) : undefined) ?? hoveredNode.price
-              const hChange = changeFor(hoveredNode.symbol, hPrice, hoveredNode.change24hPercent)
+               const last = Number(ticks[hoveredNode.symbol]?.last)
+               const hPrice = Number.isFinite(last) && last > 0 ? last : livePrices[hoveredNode.symbol]?.price ?? snapshot[hoveredNode.symbol]?.price ?? hoveredNode.price
+               const hChange = changeFor(hoveredNode.symbol)
               return (
                 <>
                   {hPrice !== undefined && (

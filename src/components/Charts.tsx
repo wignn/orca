@@ -23,7 +23,7 @@ function ema(vals: number[], p: number) {
 }
 
 const baseOpts = () => ({
-  autoSize: true,
+  autoSize: false,
   layout: {
     background: { color: cssVar("--panel") || "#101215" },
     textColor: cssVar("--muted") || "#939699",
@@ -32,7 +32,7 @@ const baseOpts = () => ({
     attributionLogo: false,
   },
   grid: { vertLines: { color: cssVar("--line-2") || "#25292e" }, horzLines: { color: cssVar("--line-2") || "#25292e" } },
-  timeScale: { timeVisible: true, secondsVisible: false, borderColor: cssVar("--line") || "#34383e", rightOffset: 4 },
+  timeScale: { timeVisible: true, secondsVisible: false, borderColor: cssVar("--line") || "#34383e", rightOffset: 4, lockVisibleTimeRangeOnResize: true },
   rightPriceScale: { borderColor: cssVar("--line") || "#34383e" },
   crosshair: {
     mode: 0,
@@ -69,6 +69,7 @@ export function PriceChart() {
   const [ohlc, setOhlc] = useState<Candle | null>(null);
   const mkt = useStore((s) => s.mkt);
   const tf = useStore((s) => s.tf);
+  const symbol = useStore((s) => s.symbol);
 
   useEffect(() => {
     const cursor = mkt?.historyCursor;
@@ -122,8 +123,25 @@ export function PriceChart() {
   });
 
   useEffect(() => {
-    if (!host.current) return;
-    const chart = createChart(host.current, baseOpts() as any);
+    const element = host.current;
+    if (!element) return;
+    let width = element.clientWidth;
+    let height = element.clientHeight;
+    const chart = createChart(element, { ...baseOpts(), width, height });
+    let resizeFrame = 0;
+    const observer = new ResizeObserver(() => {
+      if (resizeFrame) return;
+      resizeFrame = requestAnimationFrame(() => {
+        resizeFrame = 0;
+        const nextWidth = element.clientWidth;
+        const nextHeight = element.clientHeight;
+        if (!nextWidth || !nextHeight || (nextWidth === width && nextHeight === height)) return;
+        width = nextWidth;
+        height = nextHeight;
+        chart.resize(width, height, true);
+      });
+    });
+    observer.observe(element);
     const up = cssVar("--up") || "#53d391";
     const dn = cssVar("--down") || "#f26d6d";
     const amber = cssVar("--amber") || "#ff9e32";
@@ -162,6 +180,7 @@ export function PriceChart() {
     const onRangeChange = (range: { from: number; to: number } | null) => {
       const history = historyRef.current;
       if (!range || !history || loadingHistory.current || restoringRange.current || range.from > 35) return;
+      if (key.current !== `${history.symbol}:${history.tf}`) return;
       loadingHistory.current = true;
       void loadOlderCandles(history.symbol, history.tf, history.before).finally(() => {
         loadingHistory.current = false;
@@ -171,12 +190,10 @@ export function PriceChart() {
 
     apiRef.current = { chart, candles, e20, e50, vol };
 
-    // Register active bar sink for 60fps tick ingestion
-    setBarSink((bar: Bar) => {
-      const activeSym = (getState().symbol || "").toUpperCase().replace(/[/\\-_]/g, "");
-      const activeTf = getState().tf || "5";
-      const bSym = bar.symbol.toUpperCase().replace(/[/\\-_]/g, "");
-      if (bSym !== activeSym || bar.tf !== activeTf || !apiRef.current) return;
+    const updateBar = (bar: Bar) => {
+      const active = getState();
+      if (bar.symbol !== active.symbol || bar.tf !== active.tf ||
+          key.current !== `${bar.symbol}:${bar.tf}` || !apiRef.current) return;
 
       const arr = bars.current;
       const last = arr[arr.length - 1];
@@ -195,7 +212,10 @@ export function PriceChart() {
         arr[arr.length - 1] = candle;
       } else {
         arr.push(candle);
-        if (arr.length > 500) arr.shift();
+        if (arr.length > 500) {
+          const removed = arr.shift();
+          if (removed) byTime.current.delete(removed.time);
+        }
       }
       byTime.current.set(bar.time, candle);
 
@@ -214,20 +234,50 @@ export function PriceChart() {
         lastLegendUpdate.current = now;
         setOhlc(candle);
       }
+    };
+
+    // The feed aggregates every tick; paint only the newest update per candle per frame.
+    const pending = new Map<number, Bar>();
+    let pendingKey = "";
+    let tickFrame = 0;
+    setBarSink((bar) => {
+      const nextKey = `${bar.symbol}:${bar.tf}`;
+      if (nextKey !== pendingKey) pending.clear();
+      pendingKey = nextKey;
+      pending.set(bar.time, bar);
+      if (tickFrame) return;
+      tickFrame = requestAnimationFrame(() => {
+        tickFrame = 0;
+        const market = getState().mkt;
+        const latest = `${market?.symbol}:${market?.tf}` === pendingKey ? market.bars?.at(-1) : undefined;
+        for (const bar of pending.values()) {
+          // A history refresh may already have painted a newer version of this bar.
+          if (latest?.time === bar.time) updateBar(latest);
+          else updateBar(bar);
+        }
+        pending.clear();
+      });
     });
 
     return () => {
+      observer.disconnect();
+      cancelAnimationFrame(resizeFrame);
+      cancelAnimationFrame(tickFrame);
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRangeChange);
       setBarSink(null);
       chart.remove();
       apiRef.current = null;
+      bars.current = [];
+      byTime.current.clear();
+      key.current = "";
     };
   }, []);
 
   useEffect(() => {
     const a = apiRef.current;
     if (!a) return;
-    if (!mkt?.bars?.length) {
+    if (mkt?.symbol !== symbol || mkt?.tf !== tf || !mkt?.bars?.length) {
+      if (!key.current) return;
       a.candles.setData([]);
       a.vol.setData([]);
       a.e20.setData([]);
@@ -240,18 +290,6 @@ export function PriceChart() {
     }
     const k = `${mkt.symbol}:${mkt.tf}`;
     const reset = k !== key.current;
-
-    // If symbol and timeframe have not changed, do not overwrite live ticking canvas
-    if (!reset && bars.current.length > 0 && mkt.bars.length === bars.current.length) {
-      return;
-    }
-    key.current = k;
-
-    const d = Math.min(Math.max(decimalsOf(mkt.ticker?.lastPrice), 2), 6);
-    const pf = { type: "price" as const, precision: d, minMove: Math.pow(10, -d) };
-    a.candles.applyOptions({ priceFormat: pf });
-    a.e20.applyOptions({ priceFormat: pf });
-    a.e50.applyOptions({ priceFormat: pf });
 
     // Deduplicate and ensure strict monotonic ascending order for Lightweight Charts
     const seen = new Set<number>();
@@ -271,10 +309,25 @@ export function PriceChart() {
       }
     }
     b.sort((p, q) => p.time - q.time);
+    if (!reset && b.length === bars.current.length && b.every((next, i) => {
+      const prev = bars.current[i];
+      return next.time === prev.time && next.open === prev.open && next.high === prev.high &&
+        next.low === prev.low && next.close === prev.close && next.volume === prev.volume;
+    })) return;
+    key.current = k;
 
+    const d = Math.min(Math.max(decimalsOf(mkt.ticker?.lastPrice), 2), 6);
+    const pf = { type: "price" as const, precision: d, minMove: Math.pow(10, -d) };
+    a.candles.applyOptions({ priceFormat: pf });
+    a.e20.applyOptions({ priceFormat: pf });
+    a.e50.applyOptions({ priceFormat: pf });
+
+    const oldCount = bars.current.length;
     const oldFirst = bars.current[0]?.time;
+    const previousLast = bars.current[bars.current.length - 1]?.time;
     const oldRange = !reset ? a.chart.timeScale().getVisibleLogicalRange() : null;
     const prepended = oldFirst == null ? 0 : b.findIndex((x) => x.time === oldFirst);
+    const expandedFromBootstrap = !reset && oldCount <= 2 && b.length > 5;
     restoringRange.current = true;
     bars.current = b;
     byTime.current = new Map(b.map((x) => [x.time, x]));
@@ -292,10 +345,10 @@ export function PriceChart() {
       a.vol.setData(b.map(volPoint));
       drawEmas();
 
-      if (reset) {
+      if (reset || expandedFromBootstrap) {
         a.chart.timeScale().fitContent();
         a.chart.priceScale("right").applyOptions({ autoScale: true });
-      } else if (oldRange && prepended > 0) {
+      } else if (oldRange && prepended >= 0 && b[b.length - 1]?.time === previousLast) {
         a.chart.timeScale().setVisibleLogicalRange({ from: oldRange.from + prepended, to: oldRange.to + prepended });
       }
       setOhlc(b[b.length - 1]);
@@ -304,7 +357,7 @@ export function PriceChart() {
     } finally {
       restoringRange.current = false;
     }
-  }, [mkt]);
+  }, [mkt, symbol, tf]);
 
   return (
     <div className="pb chart-wrap">
@@ -318,15 +371,23 @@ export function PriceChart() {
         </div>
       )}
       <div ref={host} className="chart-host" />
-      {!ohlc && <div className="empty" style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center", pointerEvents: "none" }}>No candle history available.</div>}
+      {!ohlc && <div className="empty" style={{ position: "absolute", inset: 0, zIndex: 3, display: "grid", placeItems: "center", pointerEvents: "none" }}>
+        {symbol && (mkt?.symbol !== symbol || mkt?.tf !== tf)
+          ? "Loading candles…"
+          : mkt?.historyError
+            ? "Candle history temporarily unavailable — retrying…"
+            : "No candle history available."}
+      </div>}
     </div>
   );
 }
 
+const EMPTY_SYMBOLS: string[] = [];
+
 export function ChartHeader() {
   const symbol = useStore((s) => s.symbol);
   const tf = useStore((s) => s.tf);
-  const available = useStore((s) => s.ov?.settings?.symbols ?? []);
+  const available = useStore((s) => s.ov?.settings?.symbols) ?? EMPTY_SYMBOLS;
 
   const quickSymbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XAUUSD"].filter((s) => available.includes(s));
 
@@ -368,7 +429,26 @@ export function ChartHeader() {
         <i style={{ ["--c" as any]: "var(--amber)" }} /> EMA20
         <i style={{ ["--c" as any]: "var(--s1)" }} /> EMA50
       </span>
-      <span className="ph-r hide-compact">L2 REALTIME TICK CANVAS</span>
+      <div className="ph-r" style={{ marginLeft: "auto", display: "flex", gap: 6, alignItems: "center" }}>
+        <button
+          type="button"
+          className="kbtn mini"
+          onClick={async () => {
+            if (!symbol) return;
+            try {
+              const { invoke } = await import("@tauri-apps/api/core");
+              await invoke("detach_chart_window", { symbol, title: `Orca Chart — ${symbol}` });
+            } catch (err) {
+              console.warn("Detach failed:", err);
+            }
+          }}
+          title="Detach chart into independent native window (Multi-Monitor)"
+          style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 3 }}
+        >
+          ⧉ DETACH
+        </button>
+        <span className="hide-compact">L2 REALTIME</span>
+      </div>
     </div>
   );
 }

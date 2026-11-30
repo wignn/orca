@@ -1,27 +1,39 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../lib/store";
 
 export function TitleBar(): React.JSX.Element | null {
   const [isMaximized, setIsMaximized] = useState(false);
+  const toggling = useRef(false);
   const isTauri = typeof window !== "undefined" && Boolean((window as any).__TAURI_INTERNALS__);
   const symbol = useStore((s) => s.symbol);
 
   useEffect(() => {
     if (!isTauri) return;
     let unlisten: (() => void) | undefined;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const win = getCurrentWindow();
+    const syncMaximized = () => {
+      void win.isMaximized().then((value) => {
+        if (!disposed && !toggling.current) setIsMaximized(value);
+      }).catch(() => {});
+    };
 
-    win.isMaximized().then(setIsMaximized).catch(() => {});
+    syncMaximized();
 
     win.onResized(() => {
-      win.isMaximized().then(setIsMaximized).catch(() => {});
+      clearTimeout(timer);
+      timer = setTimeout(syncMaximized, 80);
     }).then((fn) => {
-      unlisten = fn;
+      if (disposed) fn();
+      else unlisten = fn;
     }).catch(() => {});
 
     return () => {
+      disposed = true;
+      clearTimeout(timer);
       unlisten?.();
     };
   }, [isTauri]);
@@ -37,15 +49,16 @@ export function TitleBar(): React.JSX.Element | null {
   };
 
   const handleToggleMaximize = async () => {
+    if (!isTauri || toggling.current) return;
+    toggling.current = true;
     try {
-      if (isTauri) {
-        const win = getCurrentWindow();
-        await win.toggleMaximize();
-        const max = await win.isMaximized();
-        setIsMaximized(max);
-      }
+      const win = getCurrentWindow();
+      await win.toggleMaximize();
+      setIsMaximized(await win.isMaximized());
     } catch (e) {
       console.error("Maximize error:", e);
+    } finally {
+      toggling.current = false;
     }
   };
 
@@ -74,34 +87,13 @@ export function TitleBar(): React.JSX.Element | null {
     }
   };
 
-  const handleMouseDown = async (e: React.MouseEvent) => {
-    if (e.button !== 0) return;
-    if ((e.target as HTMLElement).closest(".orca-titlebar-controls")) {
-      return;
-    }
-
-    if (e.detail === 2) {
-      await handleToggleMaximize();
-    } else if (isTauri) {
-      try {
-        await getCurrentWindow().startDragging();
-      } catch (err) {
-        console.error("Start dragging error:", err);
-      }
-    }
-  };
-
   if (!isTauri) {
     return null;
   }
 
   return (
-    <div
-      className="orca-titlebar"
-      data-tauri-drag-region
-      onMouseDown={handleMouseDown}
-    >
-      <div className="orca-titlebar-left" data-tauri-drag-region>
+    <div className="orca-titlebar" data-tauri-drag-region>
+      <div className="orca-titlebar-left" data-tauri-drag-region="deep">
         <span className="orca-titlebar-tag">ORCA</span>
         <span className="orca-titlebar-title">
           ENTERPRISE {symbol ? `· ${symbol}` : ""}
@@ -110,10 +102,7 @@ export function TitleBar(): React.JSX.Element | null {
 
       <div className="orca-titlebar-center" data-tauri-drag-region />
 
-      <div
-        className="orca-titlebar-controls"
-        onMouseDown={(e) => e.stopPropagation()}
-      >
+      <div className="orca-titlebar-controls" data-tauri-drag-region="false">
         <button
           type="button"
           className="orca-titlebar-btn"

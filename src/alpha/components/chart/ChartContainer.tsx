@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useCallback } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   init,
   dispose,
@@ -32,6 +33,7 @@ import { ChartLegend } from './ChartLegend'
 import { DrawingPropertyBar } from './DrawingPropertyBar'
 import { ReplayControlBar } from './ReplayControlBar'
 import { registerCustomOverlays } from './register-overlays'
+import { createDrawingController, USER_DRAWING_GROUP } from './drawing-controller'
 import { registerPiaScriptIndicator } from './register-piascript-indicator'
 import { registerVolumeIndicators } from './register-volume-indicators'
 import { usePiaScriptStore } from '../../stores/usePiaScriptStore'
@@ -71,6 +73,8 @@ function isSamePeriod(a?: Period | null, b?: Period | null): boolean {
 export const ChartContainer: React.FC = () => {
   const containerRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<Chart | null>(null)
+  const drawingControllerRef = useRef<ReturnType<typeof createDrawingController> | null>(null)
+  const drawingRestoreGenerationRef = useRef(0)
   const requestedMarketRef = useRef<string>('')
   const liveSubscriberRef = useRef<((bar: KLineData) => void) | null>(null)
   const wasReplayActiveRef = useRef(false)
@@ -84,8 +88,16 @@ export const ChartContainer: React.FC = () => {
   const theme = useWorkspaceStore((state) => state.theme)
   const symbol = useMarketStore((state) => state.symbol)
   const timeframe = useMarketStore((state) => state.timeframe)
-  const prices = useMarketStore((state) => state.prices)
   const positions = usePaperTradingStore((state) => state.account.positions)
+  // Quotes for other assets, and all quotes when no position is open here,
+  // must not rerender the chart container or rebuild its position overlays.
+  const positionMarkPrice = useMarketStore((state) => {
+    if (!symbol) return undefined
+    const upper = symbol.toUpperCase()
+    const position = positions.find((item) => item.symbol.toUpperCase() === upper)
+    if (!position) return undefined
+    return (state.prices[symbol] || state.prices[upper] || state.prices[position.symbol])?.price
+  })
   const orders = usePaperTradingStore((state) => state.account.orders)
   const accountType = usePaperTradingStore((state) => state.accountType)
   const closePosition = usePaperTradingStore((state) => state.closePosition)
@@ -105,8 +117,6 @@ export const ChartContainer: React.FC = () => {
   const isPositionOverlayDraggingRef = useRef(false)
   const {
     chartType,
-    activeTool,
-    magnetMode,
     isDrawingsLocked,
     isDrawingsHidden,
     activeIndicators,
@@ -114,13 +124,23 @@ export const ChartContainer: React.FC = () => {
     snapshotSignal,
     isReplaying,
     setActiveTool
-  } = useChartStore()
+  } = useChartStore(useShallow((state) => ({
+    chartType: state.chartType,
+    isDrawingsLocked: state.isDrawingsLocked,
+    isDrawingsHidden: state.isDrawingsHidden,
+    activeIndicators: state.activeIndicators,
+    drawingsClearSignal: state.drawingsClearSignal,
+    snapshotSignal: state.snapshotSignal,
+    isReplaying: state.isReplaying,
+    setActiveTool: state.setActiveTool
+  })))
 
   const renderedIndicatorsRef = useRef<Set<string>>(new Set())
   const lastHandledSnapshotSignalRef = useRef<number>(snapshotSignal)
+  const lastHandledDrawingsClearSignalRef = useRef(drawingsClearSignal)
 
   const handleOverlaySave = useCallback(async (overlay: Overlay): Promise<void> => {
-    if (!overlay || !overlay.id) return
+    if (!overlay || !overlay.id || overlay.currentStep !== -1) return
     const currentSymbol = useMarketStore.getState().symbol
     const currentTimeframe = useMarketStore.getState().timeframe
     const bars = candleEngine.getActiveBars()
@@ -134,7 +154,11 @@ export const ChartContainer: React.FC = () => {
       timeframe: currentTimeframe,
       points: domainPoints,
       style: {
-        color: THEME_TOKENS.colors.accent
+        color: overlay.styles?.line?.color || THEME_TOKENS.colors.accent,
+        lineWidth: overlay.styles?.line?.size,
+        lineStyle: overlay.styles?.line?.style === 'dashed' ? 'dashed' : 'solid',
+        fillColor: typeof overlay.styles?.polygon?.color === 'string' ? overlay.styles.polygon.color : undefined,
+        text: typeof overlay.extendData === 'string' ? overlay.extendData : undefined
       },
       lock: overlay.lock,
       visible: overlay.visible,
@@ -165,6 +189,7 @@ export const ChartContainer: React.FC = () => {
     async (targetSymbol: string): Promise<void> => {
       const chart = chartRef.current
       if (!chart) return
+      const generation = ++drawingRestoreGenerationRef.current
 
       isClearingForSymbolSwitchRef.current = true
       try {
@@ -178,7 +203,7 @@ export const ChartContainer: React.FC = () => {
         if (!targetSymbol) return
         const drawings = await window.api.drawings.get({ symbol: targetSymbol })
         const currentSymbol = useMarketStore.getState().symbol
-        if (currentSymbol !== targetSymbol) return
+        if (currentSymbol !== targetSymbol || chartRef.current !== chart || generation !== drawingRestoreGenerationRef.current) return
 
         for (const d of drawings) {
           const lineStyle = d.style?.lineStyle === 'dashed' ? 'dashed' : 'solid'
@@ -195,6 +220,12 @@ export const ChartContainer: React.FC = () => {
                   borderStyle: lineStyle,
                   color: d.style.fillColor || 'rgba(212, 175, 55, 0.15)'
                 },
+                circle: {
+                  borderColor: d.style.color || '#D4AF37',
+                  borderSize: d.style.lineWidth || 1,
+                  borderStyle: lineStyle,
+                  color: d.style.fillColor || 'rgba(212, 175, 55, 0.15)'
+                },
                 text: {
                   color: d.style.fontColor || '#F4F6FC',
                   size: d.style.fontSize || 12,
@@ -206,13 +237,15 @@ export const ChartContainer: React.FC = () => {
           chart.createOverlay({
             id: d.id,
             name: d.type,
+            groupId: d.id.startsWith('ai-') ? 'ai-drawings' : USER_DRAWING_GROUP,
+            extendData: d.style?.text,
             points: d.points.map((pt) => ({
               timestamp: pt.timestamp,
               value: pt.value
             })),
             styles: overlayStyles,
-            lock: d.lock,
-            visible: d.visible !== false,
+            lock: d.id.startsWith('ai-') ? d.lock : useChartStore.getState().isDrawingsLocked || d.lock,
+            visible: d.visible !== false && (d.id.startsWith('ai-') || !useChartStore.getState().isDrawingsHidden),
             onPressedMoveEnd: (event): void => {
               handleOverlaySave(event.overlay)
             },
@@ -233,6 +266,8 @@ export const ChartContainer: React.FC = () => {
         }
       } catch (err) {
         console.error(`[ChartContainer] Failed to restore drawings for ${targetSymbol}:`, err)
+      } finally {
+        if (chartRef.current === chart && generation === drawingRestoreGenerationRef.current) drawingControllerRef.current?.refresh()
       }
     },
     [handleOverlaySave, handleOverlayRemoved]
@@ -246,6 +281,13 @@ export const ChartContainer: React.FC = () => {
         e.target instanceof HTMLTextAreaElement ||
         (e.target instanceof HTMLElement && e.target.isContentEditable)
       if (isInput) return
+
+      if (e.key === 'Escape') {
+        useChartStore.getState().setActiveTool('cursor')
+        selectedOverlayIdRef.current = null
+        setSelectedOverlayId(null)
+        return
+      }
 
       if ((e.key === 'Delete' || e.key === 'Backspace') && selectedOverlayIdRef.current) {
         const overlayId = selectedOverlayIdRef.current
@@ -542,11 +584,14 @@ export const ChartContainer: React.FC = () => {
 
     // Resize observer for responsive canvas adjustments
     const resizeObserver = new ResizeObserver((): void => {
-      chart.resize()
+      if (container.clientWidth > 0 && container.clientHeight > 0) chart.resize()
     })
     resizeObserver.observe(container)
 
     return (): void => {
+      drawingRestoreGenerationRef.current++
+      drawingControllerRef.current?.dispose()
+      drawingControllerRef.current = null
       liveBars.cancel()
       unsubEngine()
       unsubKronosMarket()
@@ -647,29 +692,21 @@ export const ChartContainer: React.FC = () => {
     })
   }, [chartType])
 
-  // Synchronize drawing tool overlays
+  // Subscribe once: tool selection owns a single cancellable drawing gesture.
   useEffect(() => {
     const chart = chartRef.current
-    if (!chart || activeTool === 'cursor') return
-
-    chart.createOverlay({
-      name: activeTool,
-      mode: magnetMode ? 'weak_magnet' : 'normal',
-      lock: isDrawingsLocked,
-      visible: !isDrawingsHidden,
-      onDrawEnd: (event): void => {
-        if (!useChartStore.getState().stayInDrawingMode) {
-          setActiveTool('cursor')
-        }
-        if (event.overlay) {
-          handleOverlaySave(event.overlay)
-        }
-      },
+    if (!chart) return
+    const controller = createDrawingController({
+      chart,
+      getState: useChartStore.getState,
+      setCursor: () => setActiveTool('cursor'),
+      onSave: (overlay) => { void handleOverlaySave(overlay) },
+      onRemove: (overlay) => { void handleOverlayRemoved(overlay) },
+      schedule: (callback) => requestAnimationFrame(callback),
+      cancel: (id) => cancelAnimationFrame(id),
+      callbacks: {
       onPressedMoveEnd: (event): void => {
         handleOverlaySave(event.overlay)
-      },
-      onRemoved: (event): void => {
-        handleOverlayRemoved(event.overlay)
       },
       onSelected: (event): void => {
         selectedOverlayIdRef.current = event.overlay.id
@@ -681,28 +718,34 @@ export const ChartContainer: React.FC = () => {
           setSelectedOverlayId(null)
         }
       }
+      }
     })
-  }, [
-    activeTool,
-    magnetMode,
-    isDrawingsLocked,
-    isDrawingsHidden,
-    setActiveTool,
-    handleOverlaySave,
-    handleOverlayRemoved
-  ])
+    drawingControllerRef.current = controller
+    controller.select()
+    const unsubscribe = useChartStore.subscribe((state, previous) => {
+      if (state.activeTool !== previous.activeTool || state.drawingToolSignal !== previous.drawingToolSignal) controller.select()
+      else if (state.magnetMode !== previous.magnetMode) controller.updateMagnet()
+    })
+    return () => {
+      unsubscribe()
+      controller.dispose()
+      drawingControllerRef.current = null
+    }
+  }, [setActiveTool, handleOverlaySave, handleOverlayRemoved])
 
   // Synchronize drawing lock status
   useEffect(() => {
     if (chartRef.current) {
-      chartRef.current.overrideOverlay({ lock: isDrawingsLocked })
+      chartRef.current.getOverlays({ groupId: USER_DRAWING_GROUP }).filter((overlay) => overlay.currentStep === -1)
+        .forEach((overlay) => chartRef.current?.overrideOverlay({ id: overlay.id, lock: isDrawingsLocked }))
     }
   }, [isDrawingsLocked])
 
   // Synchronize drawing visibility
   useEffect(() => {
     if (chartRef.current) {
-      chartRef.current.overrideOverlay({ visible: !isDrawingsHidden })
+      chartRef.current.getOverlays({ groupId: USER_DRAWING_GROUP }).filter((overlay) => overlay.currentStep === -1)
+        .forEach((overlay) => chartRef.current?.overrideOverlay({ id: overlay.id, visible: !isDrawingsHidden }))
     }
   }, [isDrawingsHidden])
 
@@ -770,7 +813,9 @@ export const ChartContainer: React.FC = () => {
 
   // Handle clearing all drawings signal
   useEffect(() => {
-    if (drawingsClearSignal > 0 && chartRef.current) {
+    if (drawingsClearSignal > lastHandledDrawingsClearSignalRef.current && chartRef.current) {
+      lastHandledDrawingsClearSignalRef.current = drawingsClearSignal
+      drawingRestoreGenerationRef.current++
       selectedOverlayIdRef.current = null
       setSelectedOverlayId(null)
       const currentSymbol = useMarketStore.getState().symbol
@@ -791,7 +836,7 @@ export const ChartContainer: React.FC = () => {
             positions,
             orders,
             currentSymbol,
-            prices,
+            prices: useMarketStore.getState().prices,
             accountType,
             customEntryDraft,
             onClosePosition: handleClosePositionFromOverlay,
@@ -812,7 +857,7 @@ export const ChartContainer: React.FC = () => {
     drawingsClearSignal,
     positions,
     orders,
-    prices,
+    positionMarkPrice,
     accountType,
     customEntryDraft,
     handleClosePositionFromOverlay,
@@ -827,13 +872,13 @@ export const ChartContainer: React.FC = () => {
     const chart = chartRef.current
     if (!chart || !symbol) return
 
-    syncPositionOverlays(
+    const frame = requestAnimationFrame(() => syncPositionOverlays(
       {
         chart,
         positions,
         orders,
         currentSymbol: symbol,
-        prices,
+        prices: useMarketStore.getState().prices,
         accountType,
         customEntryDraft,
         onClosePosition: handleClosePositionFromOverlay,
@@ -847,11 +892,12 @@ export const ChartContainer: React.FC = () => {
             }
       },
       positionOverlayIdsRef
-    )
+    ))
+    return () => cancelAnimationFrame(frame)
   }, [
     positions,
     orders,
-    prices,
+    positionMarkPrice,
     symbol,
     accountType,
     customEntryDraft,
@@ -952,6 +998,7 @@ export const ChartContainer: React.FC = () => {
 
   const handleUpdateOverlayStyle = useCallback(
     (styles: { color?: string; borderSize?: number; borderStyle?: 'solid' | 'dashed' }): void => {
+      if (!selectedOverlayId) return
       chartRef.current?.overrideOverlay({
         id: selectedOverlayId ?? undefined,
         styles: {
@@ -973,8 +1020,10 @@ export const ChartContainer: React.FC = () => {
           }
         }
       })
+      const overlay = selectedOverlayId ? chartRef.current?.getOverlays({ id: selectedOverlayId })[0] : undefined
+      if (overlay) void handleOverlaySave(overlay)
     },
-    [selectedOverlayId]
+    [selectedOverlayId, handleOverlaySave]
   )
 
   const handleDeleteSelectedOverlay = useCallback((): void => {

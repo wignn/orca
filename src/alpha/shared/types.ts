@@ -3,7 +3,7 @@
  * Shared between Main, Preload, and Renderer processes.
  */
 
-export type AssetCategory = 'crypto' | 'forex' | 'metals' | 'commodities' | 'indices' | 'stocks'
+export type AssetCategory = 'crypto' | 'forex' | 'metals' | 'commodities' | 'indices' | 'stocks' | 'bonds' | 'funds'
 
 export interface MarketCapabilities {
   quote: boolean

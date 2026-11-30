@@ -12,7 +12,7 @@ if (-not (Test-Path (Join-Path $venv "Scripts\pip.exe"))) {
     if ($LASTEXITCODE -ne 0) { throw "Failed to create Python build environment" }
 }
 
-$project = (Join-Path $root "python") + "[treasury]"
+$project = Join-Path $root "python"
 & $venvPython -m pip install --disable-pip-version-check -e $project "pyinstaller>=6.11,<7"
 if ($LASTEXITCODE -ne 0) { throw "Python sidecar dependencies failed to install" }
 

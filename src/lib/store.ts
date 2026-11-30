@@ -7,6 +7,10 @@ export type Tick = {
   ask?: string;
   testnet_last?: string;
   pct24h?: number | null;
+  changeBasis?: string;
+  source?: string;
+  receivedAtMs?: number;
+  sourceTimestampMs?: number;
   ts: number;
 };
 
@@ -52,8 +56,10 @@ export type State = {
   latest: Record<string, any>;
   news: { forecasts: any[]; headlines: any[] };
   symbol: string | null;
+  newsScope: "all" | "symbol";
+  inspectorOpen: boolean;
   tf: string;
-  view: "mon" | "eval" | "heatmap" | "macromaps" | "news" | "trades" | "log" | "valid";
+  view: "mon" | "eval" | "heatmap" | "macromaps" | "news" | "trades" | "log" | "valid" | "settings" | "research";
   ticks: Record<string, Tick>;
   tickHistory: Array<{ price: number; receivedAt: number; count?: number }>;
   tape: TapeEntry[];
@@ -77,6 +83,8 @@ let state: State = {
   latest: {},
   news: { forecasts: [], headlines: [] },
   symbol: null,
+  newsScope: "all",
+  inspectorOpen: false,
   tf: "5",
   view: "mon",
   ticks: {},
@@ -105,9 +113,9 @@ export function setState(patch: Partial<State> | ((s: State) => Partial<State>))
   listeners.forEach((l) => l());
 }
 
-const subscribe = (l: () => void) => {
+export const subscribe = (l: () => void) => {
   listeners.add(l);
-  return () => listeners.delete(l);
+  return () => { listeners.delete(l); };
 };
 
 export function useStore<T>(sel: (s: State) => T): T {

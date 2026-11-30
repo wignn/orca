@@ -528,11 +528,12 @@ export class PiaProvider {
     let change24hPercent: number | undefined
 
     const rawAny = raw as any
-    if (raw.change_24h_pct !== undefined && !isNaN(Number(raw.change_24h_pct))) {
-      change24hPercent = Number(raw.change_24h_pct)
-      change24h = (price * change24hPercent) / 100
-    } else if (rawAny.change_24h !== undefined && !isNaN(Number(rawAny.change_24h))) {
-      change24hPercent = Number(rawAny.change_24h)
+    const reportedChange = [raw.change_24h_pct, rawAny.change_24h]
+      .filter((value: unknown) => typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))
+      .map(Number)
+      .find(Number.isFinite)
+    if (reportedChange !== undefined) {
+      change24hPercent = reportedChange
       change24h = (price * change24hPercent) / 100
     } else {
       const dayClose = getDayClose(cleanSymbol)
@@ -548,6 +549,8 @@ export class PiaProvider {
         change24hPercent = ((price - baseline) / baseline) * 100
       } else {
         requestDailyChange([cleanSymbol])
+        change24h = previous?.change24h
+        change24hPercent = previous?.change24hPercent
       }
     }
 
@@ -880,10 +883,6 @@ export class PiaProvider {
           }
         }
         this.latestPricesAt = Date.now()
-        const symbolsToRequest = res.items.map((i: any) => String(i.symbol || '')).filter(Boolean)
-        if (symbolsToRequest.length > 0) {
-          requestDailyChange(symbolsToRequest)
-        }
         return quotes
       } catch (err) {
         console.warn('getPrices unavailable:', this.formatProviderError(err))
@@ -918,7 +917,7 @@ export class PiaProvider {
       params.timeframe === '15m' || params.timeframe === '1h'
         ? Math.min(params.limit ?? 300, 300)
         : Math.min(params.limit ?? 300, 1000)
-    const cacheKey = `${cleanSymbol}:${params.timeframe}:${effectiveLimit}:${params.to || 'latest'}:${params.measurement ?? 'legacy'}:${params.providerSource ?? ''}`
+    const cacheKey = `${cleanSymbol}:${params.timeframe}:${effectiveLimit}:${params.from ?? ''}:${params.to ?? 'latest'}:${params.measurement ?? 'legacy'}:${params.providerSource ?? ''}`
     const cached = this.candleCache.get(cacheKey)
     // ponytail: memory cache 120s for active candles (instant 0ms chart switches). Live ticks update via WebSocket.
     const ttl = params.to ? 600_000 : 120_000
@@ -983,13 +982,7 @@ export class PiaProvider {
       }
 
       const payload = (res || {}) as unknown as Record<string, unknown>
-      const rawRows = Array.isArray(payload.candles)
-        ? payload.candles
-        : Array.isArray(payload.items)
-          ? payload.items
-          : Array.isArray(payload.data)
-            ? payload.data
-            : []
+      const rawRows = [res, payload.items, payload.candles, payload.data].find(Array.isArray) ?? []
       if (rawRows.length === 0) {
         if (params.measurement) return []
         if (params.timeframe === '15m') {
@@ -1029,7 +1022,7 @@ export class PiaProvider {
       // Strict normalization & sorting
       const bars: CandleBar[] = []
       for (const r of rows) {
-        let ts = Number(r.time ?? 0)
+        let ts = Number(r.time ?? (r as Candle & { timestamp?: unknown }).timestamp ?? 0)
         if (ts < 1e11) ts *= 1000
         const open = Number(r.open)
         const high = Number(r.high)
@@ -1037,7 +1030,7 @@ export class PiaProvider {
         const close = Number(r.close)
         const measurements = decodeMeasurements(r as unknown as Record<string, unknown>)
 
-        if (ts > 0 && !isNaN(open) && !isNaN(high) && !isNaN(low) && !isNaN(close)) {
+        if ([ts, open, high, low, close].every((value) => Number.isFinite(value) && value > 0)) {
           bars.push({
             timestamp: ts,
             open,

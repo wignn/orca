@@ -18,6 +18,7 @@ import {
   type MarketRegimeFeatureInput
 } from './database'
 import type { DrawingItem, OrderBookData } from '@shared/types'
+import { TIMEFRAMES } from '@shared/types'
 import { getSymbolPrecision } from '@shared/market-utils'
 
 export const SUPPORTED_PIASCRIPT_FUNCTIONS = [
@@ -70,6 +71,9 @@ export interface TechnicalPivot {
 export interface TechnicalAnalysisResult {
   symbol: string
   timeframe: string
+  capturedAt?: number
+  lastCandleTimestamp?: number
+  candleCount?: number
   currentPrice: number
   trend: 'bullish' | 'bearish' | 'ranging'
   sentimentSummary: {
@@ -233,6 +237,11 @@ export class AiMcpEngine {
   public static getMcpTools(): McpToolDefinition[] {
     return [
       {
+        name: 'resolve_market_symbol',
+        description: 'Resolve an asset name or ticker to exact available symbol IDs. Use before fetching unfamiliar symbols; ask the user when ambiguous.',
+        inputSchema: { type: 'object', properties: { query: { type: 'string', description: 'Asset name or ticker from the question' } }, required: ['query'] }
+      },
+      {
         name: 'get_market_snapshot',
         description: 'Read live orderbook depth, spread, 24h ticker metrics, and volume for a symbol.',
         inputSchema: {
@@ -324,7 +333,7 @@ export class AiMcpEngine {
       },
       {
         name: 'clear_chart_drawings',
-        description: 'Clear all AI and custom drawings from the chart for a specified symbol.',
+        description: 'Remove AI-generated drawings only, preserving user drawings. Only use after an explicit request to clear AI chart drawings.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -340,7 +349,7 @@ export class AiMcpEngine {
           type: 'object',
           properties: {
             symbol: { type: 'string', description: 'Target symbol' },
-            applyToChart: { type: 'string', description: 'Whether to immediately draw on chart (true/false)' }
+            applyToChart: { type: 'boolean', description: 'Draw only when explicitly requested; default false' }
           },
           required: ['symbol']
         }
@@ -353,7 +362,7 @@ export class AiMcpEngine {
           properties: {
             symbol: { type: 'string', description: 'Target symbol (e.g. BTCUSDT, XAUUSD)' },
             script: { type: 'string', description: 'Valid PiaScript DSL code using ema, sma, rsi, atr, macd, bb_upper, bb_lower, crossover, crossunder, plot, buy, sell, close' },
-            initialCapital: { type: 'string', description: 'Starting capital in USD (default 10000)' }
+            initialCapital: { type: 'number', description: 'Starting capital in USD (default 10000)' }
           },
           required: ['symbol', 'script']
         }
@@ -366,7 +375,7 @@ export class AiMcpEngine {
           properties: {
             symbol: { type: 'string', description: 'Target symbol' },
             timeframe: { type: 'string', description: 'Chart timeframe (e.g. 15m, 1h, 4h)' },
-            horizon: { type: 'string', description: 'Forecast steps ahead (integer 1 to 12, default 12)' }
+            horizon: { type: 'number', description: 'Forecast steps ahead (integer 1 to 12, default 12)' }
           },
           required: ['symbol']
         }
@@ -379,7 +388,7 @@ export class AiMcpEngine {
           properties: {
             symbol: { type: 'string', description: 'Target symbol (e.g. XAUUSD, BTCUSDT)' },
             k: { type: 'number', description: 'Top-K similar episodes to retrieve (default 5)' },
-            sameSymbolOnly: { type: 'string', description: 'Restrict matches to the same symbol (true/false, default true)' }
+            sameSymbolOnly: { type: 'boolean', description: 'Restrict matches to the same symbol (default true)' }
           },
           required: ['symbol']
         }
@@ -424,13 +433,16 @@ export class AiMcpEngine {
    */
   public static async executeTool(name: string, args: Record<string, any>): Promise<any> {
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Tool arguments must be an object')
-    if (name !== 'get_macro_context' && name !== 'audit_trading_journal') {
+    if (!['get_macro_context', 'audit_trading_journal', 'get_news_sentiment', 'resolve_market_symbol'].includes(name)) {
       if (typeof args.symbol !== 'string' || !args.symbol.trim() || args.symbol.length > 32) {
         throw new Error('A valid symbol is required')
       }
-      args = { ...args, symbol: args.symbol.trim() }
+      args = { ...args, symbol: args.symbol.trim().toUpperCase() }
     } else if (typeof args.symbol === 'string' && args.symbol.trim()) {
-      args = { ...args, symbol: args.symbol.trim() }
+      args = { ...args, symbol: args.symbol.trim().toUpperCase() }
+    }
+    if (args.timeframe !== undefined && !TIMEFRAMES.includes(args.timeframe)) {
+      throw new Error(`Unsupported timeframe. Use ${TIMEFRAMES.join(', ')}`)
     }
     const finitePositive = (key: string): number => {
       const value = typeof args[key] === 'string' ? Number(args[key]) : args[key]
@@ -438,6 +450,15 @@ export class AiMcpEngine {
       return value
     }
     switch (name) {
+      case 'resolve_market_symbol': {
+        if (typeof args.query !== 'string' || !args.query.trim()) throw new Error('Asset query is required')
+        const query = args.query.trim().toUpperCase()
+        const aliases: Record<string, string> = { EMAS: 'XAUUSD', GOLD: 'XAUUSD', BITCOIN: 'BTC', ETHEREUM: 'ETH', PERAK: 'XAGUSD', SILVER: 'XAGUSD' }
+        const needle = aliases[query] || query
+        const matches = useMarketStore.getState().symbols.filter((item) => item.symbol.toUpperCase().includes(needle) || item.name?.toUpperCase().includes(query))
+        const exact = matches.filter((item) => item.symbol.toUpperCase() === needle)
+        return { query: args.query, matches: (exact.length ? exact : matches).slice(0, 20).map((item) => ({ symbol: item.symbol, name: item.name, category: item.category })), ambiguous: !exact.length && matches.length > 1 }
+      }
       case 'get_market_snapshot':
         return this.getMarketSnapshot(args.symbol)
       case 'get_news_sentiment': {
@@ -467,7 +488,7 @@ export class AiMcpEngine {
       case 'clear_chart_drawings':
         return this.clearDrawings(args.symbol)
       case 'execute_full_chart_analysis':
-        return this.executeFullChartAnalysis(args.symbol, args.applyToChart !== 'false' && args.applyToChart !== false)
+        return this.executeFullChartAnalysis(args.symbol, args.applyToChart === true)
       case 'run_piascript_backtest': {
         if (typeof args.script !== 'string' || !args.script.trim()) {
           throw new Error('A valid PiaScript strategy string is required')
@@ -512,7 +533,11 @@ export class AiMcpEngine {
 
   public static async getMarketSnapshot(symbol: string): Promise<any> {
     const marketState = useMarketStore.getState()
-    const liveTicker = marketState.prices[symbol]
+    let liveTicker = marketState.prices[symbol]
+    try {
+      const fetched = await window.api?.market?.getPrice?.(symbol)
+      if (fetched?.symbol === symbol && fetched.price > 0) liveTicker = fetched
+    } catch {}
     let orderbook: OrderBookData | null = null
 
     try {
@@ -525,7 +550,11 @@ export class AiMcpEngine {
       symbol,
       capturedAt: Date.now(),
       price: liveTicker?.price,
+      available: Boolean(liveTicker?.price && liveTicker.price > 0),
       priceTimestamp: liveTicker?.receivedAt ?? liveTicker?.timestamp,
+      providerTimestamp: liveTicker?.timestamp,
+      source: liveTicker?.providerSource,
+      timestampEstimated: liveTicker?.timestampEstimated,
       change24h: liveTicker?.change24h,
       high24h: liveTicker?.high24h,
       low24h: liveTicker?.low24h,
@@ -546,11 +575,19 @@ export class AiMcpEngine {
 
     try {
       if (window.api?.news?.get) {
-        const received = await window.api.news.get({ limit })
+        const received = await window.api.news.get({ limit: symbol ? Math.max(50, limit) : limit })
         // Provider fallback headlines are illustrative, not live evidence for sentiment.
         articles = received.filter((article) => !article.id.startsWith('news-sample-'))
       }
     } catch {}
+
+    if (symbol) {
+      const info = useMarketStore.getState().symbols.find((item) => item.symbol === symbol)
+      const base = symbol.replace(/[_-]SPOT$/i, '').replace(/(?:USDT|USDC|USD)$/i, '')
+      const aliases: Record<string, string[]> = { XAU: ['gold', 'emas'], XAG: ['silver', 'perak'], BTC: ['bitcoin'], ETH: ['ethereum'] }
+      const terms = [symbol, info?.name, base.length >= 3 ? base : undefined, ...(aliases[base] || [])].filter((term): term is string => Boolean(term))
+      articles = articles.filter((article) => terms.some((term) => `${article.title} ${article.summary || ''}`.toLowerCase().includes(term.toLowerCase())))
+    }
 
     try {
       if (window.api?.social?.getPosts) {
@@ -599,7 +636,9 @@ export class AiMcpEngine {
       sentiment,
       bullishSignals: bullishCount,
       bearishSignals: bearishCount,
-      topHeadlines: headlines.slice(0, 5)
+      topHeadlines: headlines.slice(0, 5),
+      articles: articles.slice(0, limit).map((article) => ({ title: article.title, source: article.source, url: article.url, publishedAt: article.publishedAt })),
+      sentimentMethod: 'Headline keyword heuristic, not a calibrated model or evidence of causation'
     }
   }
 
@@ -630,16 +669,16 @@ export class AiMcpEngine {
    */
   public static async computeTechnicalAnalysis(symbol: string, timeframe?: string): Promise<TechnicalAnalysisResult> {
     const tf = timeframe || useMarketStore.getState().timeframe || '15m'
-    let bars = candleEngine.getBars()
+    let bars = candleEngine.getSymbol() === symbol && candleEngine.getTimeframe() === tf ? candleEngine.getBars() : []
 
     // Fetch bars if current memory is empty or symbol does not match
-    if (!bars || bars.length < 20 || useMarketStore.getState().symbol !== symbol) {
+    if (!bars || bars.length < 20) {
       try {
         if (window.api?.market?.getCandles) {
           const fetched = await (window.api.market.getCandles as any)({
             symbol,
             timeframe: tf,
-            limit: 120
+            limit: 250
           })
           if (fetched && fetched.length > 0) {
             bars = fetched as any
@@ -648,7 +687,7 @@ export class AiMcpEngine {
       } catch {}
     }
 
-    if (!bars || bars.length < 15) {
+    if (!bars || bars.length < 50) {
       throw new Error(`Insufficient candle history for ${symbol} to perform institutional technical analysis.`)
     }
 
@@ -683,13 +722,6 @@ export class AiMcpEngine {
     // Distinct levels rounded to sensible precision
     const resistanceLevels = Array.from(new Set(recentHighs.filter((p) => p > currentPrice * 0.999))).slice(-2)
     const supportLevels = Array.from(new Set(recentLows.filter((p) => p < currentPrice * 1.001))).slice(-2)
-
-    if (resistanceLevels.length === 0) {
-      resistanceLevels.push(Number((currentPrice * 1.02).toFixed(4)))
-    }
-    if (supportLevels.length === 0) {
-      supportLevels.push(Number((currentPrice * 0.98).toFixed(4)))
-    }
 
     // Trendline Coordinates
     const trendlines: TechnicalAnalysisResult['trendlines'] = []
@@ -813,10 +845,19 @@ export class AiMcpEngine {
     const risk = Math.abs(suggestedEntry - stopLoss)
     const reward = Math.abs(tp1 - suggestedEntry)
     const rrr = risk > 0 ? `1 : ${(reward / risk).toFixed(2)}` : '1 : 2.0'
+    const validPlan = supportLevels.length > 0 && resistanceLevels.length > 0 && atr14 > 0 &&
+      (bias === 'LONG' ? stopLoss < suggestedEntry && tp1 > suggestedEntry : bias === 'SHORT' && stopLoss > suggestedEntry && tp1 < suggestedEntry)
+    if (!validPlan) {
+      bias = 'NEUTRAL'
+      rationale = 'No validated directional setup: observed levels, volatility or target geometry are insufficient. Do not infer an entry signal.'
+    }
 
     return {
       symbol,
       timeframe: tf,
+      capturedAt: Date.now(),
+      lastCandleTimestamp: bars[bars.length - 1].timestamp,
+      candleCount: bars.length,
       currentPrice: roundPrice(currentPrice),
       trend,
       sentimentSummary,
@@ -831,7 +872,7 @@ export class AiMcpEngine {
       levels: {
         resistance: resistanceLevels.map(roundPrice),
         support: supportLevels.map(roundPrice),
-        pivot: roundPrice((resistanceLevels[0] + supportLevels[0] + currentPrice) / 3)
+        pivot: roundPrice((bars[bars.length - 1].high + bars[bars.length - 1].low + currentPrice) / 3)
       },
       trendlines,
       zones,
@@ -843,7 +884,7 @@ export class AiMcpEngine {
         takeProfit1: tp1,
         takeProfit2: tp2,
         riskRewardRatio: rrr,
-        suggestedLotSize: 0.1,
+        suggestedLotSize: undefined,
         rationale
       },
       plottedDrawingsCount: 0
@@ -1120,12 +1161,9 @@ export class AiMcpEngine {
   private static async ensureSymbolBars(symbol: string, timeframe?: string): Promise<any[]> {
     const marketState = useMarketStore.getState()
     const tf = timeframe || marketState.timeframe || '15m'
-    let bars = candleEngine.getActiveBars()
-    if (!bars || bars.length === 0) {
-      bars = candleEngine.getBars()
-    }
+    let bars = candleEngine.getSymbol() === symbol && candleEngine.getTimeframe() === tf ? candleEngine.getBars() : []
 
-    if (!bars || bars.length < 12 || (marketState.symbol && marketState.symbol !== symbol)) {
+    if (!bars || bars.length < 12) {
       try {
         if (typeof window !== 'undefined' && window.api?.market?.getCandles) {
           const fetched = await (window.api.market.getCandles as any)({
@@ -1135,16 +1173,11 @@ export class AiMcpEngine {
           })
           if (Array.isArray(fetched) && fetched.length > 0) {
             bars = fetched as any[]
-            ;(candleEngine as any).activeBars = bars
-            ;(candleEngine as any).bars = bars
           }
         }
       } catch {}
     }
 
-    if (bars && bars.length > 0 && (!candleEngine.getActiveBars() || candleEngine.getActiveBars().length === 0)) {
-      ;(candleEngine as any).activeBars = bars
-    }
     return bars || []
   }
 
@@ -1157,6 +1190,8 @@ export class AiMcpEngine {
     script: string,
     initialCapital = 10000
   ): Promise<any> {
+    if (candleEngine.getSymbol() !== symbol) throw new Error('Backtest changes the active chart. Select the requested symbol on the chart first.')
+    if (candleEngine.getBars().length < 50) throw new Error('Load at least 50 candles on the active chart before running a backtest')
     await this.ensureSymbolBars(symbol)
 
     const res = await usePiaScriptStore.getState().executeCustomScript(script, initialCapital)
@@ -1262,6 +1297,7 @@ export class AiMcpEngine {
     }
 
     const bars = await this.ensureSymbolBars(symbol, tf)
+    if (bars.length < 15) throw new Error(`Insufficient candle history for ${symbol} ${tf}; forecast unavailable`)
     const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__)
     if (isTauri && bars.length >= 12) {
       const alreadyInFlight =
@@ -1373,7 +1409,9 @@ export class AiMcpEngine {
       symbol,
       timeframe: tf,
       horizon,
-      model: 'Kronos-Quantile-Fallback',
+      model: 'Statistical-ATR-Projection',
+      isFallback: true,
+      warning: 'Kronos model unavailable. ATR/drift projection only; bands are heuristic, not calibrated probabilities.',
       originClose: round(originClose),
       finalForecastClose: finalStep.close,
       expectedReturnPercent: Number(expectedReturnPercent.toFixed(4)),
@@ -1401,6 +1439,7 @@ export class AiMcpEngine {
       queryInput = featureOverride
     } else {
       const bars = await this.ensureSymbolBars(symbol)
+      if (bars.length < 50) throw new Error(`Insufficient candle history for ${symbol}; cannot construct a market-regime query`)
       const closes = bars.map((b) => b.close)
       const currentPrice =
         closes[closes.length - 1] || useMarketStore.getState().prices[symbol]?.price || 100
