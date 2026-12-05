@@ -3,7 +3,7 @@ import type { AnalyticsSubmit } from "../lib/private-analytics-dev";
 import { loadNews, selectSymbol } from "../lib/data";
 import { setState, useStore } from "../lib/store";
 import { dailyChange, getSparkCloses, useDailyChanges } from "../lib/daily-change";
-import { dt, fx, px, sg, short, ud, usd } from "../lib/format";
+import { dt, fx, px, sg, splitSymbolLabel, ud, usd } from "../lib/format";
 import { ChartHeader, PriceChart } from "./Charts";
 import { LiveTVPanel } from "./LiveTV";
 import { MacroCalendarPanel } from "./MacroCalendar";
@@ -194,10 +194,10 @@ function Watchlist() {
     <table className="t watch-table">
       <thead>
         <tr>
-          <th style={{ width: "26%" }}>Sym</th>
-          <th className="r" style={{ width: "32%" }}>Last</th>
-          <th className="r" style={{ width: "22%" }}>24h</th>
-          <th className="r" style={{ width: "20%", paddingRight: "4px" }}>Spark</th>
+          <th style={{ width: "34%" }}>Sym</th>
+          <th className="r" style={{ width: "28%" }}>Last</th>
+          <th className="r" style={{ width: "20%" }}>24h</th>
+          <th className="r" style={{ width: "18%", paddingRight: "4px" }}>Spark</th>
         </tr>
       </thead>
       <tbody>
@@ -206,14 +206,29 @@ function Watchlist() {
           const last = t?.last ?? r.last;
           const pct = dailyChange(r.symbol, last);
           const sparkPoints = r.spark?.length ? r.spark : (getSparkCloses(r.symbol) ?? []);
+          const { base, market } = splitSymbolLabel(r.symbol);
+          const tipHeader = r.name && r.name.toUpperCase().includes(r.symbol.toUpperCase())
+            ? r.name
+            : r.name
+              ? `${r.symbol} · ${r.name}`
+              : r.symbol;
           return (
             <tr
               key={r.symbol}
               className={`click ${r.symbol === symbol ? "sel" : ""}`}
               onClick={() => selectSymbol(r.symbol)}
-              data-tip={`${r.name}\n24h High: ${px(r.high24h)} · Low: ${px(r.low24h)}\nTurnover: $${usd(r.turnover24h)}`}
+              data-tip={`${tipHeader}\n24h High: ${px(r.high24h)} · Low: ${px(r.low24h)}\nTurnover: $${usd(r.turnover24h)}`}
             >
-              <td className="sym">{short(r.symbol)}</td>
+              <td className="sym" title={r.symbol}>
+                <span className="sym-cell">
+                  <span className="sym-base">{base}</span>
+                  {market && (
+                    <span className={`mkt-badge ${market === "PERP" ? "perp" : "spot"}`}>
+                      {market}
+                    </span>
+                  )}
+                </span>
+              </td>
               <LastCell value={last} />
               <td className={`r ${ud(pct)}`}>{sg(pct, 2, "%")}</td>
               <td className="r" style={{ paddingRight: "4px" }} title="PIA 1h candle closes (up to 24 bars)">{spark(sparkPoints, 40, 14) ?? <span className="muted">—</span>}</td>

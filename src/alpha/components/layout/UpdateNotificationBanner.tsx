@@ -34,7 +34,7 @@ export const UpdateNotificationBanner: React.FC<{ top?: number }> = ({ top = 52 
         right: 16,
         zIndex: 9999,
         width: 320,
-        backgroundColor: 'rgba(19, 23, 34, 0.95)',
+        backgroundColor: THEME_TOKENS.colors.bgSurface,
         backdropFilter: 'blur(16px)',
         WebkitBackdropFilter: 'blur(16px)',
         border: `1px solid ${
@@ -45,7 +45,7 @@ export const UpdateNotificationBanner: React.FC<{ top?: number }> = ({ top = 52 
               : 'rgba(41, 98, 255, 0.5)'
         }`,
         borderRadius: 8,
-        boxShadow: '0 8px 32px rgba(0, 0, 0, 0.5)',
+        boxShadow: THEME_TOKENS.colors.modalShadow,
         padding: '12px 14px',
         color: THEME_TOKENS.colors.textPrimary,
         fontFamily: THEME_TOKENS.typography.fontSans,

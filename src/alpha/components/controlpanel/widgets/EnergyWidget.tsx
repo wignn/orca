@@ -29,21 +29,21 @@ export const EnergyWidget: React.FC = () => {
   const items = [
     {
       name: 'WTI Crude Oil',
-      ticker: 'USOIL',
+      ticker: 'XTIUSD',
       price: data?.wtiPrice ?? 86.89,
       unit: '$/bbl',
       change: data?.crudeChangePct ?? 1.2
     },
     {
       name: 'Brent Crude Oil',
-      ticker: 'UKOIL',
+      ticker: 'XBRUSD',
       price: data?.brentPrice ?? 93.97,
       unit: '$/bbl',
       change: data?.crudeChangePct ? data.crudeChangePct * 0.9 : 0.8
     },
     {
       name: 'Henry Hub Natural Gas',
-      ticker: 'NATGAS',
+      ticker: 'NAT.GAS',
       price: data?.henryHubPrice ?? 2.78,
       unit: '$/MMBtu',
       change: -0.05

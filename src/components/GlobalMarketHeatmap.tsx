@@ -20,16 +20,37 @@ import {
   US_STOCKS_DATASET
 } from '../alpha/utils/heatmap-data';
 import { getUniverseSessionStatus } from '../alpha/utils/market-session';
+import { useTheme } from '../lib/theme';
 import './global-market-heatmap.css';
 
 const UNIVERSE_STORAGE_KEY = 'orca_market_map_universe';
 
-/** TradingView-authentic color scaling: rich green for bullish, crimson for bearish, dark slate for neutral */
-export function getTradingViewHeatmapColor(changePercent: number | null | undefined): {
+/** TradingView-authentic color scaling: rich green for bullish, crimson for bearish, slate/stone for neutral */
+export function getTradingViewHeatmapColor(
+  changePercent: number | null | undefined,
+  theme: 'dark' | 'light' = 'dark'
+): {
   bg: string;
   text: string;
   border: string;
 } {
+  if (theme === 'light') {
+    if (changePercent == null || !Number.isFinite(changePercent)) {
+      return { bg: '#e5dfd4', text: '#292524', border: '#f4f1ea' };
+    }
+    if (changePercent >= 4.0) return { bg: '#0b6e4b', text: '#ffffff', border: '#f4f1ea' };
+    if (changePercent >= 2.0) return { bg: '#0f7a53', text: '#ffffff', border: '#f4f1ea' };
+    if (changePercent >= 1.0) return { bg: '#168a62', text: '#ffffff', border: '#f4f1ea' };
+    if (changePercent >= 0.3) return { bg: '#6ec4a3', text: '#0d261c', border: '#f4f1ea' };
+    if (changePercent > 0.05) return { bg: '#cbeadd', text: '#143829', border: '#f4f1ea' };
+    if (changePercent >= -0.05) return { bg: '#e5dfd4', text: '#292524', border: '#f4f1ea' };
+    if (changePercent > -0.3) return { bg: '#f4d3d6', text: '#4a1217', border: '#f4f1ea' };
+    if (changePercent > -1.0) return { bg: '#e3949c', text: '#3d0c11', border: '#f4f1ea' };
+    if (changePercent > -2.0) return { bg: '#c42b38', text: '#ffffff', border: '#f4f1ea' };
+    if (changePercent > -4.0) return { bg: '#b0222f', text: '#ffffff', border: '#f4f1ea' };
+    return { bg: '#991b26', text: '#ffffff', border: '#f4f1ea' };
+  }
+
   if (changePercent == null || !Number.isFinite(changePercent)) {
     return { bg: '#242731', text: '#9ba1ad', border: '#121418' };
   }
@@ -52,6 +73,7 @@ const PRESET_MAP = new Map<string, HeatmapItem>(
 
 export function GlobalMarketHeatmap() {
   const containerRef = useRef<HTMLDivElement>(null);
+  const { resolved: theme } = useTheme();
   const [dimensions, setDimensions] = useState({ width: 380, height: 260 });
   const [universe, setUniverse] = useState<string>(() => {
     try {
@@ -279,7 +301,7 @@ export function GlobalMarketHeatmap() {
             const liveItem = liveItemsBySymbol.get(node.symbol) ?? node;
             const change = liveItem.change24hPercent;
             const hasChange = change != null && Number.isFinite(change);
-            const { bg, text } = getTradingViewHeatmapColor(change);
+            const { bg, text } = getTradingViewHeatmapColor(change, theme);
             const isSelected = selectedSymbol === node.symbol;
             const minDim = Math.min(node.width, node.height);
 
@@ -364,7 +386,7 @@ export function GlobalMarketHeatmap() {
                 {!hideChange && (
                   <div
                     className="map-tile-change"
-                    style={{ fontSize: changeFontSize }}
+                    style={{ fontSize: changeFontSize, color: text, opacity: 0.85 }}
                   >
                     {changeText}
                   </div>

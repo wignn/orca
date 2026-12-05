@@ -8,6 +8,7 @@ import {
 import { getState, setState, setBarSink, useStore, type Bar } from "../lib/store";
 import { cssVar, decimalsOf, fx, SERIES_C, sg, short, ud } from "../lib/format";
 import { loadOlderCandles, selectSymbol, selectTf } from "../lib/data";
+import { useTheme } from "../lib/theme";
 
 type Candle = { time: number; open: number; high: number; low: number; close: number; volume: number };
 
@@ -36,8 +37,8 @@ const baseOpts = () => ({
   rightPriceScale: { borderColor: cssVar("--line") || "#34383e" },
   crosshair: {
     mode: 0,
-    vertLine: { color: cssVar("--muted") || "#939699", labelBackgroundColor: cssVar("--bar") || "#1b1e22" },
-    horzLine: { color: cssVar("--muted") || "#939699", labelBackgroundColor: cssVar("--bar") || "#1b1e22" },
+    vertLine: { color: cssVar("--muted") || "#939699", labelBackgroundColor: cssVar("--chart-badge-bg") || "#1b1e22" },
+    horzLine: { color: cssVar("--muted") || "#939699", labelBackgroundColor: cssVar("--chart-badge-bg") || "#1b1e22" },
   },
   localization: {
     timeFormatter: (t: number) =>
@@ -70,6 +71,9 @@ export function PriceChart() {
   const mkt = useStore((s) => s.mkt);
   const tf = useStore((s) => s.tf);
   const symbol = useStore((s) => s.symbol);
+  const { resolved: theme, darkSurface } = useTheme();
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
 
   useEffect(() => {
     const cursor = mkt?.historyCursor;
@@ -116,11 +120,21 @@ export function PriceChart() {
     }
   };
 
-  const volPoint = (x: Candle) => ({
-    time: x.time as UTCTimestamp,
-    value: x.volume,
-    color: x.close >= x.open ? "rgba(83,211,145,.35)" : "rgba(242,109,109,.35)",
-  });
+  const volPoint = (x: Candle) => {
+    const isLight = themeRef.current === "light";
+    return {
+      time: x.time as UTCTimestamp,
+      value: x.volume,
+      color:
+        x.close >= x.open
+          ? isLight
+            ? "rgba(14,117,79,.28)"
+            : "rgba(83,211,145,.35)"
+          : isLight
+            ? "rgba(191,38,51,.28)"
+            : "rgba(242,109,109,.35)",
+    };
+  };
 
   useEffect(() => {
     const element = host.current;
@@ -276,6 +290,31 @@ export function PriceChart() {
   useEffect(() => {
     const a = apiRef.current;
     if (!a) return;
+    const up = cssVar("--up") || (theme === "light" ? "#0e754f" : "#53d391");
+    const dn = cssVar("--down") || (theme === "light" ? "#bf2633" : "#f26d6d");
+    const amber = cssVar("--amber") || (theme === "light" ? "#9e4708" : "#ff9e32");
+    const s1 = cssVar("--s1") || (theme === "light" ? "#1d5fa8" : "#77aef5");
+
+    a.chart.applyOptions(baseOpts());
+    a.candles.applyOptions({
+      upColor: up,
+      downColor: dn,
+      wickUpColor: up,
+      wickDownColor: dn,
+      priceLineColor: amber,
+    });
+    a.e20.applyOptions({ color: amber });
+    a.e50.applyOptions({ color: s1 });
+    if (bars.current.length > 0) {
+      try {
+        a.vol.setData(bars.current.map(volPoint));
+      } catch {}
+    }
+  }, [theme, darkSurface]);
+
+  useEffect(() => {
+    const a = apiRef.current;
+    if (!a) return;
     if (mkt?.symbol !== symbol || mkt?.tf !== tf || !mkt?.bars?.length) {
       if (!key.current) return;
       a.candles.setData([]);
@@ -370,6 +409,7 @@ export function PriceChart() {
           <b>V</b> {ohlc.volume.toLocaleString()}
         </div>
       )}
+      {mkt?.historySource === 'TradingView' && <div style={{ position: 'absolute', bottom: 4, left: 8, zIndex: 4, fontSize: 10, color: 'var(--amber)' }}>TradingView · {mkt.providerSymbol} · reference history, not PIA live ticks</div>}
       <div ref={host} className="chart-host" />
       {!ohlc && <div className="empty" style={{ position: "absolute", inset: 0, zIndex: 3, display: "grid", placeItems: "center", pointerEvents: "none" }}>
         {symbol && (mkt?.symbol !== symbol || mkt?.tf !== tf)

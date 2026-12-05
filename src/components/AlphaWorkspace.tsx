@@ -51,7 +51,7 @@ export function AlphaWorkspace({ children }: { children?: React.ReactNode }): Re
 
   if (!ready) {
     return (
-      <div className="view on orca-alpha-root" style={{ display: "grid", placeItems: "center", color: "#838896" }}>
+      <div className="view on orca-alpha-root" style={{ display: "grid", placeItems: "center", color: "var(--text-secondary, var(--muted))" }}>
         INITIALIZING ORCA ALPHA TERMINAL…
       </div>
     );

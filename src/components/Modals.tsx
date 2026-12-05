@@ -91,6 +91,7 @@ function HelpModal() {
     [viewNavigation.map(({ command }) => command).join(" · "), "Navigate views (F1–F8)"],
     ["LOGIN", "Sign in with Google to ORCA Enterprise"],
     ["UNIV / SYMBOLS", "Choose active multi-asset universe"],
+    ["DARK · LIGHT · SYSTEM", "Switch terminal color theme"],
     ["/", "Focus command prompt from anywhere"],
     ["ESC", "Close any open dialog or modal"],
   ];
@@ -179,7 +180,7 @@ function UniverseModal() {
       </div>
       <input autoFocus type="search" value={query} onChange={(event) => setQuery(event.target.value)}
         placeholder="Search symbol or pair, e.g. SOL, SOLUSDT, SOL/USDT"
-        aria-label="Search symbols" style={{ width: "100%", padding: "10px 12px", background: "#12171d", color: "#e5e7eb", border: "1px solid #343b44" }} />
+        aria-label="Search symbols" style={{ width: "100%", padding: "10px 12px", background: "var(--bg)", color: "var(--text)", border: "1px solid var(--line)" }} />
       <div className="pb scroll" style={{ maxHeight: "400px" }}>
         <table className="t">
           <thead>

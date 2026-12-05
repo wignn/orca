@@ -3,6 +3,8 @@ import { getAudioConfig, setAudioConfig, playTerminalSound, type AudioConfig } f
 import { getState, setState, useStore } from "../lib/store";
 import { selectTf } from "../lib/data";
 import { invoke } from "@tauri-apps/api/core";
+import { Monitor, Moon, Sun } from "lucide-react";
+import { setDarkSurface, setThemePreference, useTheme, type ThemePreference } from "../lib/theme";
 import { AiAgentSettings } from "./AiAgentSettings";
 
 export function SettingsView() {
@@ -10,14 +12,8 @@ export function SettingsView() {
   const tf = useStore((s) => s.tf);
   const symbol = useStore((s) => s.symbol);
   const socket = useStore((s) => s.socket);
+  const theme = useTheme();
   const [audio, setAudio] = useState<AudioConfig>(() => getAudioConfig());
-  const [pitchBlack, setPitchBlack] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem("orca_pitch_black") === "1";
-    } catch {
-      return false;
-    }
-  });
   const [detachedCount, setDetachedCount] = useState<number>(0);
 
   useEffect(() => {
@@ -34,19 +30,24 @@ export function SettingsView() {
   };
 
   const togglePitchBlack = () => {
-    const next = !pitchBlack;
-    setPitchBlack(next);
-    try {
-      localStorage.setItem("orca_pitch_black", next ? "1" : "0");
-      if (next) {
-        document.documentElement.style.setProperty("--bg", "#000000");
-        document.documentElement.style.setProperty("--panel", "#050608");
-      } else {
-        document.documentElement.style.removeProperty("--bg");
-        document.documentElement.style.removeProperty("--panel");
-      }
-    } catch {}
+    const next = theme.darkSurface === "pitch-black" ? "obsidian" : "pitch-black";
+    setDarkSurface(next);
+    playTerminalSound("click");
   };
+
+  const selectTheme = (pref: ThemePreference) => {
+    setThemePreference(pref);
+    playTerminalSound("click");
+  };
+
+  const isLight = theme.resolved === "light";
+  const isPitchBlack = theme.darkSurface === "pitch-black";
+  const themeSubtitle =
+    theme.preference === "system"
+      ? `Following OS (${theme.systemTheme === "light" ? "Alabaster Ivory" : "Obsidian"})`
+      : isLight
+        ? "Warm Alabaster Ivory · Burnished Copper"
+        : "Obsidian Charcoal · Amber";
 
   const detachNewWindow = async () => {
     const target = symbol || "BTCUSDT_SPOT";
@@ -200,23 +201,68 @@ export function SettingsView() {
             <section className="pnl">
               <div className="ph">
                 <span className="code">02</span>DISPLAY MATRIX & WORKSPACE
+                <span className="ph-r">
+                  <span className="tag amb">{isLight ? "LIGHT" : "DARK"}</span>
+                </span>
               </div>
               <div className="pb" style={{ padding: 0 }}>
                 <table className="t">
                   <tbody>
                     <tr>
                       <td style={{ width: "42%", padding: "7px 10px" }}>
-                        <b>Background Matrix</b>
-                        <div style={{ color: "var(--text-2)", fontSize: "10.5px" }}>Pure black vs obsidian surface</div>
+                        <b>Color Theme</b>
+                        <div style={{ color: "var(--text-2)", fontSize: "10.5px" }}>
+                          {themeSubtitle}
+                        </div>
+                      </td>
+                      <td className="r" style={{ padding: "7px 10px" }}>
+                        <div className="seg" role="group" aria-label="Color theme" style={{ display: "inline-flex" }}>
+                          <button
+                            type="button"
+                            className={theme.preference === "dark" ? "on" : ""}
+                            aria-pressed={theme.preference === "dark"}
+                            onClick={() => selectTheme("dark")}
+                            style={{ display: "inline-flex", alignItems: "center", gap: 4, height: "auto", padding: "3px 9px", fontSize: "10.5px" }}
+                          >
+                            <Moon size={11} aria-hidden="true" /> DARK
+                          </button>
+                          <button
+                            type="button"
+                            className={theme.preference === "light" ? "on" : ""}
+                            aria-pressed={theme.preference === "light"}
+                            onClick={() => selectTheme("light")}
+                            style={{ display: "inline-flex", alignItems: "center", gap: 4, height: "auto", padding: "3px 9px", fontSize: "10.5px" }}
+                          >
+                            <Sun size={11} aria-hidden="true" /> LIGHT
+                          </button>
+                          <button
+                            type="button"
+                            className={theme.preference === "system" ? "on" : ""}
+                            aria-pressed={theme.preference === "system"}
+                            onClick={() => selectTheme("system")}
+                            style={{ display: "inline-flex", alignItems: "center", gap: 4, height: "auto", padding: "3px 9px", fontSize: "10.5px" }}
+                          >
+                            <Monitor size={11} aria-hidden="true" /> SYSTEM ({theme.systemTheme.toUpperCase()})
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td style={{ width: "42%", padding: "7px 10px" }}>
+                        <b>Dark Surface</b>
+                        <div style={{ color: "var(--text-2)", fontSize: "10.5px" }}>
+                          {isLight ? "Pure black vs obsidian surface (Dark mode only)" : "Pure black vs obsidian surface"}
+                        </div>
                       </td>
                       <td className="r" style={{ padding: "7px 10px" }}>
                         <button
                           type="button"
-                          className={`kbtn ${pitchBlack ? "amber" : ""}`}
-                          style={{ padding: "2px 10px" }}
+                          disabled={isLight}
+                          className={`kbtn ${!isLight && isPitchBlack ? "amber" : ""}`}
+                          style={{ padding: "2px 10px", opacity: isLight ? 0.45 : 1, cursor: isLight ? "not-allowed" : "pointer" }}
                           onClick={togglePitchBlack}
                         >
-                          {pitchBlack ? "PITCH BLACK (#000000)" : "OBSIDIAN (#08090B)"}
+                          {isPitchBlack ? "PITCH BLACK (#000000)" : "OBSIDIAN (#08090B)"}
                         </button>
                       </td>
                     </tr>
@@ -375,7 +421,7 @@ export function SettingsView() {
                     <tr>
                       <td style={{ padding: "6px 10px", color: "var(--text-2)" }}>Desktop Runtime</td>
                       <td className="r" style={{ padding: "6px 10px" }}>
-                        <b>v2.0.0-ENTERPRISE (Tauri v2 + Rust)</b>
+                        <b>v2.0.1-ENTERPRISE (Tauri v2 + Rust)</b>
                       </td>
                     </tr>
                     <tr>

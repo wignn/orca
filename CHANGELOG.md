@@ -4,6 +4,21 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [2.0.1] - Unreleased
+
+### Fixed
+
+- Routed retired oil symbols to `XTIUSD`/`XBRUSD` and natural gas to `NAT.GAS`,
+  excluding retired instruments from the visible catalog and cross-asset rows.
+- Added explicit TradingView reference history when mapped instruments have no
+  usable PIA history, with source labels and guards against mixed-source candles.
+- Preserved reference provenance across cached history and pagination.
+
+### Scope
+
+- Resource and performance optimizations discussed after these fixes are not
+  included in this version bump. No installer or automatic update is published.
+
 ## [2.0.0] - Unreleased
 
 ### Added

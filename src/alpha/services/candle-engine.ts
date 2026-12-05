@@ -7,6 +7,7 @@
 import type { CandleBar, PriceQuote, Timeframe } from '@shared/types'
 import type { KLineData } from 'klinecharts'
 import { auditKronosHistory } from './kronos-input'
+import { referenceSource } from '../../lib/chart-history'
 
 export interface CandleEngineListener {
   onHistoryLoaded: (generationId: number, bars: KLineData[]) => void
@@ -212,7 +213,8 @@ export class CandleEngine {
           const rawBars = await window.api.market.getCandles({
             symbol,
             timeframe,
-            limit: effectiveLimit
+            limit: effectiveLimit,
+            providerSource: referenceSource(this.activeBars)
           })
 
           // If user switched symbol or timeframe while request was in-flight, discard.
@@ -266,7 +268,7 @@ export class CandleEngine {
         if (tick.symbol === this.currentSymbol) this.reconcileTick(tick, false)
       }
       this.tickBuffer = []
-      if (cachedBars.length > 0) {
+      if (cachedBars.length > 0 && referenceSource(cachedBars) === referenceSource(this.activeBars)) {
         const refreshedBars = this.activeBars.filter((bar) => bar.timestamp >= cachedLatestTimestamp)
         if (refreshedBars.length > 0 && refreshedBars[0].timestamp <= cachedLatestTimestamp) {
           for (const bar of refreshedBars) {
@@ -283,8 +285,9 @@ export class CandleEngine {
         for (const listener of this.listeners) listener.onHistoryLoaded(activeGen, [...this.activeBars])
         try {
           const oldest = this.activeBars[0].timestamp
-          const older = await window.api.market.getCandles({ symbol, timeframe, to: oldest, limit: targetLimit - this.activeBars.length })
+          const older = await window.api.market.getCandles({ symbol, timeframe, to: oldest, limit: targetLimit - this.activeBars.length, providerSource: referenceSource(this.activeBars) })
           if (this.generationId !== activeGen) return []
+          if (older.length && referenceSource(older) !== referenceSource(this.activeBars)) throw new Error('History source changed during pagination')
           this.auditKronosBars(older)
           const olderOnly = older.filter((bar) =>
             (bar.timestamp < 1e11 ? bar.timestamp * 1000 : bar.timestamp) < oldest)
@@ -329,13 +332,15 @@ export class CandleEngine {
         symbol: this.currentSymbol,
         timeframe: this.currentTimeframe,
         to: toTimestamp,
-        limit
+        limit,
+        providerSource: referenceSource(this.activeBars)
       })
 
       // If user switched symbol or timeframe during fetch, discard
       if (this.generationId !== activeGen) {
         return { bars: [], hasMore: false }
       }
+      if (rawBars.length && referenceSource(rawBars) !== referenceSource(this.activeBars)) throw new Error('History source changed during pagination')
 
       // Audit each response before normalization; overlap across requests is not a conflicting source row.
       this.auditKronosBars(rawBars)
@@ -422,6 +427,8 @@ export class CandleEngine {
 
     const lastBarIndex = this.activeBars.length - 1
     const lastBar = this.activeBars[lastBarIndex]
+    // Reference history is a separate feed: PIA broker ticks cannot extend its OHLC.
+    if (typeof lastBar.providerSource === 'string' && lastBar.providerSource.startsWith('tradingview:') && lastBar.providerSource !== quote.providerSource) return
 
     if (!isEstimated && ts < lastBar.timestamp - 5000) return
     if (!isEstimated) {

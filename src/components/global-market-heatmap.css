@@ -150,13 +150,13 @@
   min-height: 0;
   position: relative;
   overflow: hidden;
-  background: #0d0f12;
+  background: var(--bg);
 }
 
 .map-tile {
   position: absolute;
   box-sizing: border-box;
-  border: 1px solid #101216;
+  border: 1px solid var(--bg);
   cursor: pointer;
   display: flex;
   flex-direction: column;
@@ -304,4 +304,45 @@
 
 .session-status-text {
   white-space: nowrap;
+}
+
+:root[data-theme="light"] .map-session-tag {
+  background: rgba(28, 25, 23, 0.05);
+  border-color: rgba(28, 25, 23, 0.14);
+  color: #5e5851;
+}
+
+:root[data-theme="light"] .map-session-tag.status-open {
+  background: rgba(14, 117, 79, 0.11);
+  border-color: rgba(14, 117, 79, 0.32);
+  color: #0e754f;
+}
+
+:root[data-theme="light"] .map-session-tag.status-open .session-status-dot {
+  background: #0e754f;
+  box-shadow: 0 0 4px rgba(14, 117, 79, 0.45);
+}
+
+:root[data-theme="light"] .map-session-tag.status-pre,
+:root[data-theme="light"] .map-session-tag.status-post,
+:root[data-theme="light"] .map-session-tag.status-break {
+  background: rgba(158, 71, 8, 0.1);
+  border-color: rgba(158, 71, 8, 0.32);
+  color: #9e4708;
+}
+
+:root[data-theme="light"] .map-session-tag.status-pre .session-status-dot,
+:root[data-theme="light"] .map-session-tag.status-post .session-status-dot,
+:root[data-theme="light"] .map-session-tag.status-break .session-status-dot {
+  background: #9e4708;
+}
+
+:root[data-theme="light"] .map-session-tag.status-closed {
+  background: rgba(94, 88, 81, 0.08);
+  border-color: rgba(94, 88, 81, 0.22);
+  color: #5e5851;
+}
+
+:root[data-theme="light"] .map-session-tag.status-closed .session-status-dot {
+  background: #5e5851;
 }

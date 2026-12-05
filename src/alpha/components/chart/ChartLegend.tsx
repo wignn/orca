@@ -1,6 +1,7 @@
 import React from 'react'
 import { useMarketStore } from '../../stores/useMarketStore'
 import { useChartStore } from '../../stores/useChartStore'
+import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { candleEngine } from '../../services/candle-engine'
 import { getCachedKronosRollout, retryKronos, useKronosStore } from '../../services/kronos-client'
 import { THEME_TOKENS } from '../../theme/tokens'
@@ -10,6 +11,7 @@ import { SymbolLogo } from '../common/SymbolLogo'
 export const ChartLegend: React.FC = () => {
   const symbol = useMarketStore((state) => state.symbol)
   const timeframe = useMarketStore((state) => state.timeframe)
+  const theme = useWorkspaceStore((state) => state.theme)
   const selectedBar = useMarketStore((state) => state.selectedBar)
   const latestBar = useMarketStore((state) => state.latestBar)
   const isKronosActive = useChartStore((state) =>
@@ -92,6 +94,7 @@ export const ChartLegend: React.FC = () => {
       }}
     >
       {/* 1. Main Symbol Info & OHLC Status Bar with Frosted Capsule */}
+      {typeof displayBar?.providerSource === 'string' && displayBar.providerSource.startsWith('tradingview:') && <span style={{ color: THEME_TOKENS.colors.gold }}>TradingView · {displayBar.providerSource.slice('tradingview:'.length)} · reference history (not PIA live)</span>}
       <div
         style={{
           display: 'inline-flex',
@@ -100,11 +103,11 @@ export const ChartLegend: React.FC = () => {
           gap: 8,
           lineHeight: '20px',
           whiteSpace: 'nowrap',
-          backgroundColor: 'rgba(11, 14, 20, 0.72)',
+          backgroundColor: theme === 'dark' ? 'rgba(11, 14, 20, 0.72)' : 'rgba(253, 252, 250, 0.88)',
           backdropFilter: 'blur(10px)',
           WebkitBackdropFilter: 'blur(10px)',
-          border: '1px solid rgba(255, 255, 255, 0.07)',
-          boxShadow: '0 4px 12px rgba(0, 0, 0, 0.35)',
+          border: `1px solid ${THEME_TOKENS.colors.borderSubtle}`,
+          boxShadow: theme === 'dark' ? '0 4px 12px rgba(0, 0, 0, 0.35)' : '0 4px 12px rgba(28, 25, 23, 0.08)',
           borderRadius: 6,
           padding: '2px 8px',
           alignSelf: 'flex-start',
@@ -218,7 +221,7 @@ export const ChartLegend: React.FC = () => {
             boxSizing: 'border-box',
             overflowWrap: 'anywhere',
             lineHeight: '18px',
-            backgroundColor: 'rgba(11, 14, 20, 0.72)',
+            backgroundColor: theme === 'dark' ? 'rgba(11, 14, 20, 0.72)' : 'rgba(253, 252, 250, 0.88)',
             backdropFilter: 'blur(10px)',
             WebkitBackdropFilter: 'blur(10px)',
             border: '1px solid rgba(234, 88, 12, 0.35)',

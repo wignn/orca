@@ -7,6 +7,7 @@ import type { AssetCategory, SymbolInfo, PriceQuote } from '@shared/types'
 import { getSymbolPrecision } from '@shared/market-utils'
 import { SymbolLogo } from '../common/SymbolLogo'
 import { dailyChange, useDailyChanges } from '../../../lib/daily-change'
+import { splitSymbolLabel } from '../../../lib/format'
 
 export const WatchlistPanel: React.FC = () => {
   const {
@@ -366,6 +367,7 @@ export const WatchlistPanel: React.FC = () => {
           const changeVal = quote?.change24h ?? (price && changePercent !== undefined ? (price * changePercent) / 100 : undefined)
           const rowUp = (changePercent ?? 0) >= 0
           const precision = item.precision ?? (sym.includes('JPY') ? 3 : 2)
+          const { base, market } = splitSymbolLabel(sym)
 
           return (
             <div
@@ -406,9 +408,27 @@ export const WatchlistPanel: React.FC = () => {
                     flexShrink: 0
                   }}
                 />
-                <span style={{ fontWeight: 600, color: THEME_TOKENS.colors.textBright, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {sym}
+                <span title={sym} style={{ fontWeight: 600, color: THEME_TOKENS.colors.textBright, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {base}
                 </span>
+                {market && (
+                  <span
+                    style={{
+                      flexShrink: 0,
+                      fontSize: 9,
+                      fontWeight: 700,
+                      lineHeight: 1.25,
+                      padding: '0 4px',
+                      borderRadius: 2,
+                      letterSpacing: '0.03em',
+                      color: market === 'PERP' ? THEME_TOKENS.colors.gold : THEME_TOKENS.colors.accent,
+                      backgroundColor: market === 'PERP' ? THEME_TOKENS.colors.goldBg : 'rgba(59, 130, 246, 0.12)',
+                      border: `1px solid ${market === 'PERP' ? THEME_TOKENS.colors.gold : THEME_TOKENS.colors.accent}`
+                    }}
+                  >
+                    {market}
+                  </span>
+                )}
               </div>
 
               {/* Last Price */}

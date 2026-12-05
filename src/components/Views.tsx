@@ -178,7 +178,7 @@ export function LogView() {
           className="pb scroll"
           style={{
             flex: 1,
-            background: "#050608",
+            background: "var(--log-bg)",
             font: "11px/1.45 var(--mono)",
             padding: "8px 10px",
             userSelect: "text",
@@ -206,8 +206,8 @@ export function LogView() {
                     <tr
                       key={item.id}
                       style={{
-                        borderBottom: "1px solid rgba(255,255,255,0.03)",
-                        background: isErr ? "rgba(224, 108, 117, 0.08)" : isWarn ? "rgba(255, 158, 50, 0.04)" : "transparent",
+                        borderBottom: "1px solid var(--log-row-line)",
+                        background: isErr ? "var(--down-bg)" : isWarn ? "var(--warn-bg)" : "transparent",
                       }}
                     >
                       <td style={{ color: "var(--muted)", whiteSpace: "nowrap", padding: "2px 6px 2px 0", fontSize: "10.5px" }}>

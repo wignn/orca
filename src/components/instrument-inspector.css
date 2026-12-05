@@ -2,7 +2,7 @@
   position: fixed; top: 100px; right: 10px; bottom: 30px; z-index: 45;
   width: min(390px, calc(100vw - 20px)); display: flex; flex-direction: column;
   background: var(--bg); color: var(--text); border: 1px solid var(--line);
-  box-shadow: -12px 8px 40px #0008; font: 12px/1.5 var(--mono);
+  box-shadow: var(--shadow-elevated); font: 12px/1.5 var(--mono);
   --bg-app: var(--bg); --bg-surface: var(--bg); --text-primary: var(--text);
   --text-secondary: var(--text-2); --text-bright: var(--text);
   --border-subtle: var(--line); --border-medium: var(--line);

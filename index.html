@@ -1,8 +1,35 @@
 <!doctype html>
-<html lang="en" style="background-color: #08090b; color: #f0f0ec;">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem("orca_theme");
+          if (pref !== "dark" && pref !== "light" && pref !== "system") {
+            var legacy = localStorage.getItem("pia-theme");
+            pref = legacy === "light" || legacy === "dark" ? legacy : "dark";
+          }
+          var resolved =
+            pref === "system"
+              ? window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+                ? "dark"
+                : "light"
+              : pref;
+          var surface = localStorage.getItem("orca_pitch_black") === "1" ? "pitch-black" : "obsidian";
+          var root = document.documentElement;
+          root.setAttribute("data-theme", resolved);
+          root.setAttribute("data-theme-preference", pref);
+          root.setAttribute("data-surface", surface);
+          var meta = document.querySelector('meta[name="color-scheme"]');
+          if (meta) {
+            meta.setAttribute("content", pref === "system" ? "light dark" : resolved);
+          }
+        } catch (e) {}
+      })();
+    </script>
     <link rel="icon" type="image/png" href="/src/alpha/assets/orca-logo-dark.png" />
     <title>Orca Enterprise</title>
     <style>
@@ -15,9 +42,18 @@
         height: 100%;
         overflow: hidden;
       }
+      html[data-theme="dark"][data-surface="pitch-black"],
+      html[data-theme="dark"][data-surface="pitch-black"] body {
+        background-color: #000000;
+      }
+      html[data-theme="light"],
+      html[data-theme="light"] body {
+        background-color: #f4f1ea;
+        color: #1c1917;
+      }
     </style>
   </head>
-  <body style="background-color: #08090b; color: #f0f0ec;">
+  <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

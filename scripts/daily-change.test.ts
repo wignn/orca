@@ -98,7 +98,7 @@ test("getMarketSessionStatus accurately tracks session open and close states", (
 });
 
 test("computeBaselineClose falls back safely to rolling 24h or session open if no previous calendar day in range", () => {
-  const now = Date.now();
+  const now = Date.parse("2026-11-30T12:00:00Z");
   const candlesWithinSameDay = [
     { time: now - 3600000 * 2, open: 50, close: 52 },
     { time: now - 3600000, open: 52, close: 54 }

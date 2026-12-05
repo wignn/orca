@@ -54,8 +54,29 @@ export const age = (s: Num): string => {
   return n < 1 ? "<1s" : n < 60 ? `${n | 0}s` : n < 3600 ? `${(n / 60) | 0}m` : `${(n / 3600).toFixed(1)}h`;
 };
 export const hrs = (m: number) => (m >= 60 ? `${m / 60}h` : `${m}m`);
-export const short = (sym: string) =>
-  sym.replace(/^FH_/, "").replace(/(USDT|USD|\/USD)$/, "");
+export type MarketSuffix = "PERP" | "SPOT";
+
+export function splitSymbolLabel(sym: string): { base: string; market: MarketSuffix | null } {
+  const clean = sym.replace(/^FH_/, "");
+  const suffixMatch = clean.match(/_(PERP|SPOT)$/i);
+  if (suffixMatch) {
+    const rawBase = clean.slice(0, -suffixMatch[0].length);
+    const stripped = rawBase.replace(/(USDT|USD|\/USD)$/i, "");
+    return {
+      base: stripped || rawBase,
+      market: suffixMatch[1].toUpperCase() as MarketSuffix,
+    };
+  }
+  return {
+    base: clean.replace(/(USDT|USD|\/USD)$/, ""),
+    market: null,
+  };
+}
+
+export const short = (sym: string) => {
+  const { base, market } = splitSymbolLabel(sym);
+  return market ? `${base} ${market}` : base;
+};
 export const TFL: Record<string, string> = { "1": "1M", "5": "5M", "15": "15M", "60": "1H", "240": "4H", "D": "1D" };
 export const SERIES_C = ["--s1", "--s2", "--s3", "--s4", "--s5"];
 

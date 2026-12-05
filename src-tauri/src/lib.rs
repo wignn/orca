@@ -18,6 +18,7 @@ mod private_analytics;
 mod sentiment;
 mod us_liquidity;
 mod ai_credentials;
+mod chart_history;
 
 #[tauri::command]
 async fn market_python_request(
@@ -294,8 +295,10 @@ async fn pia_get_candles(
     limit: Option<u32>,
     before: Option<i64>,
 ) -> Result<serde_json::Value, String> {
-    let client = get_pia_client()?;
-    if let Some(cursor) = before {
+    let symbol = chart_history::canonical(&symbol);
+    let primary = match get_pia_client() {
+      Err(error) => Err(error),
+      Ok(client) => if let Some(cursor) = before {
         let clean = symbol.trim().to_uppercase();
         let limit_value = limit.unwrap_or(180).min(1000).to_string();
         let before_value = cursor.to_string();
@@ -304,7 +307,9 @@ async fn pia_get_candles(
             .await.map_err(|e| e.to_string())
     } else {
         client.get_candles(&symbol, &timeframe, limit).await.map_err(|e| e.to_string())
-    }
+      },
+    };
+    chart_history::with_fallback(primary, symbol, timeframe, limit, before).await
 }
 
 #[tauri::command]
@@ -673,6 +678,7 @@ pub fn run() {
             private_analytics::private_analytics_run,
             pia_get_prices,
             pia_get_candles,
+            chart_history::tradingview_chart_candles,
             market_ipc::pia_native_candles_binary,
             market_ipc::subscribe_market_ticks,
             pia_get_news,

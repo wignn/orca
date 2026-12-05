@@ -129,11 +129,11 @@ export const FOREX_METALS_DATASET: HeatmapItem[] = [
   { symbol: 'USDCAD', name: 'US Dollar / Canadian Dollar', category: 'forex', value: 210, change24hPercent: 0.22, price: 1.4012, volume24h: 38000000000 },
   { symbol: 'XAUUSD', name: 'Gold / US Dollar', category: 'metals', value: 210, change24hPercent: 0.84, price: 2748.5, volume24h: 45000000000 },
   { symbol: 'USDCHF', name: 'US Dollar / Swiss Franc', category: 'forex', value: 170, change24hPercent: 0.15, price: 0.8845, volume24h: 29000000000 },
-  { symbol: 'BRENT', name: 'Brent Crude Oil', category: 'metals', value: 160, change24hPercent: -1.24, price: 74.2, volume24h: 28000000000 },
-  { symbol: 'WTI', name: 'WTI Crude Oil', category: 'metals', value: 150, change24hPercent: -1.45, price: 70.15, volume24h: 26000000000 },
+  { symbol: 'XBRUSD', name: 'Brent Crude Oil', category: 'metals', value: 160, change24hPercent: -1.24, price: 74.2, volume24h: 28000000000 },
+  { symbol: 'XTIUSD', name: 'WTI Crude Oil', category: 'metals', value: 150, change24hPercent: -1.45, price: 70.15, volume24h: 26000000000 },
   { symbol: 'NZDUSD', name: 'New Zealand Dollar / US Dollar', category: 'forex', value: 140, change24hPercent: -0.48, price: 0.5892, volume24h: 22000000000 },
   { symbol: 'XAGUSD', name: 'Silver / US Dollar', category: 'metals', value: 95, change24hPercent: 1.95, price: 32.18, volume24h: 16000000000 },
-  { symbol: 'NATGAS', name: 'Natural Gas', category: 'metals', value: 85, change24hPercent: 3.42, price: 2.85, volume24h: 12000000000 },
+  { symbol: 'NAT.GAS', name: 'Natural Gas', category: 'metals', value: 85, change24hPercent: 3.42, price: 2.85, volume24h: 12000000000 },
   { symbol: 'COPPER', name: 'High Grade Copper', category: 'metals', value: 75, change24hPercent: 0.62, price: 4.18, volume24h: 11000000000 }
 ]
 

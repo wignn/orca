@@ -1,12 +1,15 @@
 import React, { useEffect } from 'react'
+import { Monitor, Moon, Sun } from 'lucide-react'
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { useSettingsStore } from '../../stores/useSettingsStore'
 import { useUpdaterStore } from '../../stores/useUpdaterStore'
 import { THEME_TOKENS } from '../../theme/tokens'
+import { setThemePreference, useTheme, type ThemePreference } from '../../../lib/theme'
 
 const SettingsModalContent: React.FC = () => {
   const { setSettingsModalOpen } = useWorkspaceStore()
   const { credentials } = useSettingsStore()
+  const theme = useTheme()
 
   const {
     status: updaterStatus,
@@ -69,6 +72,65 @@ const SettingsModalContent: React.FC = () => {
 
         {/* Content */}
         <div style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {/* Appearance / Theme Card */}
+          <div
+            style={{
+              padding: '12px 14px',
+              borderRadius: 6,
+              backgroundColor: THEME_TOKENS.colors.bgApp,
+              border: `1px solid ${THEME_TOKENS.colors.borderSubtle}`,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 600, color: THEME_TOKENS.colors.textPrimary }}>
+                  Appearance & Color Theme
+                </div>
+                <div style={{ fontSize: 11, color: THEME_TOKENS.colors.textSecondary }}>
+                  {theme.preference === 'system'
+                    ? `Following system (${theme.systemTheme === 'light' ? 'Light' : 'Dark'})`
+                    : theme.resolved === 'light'
+                      ? 'Warm Alabaster Ivory'
+                      : 'Obsidian Dark'}
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 4 }}>
+                {(
+                  [
+                    { id: 'dark', label: 'Dark', icon: <Moon size={12} /> },
+                    { id: 'light', label: 'Light', icon: <Sun size={12} /> },
+                    { id: 'system', label: 'System', icon: <Monitor size={12} /> }
+                  ] as Array<{ id: ThemePreference; label: string; icon: React.ReactNode }>
+                ).map((option) => {
+                  const active = theme.preference === option.id
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      className={`tv-btn ${active ? 'active' : ''}`}
+                      aria-pressed={active}
+                      onClick={(): void => {
+                        setThemePreference(option.id)
+                      }}
+                      style={{
+                        height: 26,
+                        padding: '0 9px',
+                        fontSize: 11,
+                        border: `1px solid ${active ? THEME_TOKENS.colors.accent : THEME_TOKENS.colors.borderMedium}`
+                      }}
+                    >
+                      {option.icon}
+                      <span>{option.label}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          </div>
+
           {/* Engine Status Card */}
           <div
             style={{

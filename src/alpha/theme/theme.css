@@ -30,31 +30,31 @@
 }
 
 [data-theme='light'] {
-  --bg-app: #f8fafc;
-  --bg-surface: #ffffff;
-  --bg-surface-hover: #f1f5f9;
-  --bg-active: #e2e8f0;
-  --border-subtle: #e2e8f0;
-  --border-medium: #cbd5e1;
-  --border-focus: #3b82f6;
+  --bg-app: #f4f1ea;
+  --bg-surface: #fdfcfa;
+  --bg-surface-hover: #efeae0;
+  --bg-active: #e5ddd0;
+  --border-subtle: #e2dcd1;
+  --border-medium: #cdc5b8;
+  --border-focus: #1d5fa8;
 
-  --text-primary: #0f172a;
-  --text-secondary: #64748b;
-  --text-muted: #94a3b8;
-  --text-bright: #020617;
+  --text-primary: #1c1917;
+  --text-secondary: #524d47;
+  --text-muted: #6e675f;
+  --text-bright: #0c0a09;
 
-  --bullish: #10b981;
-  --bullish-bg: rgba(16, 185, 129, 0.1);
-  --bearish: #f43f5e;
-  --bearish-bg: rgba(244, 63, 94, 0.1);
+  --bullish: #0e754f;
+  --bullish-bg: rgba(14, 117, 79, 0.11);
+  --bearish: #bf2633;
+  --bearish-bg: rgba(191, 38, 51, 0.11);
 
-  --accent: #3b82f6;
-  --accent-hover: #2563eb;
-  --gold: #f59e0b;
-  --gold-bg: rgba(245, 158, 11, 0.1);
+  --accent: #1d5fa8;
+  --accent-hover: #174c88;
+  --gold: #9e4708;
+  --gold-bg: rgba(158, 71, 8, 0.11);
 
-  --modal-backdrop: rgba(15, 23, 42, 0.4);
-  --modal-shadow: 0 20px 40px -10px rgba(15, 23, 42, 0.2), 0 0 0 1px rgba(0, 0, 0, 0.06);
+  --modal-backdrop: rgba(28, 25, 23, 0.42);
+  --modal-shadow: 0 20px 40px -10px rgba(28, 25, 23, 0.18), 0 0 0 1px rgba(28, 25, 23, 0.08);
 }
 
 * {
@@ -112,11 +112,11 @@ button:focus {
 }
 
 [data-theme='light'] ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+  background: #c8c0b3;
 }
 
 [data-theme='light'] ::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+  background: #a89f91;
 }
 
 /* TradingView Button Base with Luxury Chamfer */
@@ -151,6 +151,17 @@ button:focus {
   border-color: rgba(59, 130, 246, 0.28);
   font-weight: 600;
   box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.06);
+}
+
+[data-theme='light'] .tv-btn:hover {
+  border-color: rgba(28, 25, 23, 0.1);
+  box-shadow: none;
+}
+
+[data-theme='light'] .tv-btn.active {
+  background: rgba(29, 95, 168, 0.12);
+  border-color: rgba(29, 95, 168, 0.28);
+  box-shadow: none;
 }
 
 .tv-btn:disabled {
@@ -241,7 +252,7 @@ button:focus {
 }
 
 [data-theme='light'] .glass-panel {
-  background-color: rgba(255, 255, 255, 0.85) !important;
+  background-color: rgba(253, 252, 250, 0.88) !important;
   backdrop-filter: blur(16px) saturate(180%) !important;
   -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
 }

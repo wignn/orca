@@ -4,6 +4,12 @@
  */
 
 import { create } from 'zustand'
+import {
+  getThemeSnapshot,
+  setThemePreference,
+  subscribeTheme,
+  toggleTheme as toggleGlobalTheme,
+} from '../../lib/theme'
 
 export type RightPanelTab =
   | 'watchlist'
@@ -13,25 +19,7 @@ export type RightPanelTab =
   | 'settings'
 export type AppTheme = 'dark' | 'light'
 
-const getInitialTheme = (): AppTheme => {
-  try {
-    const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('pia-theme') : null
-    if (saved === 'light' || saved === 'dark') {
-      if (typeof document !== 'undefined' && document.documentElement) {
-        document.documentElement.setAttribute('data-theme', saved)
-      }
-      return saved
-    }
-  } catch {
-    // fallback
-  }
-  if (typeof document !== 'undefined' && document.documentElement) {
-    document.documentElement.setAttribute('data-theme', 'dark')
-  }
-  return 'dark'
-}
-
-const initialTheme = getInitialTheme()
+const initialTheme: AppTheme = getThemeSnapshot().resolved
 
 interface WorkspaceState {
   theme: AppTheme
@@ -71,30 +59,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   importPositionsModalTab: 'quick',
 
   setTheme: (theme: AppTheme) => {
-    try {
-      localStorage.setItem('pia-theme', theme)
-    } catch {
-      // ignore
-    }
-    if (typeof document !== 'undefined' && document.documentElement) {
-      document.documentElement.setAttribute('data-theme', theme)
-    }
-    set({ theme })
+    const snapshot = setThemePreference(theme)
+    set({ theme: snapshot.resolved })
   },
 
-  toggleTheme: () =>
-    set((state) => {
-      const nextTheme: AppTheme = state.theme === 'dark' ? 'light' : 'dark'
-      try {
-        localStorage.setItem('pia-theme', nextTheme)
-      } catch {
-        // ignore
-      }
-      if (typeof document !== 'undefined' && document.documentElement) {
-        document.documentElement.setAttribute('data-theme', nextTheme)
-      }
-      return { theme: nextTheme }
-    }),
+  toggleTheme: () => {
+    const snapshot = toggleGlobalTheme()
+    set({ theme: snapshot.resolved })
+  },
 
   setActiveTab: (tab: RightPanelTab) =>
     set((state) => {
@@ -117,3 +89,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   openSnapshotModal: (url: string) => set({ isSnapshotModalOpen: true, snapshotDataUrl: url }),
   closeSnapshotModal: () => set({ isSnapshotModalOpen: false, snapshotDataUrl: null })
 }))
+
+subscribeTheme(() => {
+  const next = getThemeSnapshot().resolved
+  if (useWorkspaceStore.getState().theme !== next) {
+    useWorkspaceStore.setState({ theme: next })
+  }
+})

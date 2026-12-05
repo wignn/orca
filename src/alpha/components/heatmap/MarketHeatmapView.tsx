@@ -21,6 +21,7 @@ import {
 import { useMarketStore } from '../../stores/useMarketStore'
 import { useWatchlistStore } from '../../stores/useWatchlistStore'
 import { useTabStore } from '../../stores/useTabStore'
+import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 import { THEME_TOKENS } from '../../theme/tokens'
 import { SymbolLogo } from '../common/SymbolLogo'
 import {
@@ -92,6 +93,8 @@ function formatLargeNumber(val?: number): string {
 
 export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => void }> = ({ onSelectSymbol }) => {
   const containerRef = useRef<HTMLDivElement>(null)
+  const theme = useWorkspaceStore((state) => state.theme)
+  const isLight = theme === 'light'
   const [dimensions, setDimensions] = useState({ width: 1200, height: 750 })
   const [activeFilter, setActiveFilter] = useState<MarketFilter>('all')
   const [focusedGroup, setFocusedGroup] = useState<string | null>(null)
@@ -351,8 +354,8 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
         flexDirection: 'column',
         width: '100%',
         height: '100%',
-        backgroundColor: '#121212',
-        color: '#ffffff',
+        backgroundColor: THEME_TOKENS.colors.bgApp,
+        color: THEME_TOKENS.colors.textPrimary,
         overflow: 'hidden',
         position: 'relative',
         userSelect: 'none'
@@ -368,8 +371,8 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
           alignItems: 'center',
           justifyContent: 'space-between',
           padding: '8px 16px',
-          borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
-          backgroundColor: '#161922',
+          borderBottom: `1px solid ${THEME_TOKENS.colors.borderSubtle}`,
+          backgroundColor: THEME_TOKENS.colors.bgSurface,
           gap: 12,
           flexWrap: 'wrap',
           zIndex: 10
@@ -379,7 +382,7 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginRight: 8 }}>
             <Flame size={16} color={THEME_TOKENS.colors.accent} />
-            <span style={{ fontWeight: 700, fontSize: 13, color: '#ffffff', letterSpacing: '0.4px' }}>
+            <span style={{ fontWeight: 700, fontSize: 13, color: THEME_TOKENS.colors.textBright, letterSpacing: '0.4px' }}>
               MARKET HEATMAP
             </span>
           </div>
@@ -388,7 +391,7 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
             style={{
               display: 'flex',
               alignItems: 'center',
-              backgroundColor: 'rgba(255, 255, 255, 0.05)',
+              backgroundColor: isLight ? THEME_TOKENS.colors.bgApp : 'rgba(255, 255, 255, 0.05)',
               borderRadius: 6,
               padding: 2,
               gap: 2
@@ -416,7 +419,7 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
                   }}
                   style={{
                     backgroundColor: active ? THEME_TOKENS.colors.accent : 'transparent',
-                    color: active ? '#ffffff' : '#848e9c',
+                    color: active ? '#ffffff' : THEME_TOKENS.colors.textSecondary,
                     border: 'none',
                     borderRadius: 4,
                     padding: '4px 10px',
@@ -436,14 +439,14 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
         {/* Right: Layout Toggle, Sizing Metric & Search Bar */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ fontSize: 11, color: '#848e9c' }}>Layout:</span>
+            <span style={{ fontSize: 11, color: THEME_TOKENS.colors.textSecondary }}>Layout:</span>
             <select
               value={layoutMode}
               onChange={(e) => setLayoutMode(e.target.value as LayoutMode)}
               style={{
-                backgroundColor: 'rgba(255, 255, 255, 0.06)',
-                color: '#d1d4dc',
-                border: '1px solid rgba(255, 255, 255, 0.1)',
+                backgroundColor: isLight ? THEME_TOKENS.colors.bgApp : 'rgba(255, 255, 255, 0.06)',
+                color: THEME_TOKENS.colors.textPrimary,
+                border: `1px solid ${THEME_TOKENS.colors.borderMedium}`,
                 borderRadius: 4,
                 padding: '4px 8px',
                 fontSize: 11,
@@ -457,14 +460,14 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ fontSize: 11, color: '#848e9c' }}>Size:</span>
+            <span style={{ fontSize: 11, color: THEME_TOKENS.colors.textSecondary }}>Size:</span>
             <select
               value={sizingMetric}
               onChange={(e) => setSizingMetric(e.target.value as SizingMetric)}
               style={{
-                backgroundColor: 'rgba(255, 255, 255, 0.06)',
-                color: '#d1d4dc',
-                border: '1px solid rgba(255, 255, 255, 0.1)',
+                backgroundColor: isLight ? THEME_TOKENS.colors.bgApp : 'rgba(255, 255, 255, 0.06)',
+                color: THEME_TOKENS.colors.textPrimary,
+                border: `1px solid ${THEME_TOKENS.colors.borderMedium}`,
                 borderRadius: 4,
                 padding: '4px 8px',
                 fontSize: 11,
@@ -482,14 +485,14 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
             style={{
               display: 'flex',
               alignItems: 'center',
-              backgroundColor: 'rgba(255, 255, 255, 0.06)',
+              backgroundColor: isLight ? THEME_TOKENS.colors.bgApp : 'rgba(255, 255, 255, 0.06)',
               borderRadius: 4,
-              border: '1px solid rgba(255, 255, 255, 0.1)',
+              border: `1px solid ${THEME_TOKENS.colors.borderMedium}`,
               padding: '2px 8px',
               gap: 6
             }}
           >
-            <Search size={13} color="#848e9c" />
+            <Search size={13} color={THEME_TOKENS.colors.textSecondary} />
             <input
               type="text"
               placeholder="Search symbol..."
@@ -498,7 +501,7 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
               style={{
                 backgroundColor: 'transparent',
                 border: 'none',
-                color: '#ffffff',
+                color: THEME_TOKENS.colors.textPrimary,
                 fontSize: 11,
                 outline: 'none',
                 width: 110
@@ -509,8 +512,8 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
       </div>
 
       {/* 2. Highcharts Style Heatmap Legend Bar */}
-      {focusedGroup && <div style={{ padding: '5px 16px', background: '#171c22', borderBottom: '1px solid #34383e' }}>
-        <button type="button" onClick={() => setFocusedGroup(null)} style={{ border: 0, background: 'none', color: '#ff9e32', cursor: 'pointer', fontSize: 11 }}>
+      {focusedGroup && <div style={{ padding: '5px 16px', background: THEME_TOKENS.colors.bgSurfaceHover, borderBottom: `1px solid ${THEME_TOKENS.colors.borderMedium}` }}>
+        <button type="button" onClick={() => setFocusedGroup(null)} style={{ border: 0, background: 'none', color: THEME_TOKENS.colors.gold, cursor: 'pointer', fontSize: 11 }}>
           All markets / {GROUP_LABELS[focusedGroup] ?? focusedGroup} ×
         </button>
       </div>}
@@ -521,20 +524,20 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
           justifyContent: 'center',
           gap: 6,
           padding: '6px 16px',
-          backgroundColor: '#121212',
-          borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+          backgroundColor: THEME_TOKENS.colors.bgApp,
+          borderBottom: `1px solid ${THEME_TOKENS.colors.borderSubtle}`,
           flexWrap: 'wrap'
         }}
       >
-        <span style={{ fontSize: 10, color: '#848e9c', marginRight: 4, fontWeight: 500 }}>
+        <span style={{ fontSize: 10, color: THEME_TOKENS.colors.textSecondary, marginRight: 4, fontWeight: 500 }}>
           24h Change (rolling):
         </span>
         {HIGHCHARTS_HEATMAP_COLOR_STOPS.map(([val, col], idx) => (
           <span
             key={idx}
             style={{
-              backgroundColor: col,
-              color: val === 0 ? '#d1d4dc' : '#ffffff',
+              backgroundColor: val === 0 && isLight ? '#e5dfd4' : col,
+              color: val === 0 ? (isLight ? '#292524' : '#d1d4dc') : '#ffffff',
               fontWeight: 700,
               fontSize: 10,
               padding: '2px 8px',
@@ -549,9 +552,9 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
             {val > 0 ? `+${val}%` : `${val}%`}
           </span>
         ))}
-        <span style={{ backgroundColor: '#2a2e39', color: '#d1d4dc', padding: '2px 8px', borderRadius: 4, fontSize: 10 }}>N/A</span>
-        <span style={{ fontSize: 10, color: '#848e9c', marginLeft: 10 }}>
-          <span style={{ color: '#53d391' }}>▲ {advancing}</span> · <span style={{ color: '#f26d6d' }}>▼ {declining}</span> · N/A {unavailable}
+        <span style={{ backgroundColor: isLight ? '#e5dfd4' : '#2a2e39', color: isLight ? '#292524' : '#d1d4dc', padding: '2px 8px', borderRadius: 4, fontSize: 10 }}>N/A</span>
+        <span style={{ fontSize: 10, color: THEME_TOKENS.colors.textSecondary, marginLeft: 10 }}>
+          <span style={{ color: THEME_TOKENS.colors.bullish }}>▲ {advancing}</span> · <span style={{ color: THEME_TOKENS.colors.bearish }}>▼ {declining}</span> · N/A {unavailable}
         </span>
       </div>
 
@@ -564,11 +567,11 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
           height: '100%',
           position: 'relative',
           overflow: 'hidden',
-          backgroundColor: '#121212'
+          backgroundColor: THEME_TOKENS.colors.bgApp
         }}
       >
         {filteredItems.length === 0 && (
-          <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', color: '#a4aab3', textAlign: 'center', padding: 24 }}>
+          <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', color: THEME_TOKENS.colors.textSecondary, textAlign: 'center', padding: 24 }}>
             {loading ? 'Loading market prices…' : snapshotError ? `Market prices unavailable: ${snapshotError}` : 'No priced instruments in this market. Try All Markets or another filter.'}
           </div>
         )}
@@ -585,20 +588,21 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
           }}
         >
           {groups.map((group) => <div key={group.category} style={{ position: 'absolute', left: group.x, top: group.y,
-            width: group.width, height: group.height, border: '2px solid #505965', background: '#171c22', pointerEvents: 'none' }} />)}
+            width: group.width, height: group.height, border: `2px solid ${THEME_TOKENS.colors.borderMedium}`, background: THEME_TOKENS.colors.bgSurface, pointerEvents: 'none' }} />)}
           {groups.map((group) => group.height >= 36 && group.width >= 85 && <button key={`header-${group.category}`}
             type="button" title={`Focus ${group.label}`} onClick={() => setFocusedGroup(group.category)}
             style={{ position: 'absolute', left: group.x + 4, top: group.y + 3, width: Math.max(0, group.width - 8),
-              height: group.height >= 65 ? 24 : 15, zIndex: 6, background: '#171c22', border: 0,
-              color: '#e0e3e7', cursor: 'pointer', textAlign: 'left', padding: '0 6px',
+              height: group.height >= 65 ? 24 : 15, zIndex: 6, background: THEME_TOKENS.colors.bgSurface, border: 0,
+              color: THEME_TOKENS.colors.textBright, cursor: 'pointer', textAlign: 'left', padding: '0 6px',
               font: '600 11px var(--mono)', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}>
-            {group.label} <span style={{ color: '#8b949e', fontWeight: 400 }}>({group.count})</span>
+                        {group.label} <span style={{ color: THEME_TOKENS.colors.textSecondary, fontWeight: 400 }}>({group.count})</span>
           </button>)}
           {treemapNodes.map((node) => {
             const livePrice = node.price
             const change = changeFor(node.symbol)
             const hasChange = typeof change === 'number' && Number.isFinite(change)
-            const { bg, text } = hasChange ? getHighchartsHeatmapColor(change) : { bg: '#2a2e39', text: '#d1d4dc' }
+            const baseColor = hasChange ? getHighchartsHeatmapColor(change) : { bg: '#2a2e39', text: '#d1d4dc' }
+            const { bg, text } = isLight && (!hasChange || change === 0) ? { bg: '#e5dfd4', text: '#292524' } : baseColor
             const isHovered = hoveredNode?.symbol === node.symbol
             const minDimension = Math.min(node.width, node.height)
             const imgSize = Math.min(48, Math.max(16, Math.floor(minDimension * 0.38)))
@@ -626,7 +630,7 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
                   width: node.width,
                   height: node.height,
                   backgroundColor: bg,
-                  border: '1px solid #121212',
+                  border: `1px solid ${THEME_TOKENS.colors.bgApp}`,
                   boxSizing: 'border-box',
                   cursor: 'pointer',
                   display: 'flex',
@@ -636,7 +640,7 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
                   padding: minDimension < 40 ? 1 : 4,
                   overflow: 'hidden',
                   zIndex: isHovered ? 5 : 1,
-                  boxShadow: isHovered ? '0 0 12px rgba(255, 255, 255, 0.4)' : 'none',
+                  boxShadow: isHovered ? (isLight ? '0 0 12px rgba(28, 25, 23, 0.25)' : '0 0 12px rgba(255, 255, 255, 0.4)') : 'none',
                   filter: isHovered ? 'brightness(1.15)' : 'none',
                   transition: 'filter 0.12s ease'
                 }}
@@ -784,12 +788,12 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
             bottom: 24,
             display: 'flex',
             flexDirection: 'column',
-            backgroundColor: 'rgba(26, 30, 42, 0.92)',
+            backgroundColor: isLight ? 'rgba(253, 252, 250, 0.94)' : 'rgba(26, 30, 42, 0.92)',
             backdropFilter: 'blur(8px)',
-            border: '1px solid rgba(255, 255, 255, 0.12)',
+            border: `1px solid ${THEME_TOKENS.colors.borderMedium}`,
             borderRadius: 6,
             overflow: 'hidden',
-            boxShadow: '0 4px 16px rgba(0, 0, 0, 0.45)',
+            boxShadow: isLight ? '0 4px 16px rgba(28, 25, 23, 0.14)' : '0 4px 16px rgba(0, 0, 0, 0.45)',
             zIndex: 20
           }}
         >
@@ -800,8 +804,8 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
             style={{
               backgroundColor: 'transparent',
               border: 'none',
-              borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
-              color: '#d1d4dc',
+              borderBottom: `1px solid ${THEME_TOKENS.colors.borderSubtle}`,
+              color: THEME_TOKENS.colors.textPrimary,
               padding: '8px 10px',
               cursor: 'pointer',
               display: 'flex',
@@ -818,8 +822,8 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
             style={{
               backgroundColor: 'transparent',
               border: 'none',
-              borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
-              color: '#d1d4dc',
+              borderBottom: `1px solid ${THEME_TOKENS.colors.borderSubtle}`,
+              color: THEME_TOKENS.colors.textPrimary,
               padding: '8px 10px',
               cursor: 'pointer',
               display: 'flex',
@@ -836,7 +840,7 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
             style={{
               backgroundColor: 'transparent',
               border: 'none',
-              color: '#d1d4dc',
+              color: THEME_TOKENS.colors.textPrimary,
               padding: '8px 10px',
               cursor: 'pointer',
               display: 'flex',
@@ -857,7 +861,7 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
             display: 'flex',
             alignItems: 'center',
             gap: 6,
-            color: 'rgba(255, 255, 255, 0.4)',
+            color: isLight ? 'rgba(28, 25, 23, 0.45)' : 'rgba(255, 255, 255, 0.4)',
             fontSize: 11,
             fontWeight: 700,
             letterSpacing: '0.8px',
@@ -870,13 +874,13 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
               width: 18,
               height: 18,
               borderRadius: 3,
-              backgroundColor: 'rgba(255, 255, 255, 0.15)',
+              backgroundColor: isLight ? 'rgba(28, 25, 23, 0.1)' : 'rgba(255, 255, 255, 0.15)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               fontSize: 10,
               fontWeight: 800,
-              color: '#ffffff'
+              color: isLight ? THEME_TOKENS.colors.textBright : '#ffffff'
             }}
           >
             HC
@@ -892,12 +896,12 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
             position: 'fixed',
             left: Math.min(mousePos.x + 16, window.innerWidth - 260),
             top: Math.min(mousePos.y + 16, window.innerHeight - 200),
-            backgroundColor: 'rgba(20, 24, 35, 0.96)',
+            backgroundColor: isLight ? 'rgba(253, 252, 250, 0.97)' : 'rgba(20, 24, 35, 0.96)',
             backdropFilter: 'blur(10px)',
-            border: '1px solid rgba(255, 255, 255, 0.16)',
+            border: `1px solid ${THEME_TOKENS.colors.borderMedium}`,
             borderRadius: 6,
             padding: '10px 14px',
-            boxShadow: '0 8px 28px rgba(0, 0, 0, 0.65)',
+            boxShadow: THEME_TOKENS.colors.modalShadow,
             zIndex: 9999,
             pointerEvents: 'none',
             width: 230
@@ -916,13 +920,13 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
               <SymbolLogo symbol={hoveredNode.symbol} size={28} />
             </div>
             <div>
-              <div style={{ fontWeight: 700, fontSize: 13, color: '#ffffff' }}>
+              <div style={{ fontWeight: 700, fontSize: 13, color: THEME_TOKENS.colors.textBright }}>
                 {hoveredNode.symbol}
               </div>
               <div
                 style={{
                   fontSize: 11,
-                  color: '#848e9c',
+                  color: THEME_TOKENS.colors.textSecondary,
                   maxWidth: 160,
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
@@ -943,18 +947,18 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
                 <>
                   {hPrice !== undefined && (
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span style={{ color: '#848e9c' }}>Price:</span>
-                      <span style={{ fontWeight: 600, color: '#ffffff' }}>
+                      <span style={{ color: THEME_TOKENS.colors.textSecondary }}>Price:</span>
+                      <span style={{ fontWeight: 600, color: THEME_TOKENS.colors.textBright }}>
                         {formatPrice(hPrice, hoveredNode.category)}
                       </span>
                     </div>
                   )}
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: '#848e9c' }}>Change:</span>
+                    <span style={{ color: THEME_TOKENS.colors.textSecondary }}>Change:</span>
                     <span
                       style={{
                         fontWeight: 600,
-                        color: hChange == null ? '#d1d4dc' : hChange >= 0 ? '#47d147' : '#ff1a1a'
+                        color: hChange == null ? THEME_TOKENS.colors.textSecondary : hChange >= 0 ? THEME_TOKENS.colors.bullish : THEME_TOKENS.colors.bearish
                       }}
                     >
                       {hChange == null ? 'N/A' : `${hChange > 0 ? '+' : ''}${hChange.toFixed(2)}%`}
@@ -965,16 +969,16 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
             })()}
             {hoveredNode.marketCap !== undefined && (
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span style={{ color: '#848e9c' }}>Market Cap:</span>
-                <span style={{ color: '#d1d4dc' }}>
+                <span style={{ color: THEME_TOKENS.colors.textSecondary }}>Market Cap:</span>
+                <span style={{ color: THEME_TOKENS.colors.textPrimary }}>
                   {formatLargeNumber(hoveredNode.marketCap)}
                 </span>
               </div>
             )}
             {hoveredNode.volume24h !== undefined && (
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span style={{ color: '#848e9c' }}>Volume 24h:</span>
-                <span style={{ color: '#d1d4dc' }}>
+                <span style={{ color: THEME_TOKENS.colors.textSecondary }}>Volume 24h:</span>
+                <span style={{ color: THEME_TOKENS.colors.textPrimary }}>
                   {formatLargeNumber(hoveredNode.volume24h)}
                 </span>
               </div>
@@ -983,7 +987,7 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
               style={{
                 marginTop: 6,
                 paddingTop: 6,
-                borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+                borderTop: `1px solid ${THEME_TOKENS.colors.borderSubtle}`,
                 color: THEME_TOKENS.colors.accent,
                 fontSize: 10,
                 textAlign: 'center',

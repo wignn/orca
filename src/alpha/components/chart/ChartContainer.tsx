@@ -986,7 +986,7 @@ export const ChartContainer: React.FC = () => {
     if (!chart) return
 
     try {
-      const bgColor = theme === 'dark' ? '#0b0e14' : '#ffffff'
+      const bgColor = theme === 'dark' ? '#0b0e14' : '#fdfcfa'
       const dataUrl = chart.getConvertPictureUrl(true, 'png', bgColor)
       if (dataUrl) {
         useWorkspaceStore.getState().openSnapshotModal(dataUrl)
@@ -1065,7 +1065,7 @@ export const ChartContainer: React.FC = () => {
             alignItems: 'center',
             justifyContent: 'center',
             gap: 12,
-            backgroundColor: 'rgba(11, 14, 20, 0.45)',
+            backgroundColor: theme === 'dark' ? 'rgba(11, 14, 20, 0.45)' : 'rgba(244, 241, 234, 0.55)',
             backdropFilter: 'blur(3px)',
             WebkitBackdropFilter: 'blur(3px)',
             zIndex: 15,
@@ -1079,23 +1079,23 @@ export const ChartContainer: React.FC = () => {
               alignItems: 'center',
               gap: 10,
               padding: '10px 18px',
-              backgroundColor: 'rgba(24, 28, 39, 0.88)',
+              backgroundColor: theme === 'dark' ? 'rgba(24, 28, 39, 0.88)' : 'rgba(253, 252, 250, 0.94)',
               borderRadius: 24,
-              border: '1px solid rgba(255, 255, 255, 0.08)',
-              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.45)'
+              border: `1px solid ${THEME_TOKENS.colors.borderMedium}`,
+              boxShadow: theme === 'dark' ? '0 8px 24px rgba(0, 0, 0, 0.45)' : '0 8px 24px rgba(28, 25, 23, 0.12)'
             }}
           >
             {symbol && <SymbolLogo symbol={symbol} size={22} />}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span style={{ fontWeight: 700, fontSize: 13, color: '#ffffff', letterSpacing: '0.02em' }}>
+                <span style={{ fontWeight: 700, fontSize: 13, color: THEME_TOKENS.colors.textBright, letterSpacing: '0.02em' }}>
                   {symbol || 'Chart'}
                 </span>
-                <span style={{ fontSize: 11, color: '#94a3b8', fontWeight: 600, textTransform: 'uppercase' }}>
+                <span style={{ fontSize: 11, color: THEME_TOKENS.colors.textSecondary, fontWeight: 600, textTransform: 'uppercase' }}>
                   {timeframe}
                 </span>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: '#38bdf8' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: THEME_TOKENS.colors.accent }}>
                 <Loader2 size={12} className="tv-spin" />
                 <span>Loading chart data...</span>
               </div>
@@ -1116,20 +1116,20 @@ export const ChartContainer: React.FC = () => {
             gap: 10,
             color: THEME_TOKENS.colors.textSecondary,
             zIndex: 2,
-            backgroundColor: 'rgba(7, 9, 14, 0.45)'
+            backgroundColor: theme === 'dark' ? 'rgba(7, 9, 14, 0.45)' : 'rgba(244, 241, 234, 0.65)'
           }}
         >
-          <div style={{ fontSize: 13, fontWeight: 600, color: '#F4F6FC' }}>
+          <div style={{ fontSize: 13, fontWeight: 600, color: THEME_TOKENS.colors.textBright }}>
             {loadError
               ? `Unable to load candle data for ${symbol || 'selected symbol'} (${timeframe})`
               : `No historical candle data for ${symbol || 'the selected symbol'} (${timeframe})`}
           </div>
           {loadError ? (
-            <div style={{ fontSize: 11, color: '#838896', maxWidth: 360, textAlign: 'center', lineHeight: 1.5 }}>
+            <div style={{ fontSize: 11, color: THEME_TOKENS.colors.textSecondary, maxWidth: 360, textAlign: 'center', lineHeight: 1.5 }}>
               The server connection timed out or was interrupted. Check your network connection.
             </div>
           ) : (
-            <div style={{ fontSize: 11, color: '#838896' }}>
+            <div style={{ fontSize: 11, color: THEME_TOKENS.colors.textSecondary }}>
               No recorded trades found for this timeframe yet.
             </div>
           )}
@@ -1141,10 +1141,10 @@ export const ChartContainer: React.FC = () => {
               alignItems: 'center',
               gap: 6,
               padding: '6px 14px',
-              backgroundColor: 'rgba(212, 175, 55, 0.15)',
-              border: '1px solid rgba(212, 175, 55, 0.35)',
+              backgroundColor: THEME_TOKENS.colors.goldBg,
+              border: `1px solid ${THEME_TOKENS.colors.gold}`,
               borderRadius: 6,
-              color: '#FDE68A',
+              color: THEME_TOKENS.colors.gold,
               fontSize: 11,
               fontWeight: 600,
               cursor: 'pointer',

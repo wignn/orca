@@ -6,6 +6,7 @@ import { getState, setState, useStore } from "../lib/store";
 import { age, short } from "../lib/format";
 import { viewNavigation } from "../lib/view-navigation";
 import { playTerminalSound, getAudioConfig, setAudioConfig } from "../lib/audio";
+import { setThemePreference } from "../lib/theme";
 
 
 export function useNow(ms = 1000) {
@@ -51,9 +52,13 @@ const KNOWN_ALIASES: Record<string, string> = {
   SPX: "FH_SPX500",
   SP500: "FH_SPX500",
   ES: "FH_SPX500",
-  OIL: "USOIL",
-  CRUDE: "USOIL",
-  WTI: "WTI",
+  OIL: "XTIUSD",
+  CRUDE: "XTIUSD",
+  WTI: "XTIUSD",
+  USOIL: "XTIUSD",
+  UKOIL: "XBRUSD",
+  BRENT: "XBRUSD",
+  NATGAS: "NAT.GAS",
   EUR: "EURUSD",
   EURUSD: "EURUSD",
   JPY: "USDJPY",
@@ -145,6 +150,9 @@ export function CommandBar({ submitAnalytics }: { submitAnalytics?: AnalyticsSub
     if (sym) return selectSymbol(sym);
     if (tfm) return selectTf(tfm);
     if (targetView) return setState({ view: targetView });
+    if (raw === "DARK") { setThemePreference("dark"); flash("THEME: DARK"); return; }
+    if (raw === "LIGHT") { setThemePreference("light"); flash("THEME: LIGHT"); return; }
+    if (raw === "THEME AUTO" || raw === "SYSTEM") { setThemePreference("system"); flash("THEME: SYSTEM"); return; }
     if (raw === "KEYS" || raw === "LOGIN") return setState({ modal: { kind: "keys" } });
     if (raw === "HELP" || raw === "?") return setState({ modal: { kind: "help" } });
     if (raw === "UNIV" || raw === "SYMBOLS") return setState({ modal: { kind: "universe" } });
@@ -168,15 +176,15 @@ export function CommandBar({ submitAnalytics }: { submitAnalytics?: AnalyticsSub
           GO
         </button>
       </form>
-      {query.trim() && <div role="listbox" aria-label="Matching pairs" style={{ position: "absolute", top: "100%", left: "25%", minWidth: 260, zIndex: 30, background: "#161c23", border: "1px solid #404952", maxHeight: 240, overflowY: "auto" }}>
+      {query.trim() && <div role="listbox" aria-label="Matching pairs" style={{ position: "absolute", top: "100%", left: "25%", minWidth: 260, zIndex: 30, background: "var(--panel)", border: "1px solid var(--line)", boxShadow: "var(--shadow-elevated)", maxHeight: 240, overflowY: "auto" }}>
         {(ov?.settings?.symbols ?? []).filter((candidate: string) => {
           const q = query.toUpperCase().replace(/[\/\-\s_]/g, "");
           const sym = candidate.toUpperCase().replace(/[\/\-\s_]/g, "");
           return sym.includes(q) || String(ov?.settings?.symbolInfo?.[candidate]?.name ?? "").toUpperCase().includes(query.toUpperCase());
         }).slice(0, 10).map((candidate: string) => <button key={candidate} type="button" role="option" aria-selected={symbol === candidate}
           onClick={() => { setQuery(""); selectSymbol(candidate); }}
-          style={{ display: "block", width: "100%", textAlign: "left", padding: "7px 12px", border: 0, borderBottom: "1px solid #303943", color: "#e5e7eb", background: "transparent", cursor: "pointer" }}>
-          {candidate} <span style={{ color: "#98a2ad" }}>{ov?.settings?.symbolInfo?.[candidate]?.name ?? ""}</span>
+          style={{ display: "block", width: "100%", textAlign: "left", padding: "7px 12px", border: 0, borderBottom: "1px solid var(--line-2)", color: "var(--text)", background: "transparent", cursor: "pointer" }}>
+          {candidate} <span style={{ color: "var(--muted)" }}>{ov?.settings?.symbolInfo?.[candidate]?.name ?? ""}</span>
         </button>)}
       </div>}
       <div className="cmd-right">
@@ -276,7 +284,7 @@ export function StatusLine() {
         >
           {audioEnabled ? "AUDIO ON" : "AUDIO MUTED"}
         </button>
-        <span>VERSION: <b>v2.0.0-ENTERPRISE</b></span>
+        <span>VERSION: <b>v2.0.1-ENTERPRISE</b></span>
       </div>
     </footer>
   );

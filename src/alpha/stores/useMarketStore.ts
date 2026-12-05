@@ -5,6 +5,7 @@
 
 import { create } from 'zustand'
 import { retainInstrumentSelection } from '../../lib/catalog-selection'
+import { canonicalInstrument } from '../../lib/instrument-routing'
 import { TIMEFRAMES } from '@shared/types'
 import type { ConnectionState, PriceQuote, SymbolInfo, Timeframe } from '@shared/types'
 import { getAllKnownInstruments } from '@shared/instruments'
@@ -56,7 +57,7 @@ const loadInitialSymbol = (): string => {
   try {
     if (typeof localStorage !== 'undefined') {
       const saved = localStorage.getItem('pia_last_symbol')
-      if (saved && saved.trim()) return saved.trim().toUpperCase()
+      if (saved && saved.trim()) return canonicalInstrument(saved)
     }
   } catch {
     // ignore
@@ -87,7 +88,7 @@ export const useMarketStore = create<MarketState>((set, get) => ({
   isLoadingCandles: false,
 
   setSymbol: (newSymbol: string | null) => {
-    const cleanSymbol = newSymbol?.trim().toUpperCase() || null
+    const cleanSymbol = newSymbol?.trim() ? canonicalInstrument(newSymbol) : null
     const oldSymbol = get().symbol
     if (oldSymbol === cleanSymbol) return
     if (!cleanSymbol) {
@@ -122,7 +123,7 @@ export const useMarketStore = create<MarketState>((set, get) => ({
   },
 
   setSymbolAndTimeframe: (newSymbol: string | null, newTimeframe: Timeframe) => {
-    const cleanSymbol = newSymbol?.trim().toUpperCase() || null
+    const cleanSymbol = newSymbol?.trim() ? canonicalInstrument(newSymbol) : null
     const oldSymbol = get().symbol
     const isSymbolChanged = oldSymbol !== cleanSymbol
     const isTimeframeChanged = get().timeframe !== newTimeframe

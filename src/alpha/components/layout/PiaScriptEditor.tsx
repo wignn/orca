@@ -3,6 +3,7 @@
 
 import React, { useState, useRef, useEffect, useCallback } from 'react'
 import { THEME_TOKENS } from '../../theme/tokens'
+import { useWorkspaceStore } from '../../stores/useWorkspaceStore'
 
 export interface CompletionItem {
   label: string
@@ -64,6 +65,8 @@ export const PiaScriptEditor: React.FC<PiaScriptEditorProps> = ({
   onChange,
   disabled = false
 }) => {
+  const theme = useWorkspaceStore((state) => state.theme)
+  const isLight = theme === 'light'
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const lineNumbersRef = useRef<HTMLDivElement>(null)
   const [completions, setCompletions] = useState<CompletionItem[]>([])
@@ -212,7 +215,7 @@ export const PiaScriptEditor: React.FC<PiaScriptEditorProps> = ({
         display: 'flex',
         flex: 1,
         height: '100%',
-        backgroundColor: '#12141a',
+        backgroundColor: isLight ? THEME_TOKENS.colors.bgSurface : '#12141a',
         overflow: 'hidden'
       }}
     >
@@ -226,8 +229,8 @@ export const PiaScriptEditor: React.FC<PiaScriptEditorProps> = ({
           fontFamily: 'Consolas, "Fira Code", monospace',
           fontSize: 12,
           lineHeight: '19.2px',
-          color: '#555b6e',
-          backgroundColor: '#0d0f14',
+          color: isLight ? THEME_TOKENS.colors.textMuted : '#555b6e',
+          backgroundColor: isLight ? THEME_TOKENS.colors.bgApp : '#0d0f14',
           borderRight: `1px solid ${THEME_TOKENS.colors.borderSubtle}`,
           userSelect: 'none',
           overflowY: 'hidden'
@@ -259,7 +262,7 @@ export const PiaScriptEditor: React.FC<PiaScriptEditorProps> = ({
           padding: '10px 14px',
           fontFamily: 'Consolas, "Fira Code", monospace',
           fontSize: 12,
-          color: '#9cdcfe',
+          color: isLight ? THEME_TOKENS.colors.textPrimary : '#9cdcfe',
           backgroundColor: 'transparent',
           border: 'none',
           outline: 'none',
@@ -283,10 +286,10 @@ export const PiaScriptEditor: React.FC<PiaScriptEditorProps> = ({
             width: 320,
             maxHeight: 220,
             overflowY: 'auto',
-            backgroundColor: '#1a1d26',
-            border: `1px solid ${THEME_TOKENS.colors.borderSubtle}`,
+            backgroundColor: isLight ? THEME_TOKENS.colors.bgSurface : '#1a1d26',
+            border: `1px solid ${THEME_TOKENS.colors.borderMedium}`,
             borderRadius: 6,
-            boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
+            boxShadow: isLight ? '0 8px 24px rgba(28, 25, 23, 0.14)' : '0 8px 24px rgba(0,0,0,0.6)',
             fontSize: 11,
             fontFamily: 'Consolas, "Fira Code", monospace'
           }}

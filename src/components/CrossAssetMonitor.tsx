@@ -2,6 +2,7 @@ import { selectSymbol } from '../lib/data';
 import { useStore } from '../lib/store';
 import { changeReadout, crossAssetGroups, marketNumber, marketObservation, observationTime, positiveMetric } from '../lib/market-overview';
 import './market-overview.css';
+import { tradingViewReference } from '../lib/instrument-routing';
 
 export default function CrossAssetMonitor() {
   const mon = useStore((s) => s.mon);
@@ -28,6 +29,7 @@ export default function CrossAssetMonitor() {
           <span className="cross-asset-identity"><strong title={row.symbol}>{row.symbol}</strong><small title={row.name}>{row.name}</small></span>
           <span className="cross-asset-price">{marketNumber(positiveMetric(quote?.last))}<small className={change.value === null ? '' : change.value >= 0 ? 'up' : 'dn'}>{change.value === null ? 'N/A' : `${change.value > 0 ? '+' : ''}${change.value.toFixed(2)}%`}</small></span>
           <span className="cross-asset-provenance">{quote?.source || 'Source not supplied'} · {change.basis}<span>Received: {observationTime(quote?.receivedAtMs)}</span>{quote?.sourceTimestampMs && <span>Event: {observationTime(quote.sourceTimestampMs)}</span>}</span>
+          {tradingViewReference(row.symbol) && <span className="cross-asset-provenance">Chart fallback: {tradingViewReference(row.symbol)!.providerSymbol} · reference feed</span>}
         </button>;
       })}
       {treasury && group === bonds && <div className="cross-asset-row" aria-label="US10Y yield observation">

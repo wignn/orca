@@ -40,23 +40,23 @@ class TerminalErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryS
             flexDirection: "column",
             alignItems: "center",
             justifyContent: "center",
-            background: "#08090b",
-            color: "#f0f0ec",
+            background: "var(--bg, #08090b)",
+            color: "var(--text, #f0f0ec)",
             fontFamily: "var(--mono, Consolas, monospace)",
             padding: "24px",
             textAlign: "center",
           }}
         >
-          <div style={{ color: "#ff9e32", fontWeight: 700, fontSize: "16px", marginBottom: "8px" }}>
+          <div style={{ color: "var(--amber, #ff9e32)", fontWeight: 700, fontSize: "16px", marginBottom: "8px" }}>
             TERMINAL ENCOUNTERED AN ERROR
           </div>
           <div
             style={{
-              color: "#939699",
+              color: "var(--muted, #939699)",
               fontSize: "12px",
               maxWidth: "600px",
-              background: "#101215",
-              border: "1px solid #34383e",
+              background: "var(--panel, #101215)",
+              border: "1px solid var(--line, #34383e)",
               padding: "12px 16px",
               borderRadius: "4px",
               marginBottom: "16px",
@@ -68,8 +68,8 @@ class TerminalErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryS
           <button
             onClick={this.handleReload}
             style={{
-              background: "#ff9e32",
-              color: "#08090b",
+              background: "var(--amber, #ff9e32)",
+              color: "var(--on-amber, #08090b)",
               border: "none",
               padding: "8px 18px",
               fontWeight: 700,

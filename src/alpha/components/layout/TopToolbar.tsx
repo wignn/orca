@@ -118,11 +118,14 @@ export const TopToolbar: React.FC<{ footprint?: FootprintControls }> = ({ footpr
       style={{
         height: THEME_TOKENS.dimensions.topToolbarHeight,
         minHeight: THEME_TOKENS.dimensions.topToolbarHeight,
-        backgroundColor: theme === 'dark' ? 'rgba(11, 14, 20, 0.88)' : 'rgba(248, 250, 252, 0.92)',
+        backgroundColor: theme === 'dark' ? 'rgba(11, 14, 20, 0.88)' : 'rgba(253, 252, 250, 0.92)',
         backdropFilter: 'blur(16px)',
         WebkitBackdropFilter: 'blur(16px)',
         borderBottom: `1px solid ${THEME_TOKENS.colors.borderSubtle}`,
-        boxShadow: 'inset 0 -1px 0 0 rgba(255, 255, 255, 0.02)',
+        boxShadow:
+          theme === 'dark'
+            ? 'inset 0 -1px 0 0 rgba(255, 255, 255, 0.02)'
+            : 'inset 0 -1px 0 0 rgba(28, 25, 23, 0.04)',
         display: 'flex',
         alignItems: 'center',
         padding: '0 8px',
@@ -231,7 +234,10 @@ export const TopToolbar: React.FC<{ footprint?: FootprintControls }> = ({ footpr
           backgroundColor: theme === 'dark' ? 'rgba(255, 255, 255, 0.04)' : 'rgba(0, 0, 0, 0.03)',
           border: `1px solid ${THEME_TOKENS.colors.borderSubtle}`,
           borderRadius: 5,
-          boxShadow: 'inset 0 1px 0 0 rgba(255, 255, 255, 0.04)',
+          boxShadow:
+            theme === 'dark'
+              ? 'inset 0 1px 0 0 rgba(255, 255, 255, 0.04)'
+              : 'inset 0 1px 0 0 rgba(255, 255, 255, 0.65)',
           flexShrink: 0
         }}
         title="Search Symbol (Ctrl+K)"

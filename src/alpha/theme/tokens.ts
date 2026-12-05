@@ -28,25 +28,25 @@ export const THEME_COLORS_DARK = {
 } as const
 
 export const THEME_COLORS_LIGHT = {
-  bgApp: '#f8fafc',
-  bgSurface: '#ffffff',
-  bgSurfaceHover: '#f1f5f9',
-  bgActive: '#e2e8f0',
-  borderSubtle: '#e2e8f0',
-  borderMedium: '#cbd5e1',
-  borderFocus: '#3b82f6',
-  textPrimary: '#0f172a',
-  textSecondary: '#64748b',
-  textMuted: '#94a3b8',
-  textBright: '#020617',
-  bullish: '#10b981',
-  bullishBg: 'rgba(16, 185, 129, 0.10)',
-  bearish: '#f43f5e',
-  bearishBg: 'rgba(244, 63, 94, 0.10)',
-  accent: '#3b82f6',
-  accentHover: '#2563eb',
-  gold: '#f59e0b',
-  goldBg: 'rgba(245, 158, 11, 0.10)'
+  bgApp: '#f4f1ea',
+  bgSurface: '#fdfcfa',
+  bgSurfaceHover: '#efeae0',
+  bgActive: '#e5ddd0',
+  borderSubtle: '#e2dcd1',
+  borderMedium: '#cdc5b8',
+  borderFocus: '#1d5fa8',
+  textPrimary: '#1c1917',
+  textSecondary: '#524d47',
+  textMuted: '#6e675f',
+  textBright: '#0c0a09',
+  bullish: '#0e754f',
+  bullishBg: 'rgba(14, 117, 79, 0.11)',
+  bearish: '#bf2633',
+  bearishBg: 'rgba(191, 38, 51, 0.11)',
+  accent: '#1d5fa8',
+  accentHover: '#174c88',
+  gold: '#9e4708',
+  goldBg: 'rgba(158, 71, 8, 0.11)'
 } as const
 
 export const THEME_TOKENS = {
@@ -102,11 +102,14 @@ export const THEME_TOKENS = {
  */
 export function getChartThemeStyles(theme: 'dark' | 'light'): DeepPartial<Styles> {
   const isDark = theme === 'dark'
-  const bgColor = isDark ? '#0b0e14' : '#f8fafc'
-  const gridColor = isDark ? 'rgba(255, 255, 255, 0.035)' : 'rgba(0, 0, 0, 0.04)'
-  const axisColor = isDark ? 'rgba(255, 255, 255, 0.08)' : '#cbd5e1'
-  const textMuted = isDark ? '#838896' : '#64748b'
-  const textBright = isDark ? '#f4f6fc' : '#0f172a'
+  const gridColor = isDark ? 'rgba(255, 255, 255, 0.035)' : 'rgba(28, 25, 23, 0.06)'
+  const axisColor = isDark ? 'rgba(255, 255, 255, 0.08)' : '#cdc5b8'
+  const textMuted = isDark ? '#838896' : '#524d47'
+  const bullish = isDark ? '#10b981' : '#0e754f'
+  const bearish = isDark ? '#f43f5e' : '#bf2633'
+  const areaLine = isDark ? '#3b82f6' : '#1d5fa8'
+  const labelBg = isDark ? '#363a45' : '#292524'
+  const labelFg = isDark ? '#ffffff' : '#fdfcfa'
 
   return {
     grid: {
@@ -128,24 +131,24 @@ export function getChartThemeStyles(theme: 'dark' | 'light'): DeepPartial<Styles
     },
     candle: {
       bar: {
-        upColor: '#10b981',
-        downColor: '#f43f5e',
+        upColor: bullish,
+        downColor: bearish,
         noChangeColor: textMuted,
-        upBorderColor: '#10b981',
-        downBorderColor: '#f43f5e',
+        upBorderColor: bullish,
+        downBorderColor: bearish,
         noChangeBorderColor: textMuted,
-        upWickColor: '#10b981',
-        downWickColor: '#f43f5e',
+        upWickColor: bullish,
+        downWickColor: bearish,
         noChangeWickColor: textMuted
       },
       area: {
         lineSize: 2,
-        lineColor: '#3b82f6',
+        lineColor: areaLine,
         value: 'close',
         smooth: true,
         backgroundColor: [
-          { offset: 0, color: 'rgba(59, 130, 246, 0.22)' },
-          { offset: 1, color: 'rgba(59, 130, 246, 0.0)' }
+          { offset: 0, color: isDark ? 'rgba(59, 130, 246, 0.22)' : 'rgba(29, 95, 168, 0.18)' },
+          { offset: 1, color: isDark ? 'rgba(59, 130, 246, 0.0)' : 'rgba(29, 95, 168, 0.0)' }
         ]
       },
       priceMark: {
@@ -159,8 +162,8 @@ export function getChartThemeStyles(theme: 'dark' | 'light'): DeepPartial<Styles
         },
         last: {
           show: true,
-          upColor: '#10b981',
-          downColor: '#f43f5e',
+          upColor: bullish,
+          downColor: bearish,
           noChangeColor: textMuted,
           line: {
             show: true,
@@ -170,7 +173,7 @@ export function getChartThemeStyles(theme: 'dark' | 'light'): DeepPartial<Styles
           },
           text: {
             show: true,
-            color: '#ffffff',
+            color: labelFg,
             size: 11,
             family: "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', sans-serif"
           }
@@ -246,11 +249,11 @@ export function getChartThemeStyles(theme: 'dark' | 'light'): DeepPartial<Styles
         },
         text: {
           show: true,
-          color: '#ffffff',
+          color: labelFg,
           size: 11,
           family: "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, sans-serif",
-          backgroundColor: '#363a45',
-          borderColor: '#363a45',
+          backgroundColor: labelBg,
+          borderColor: labelBg,
           borderRadius: 2,
           paddingLeft: 4,
           paddingRight: 4,
@@ -269,11 +272,11 @@ export function getChartThemeStyles(theme: 'dark' | 'light'): DeepPartial<Styles
         },
         text: {
           show: true,
-          color: '#ffffff',
+          color: labelFg,
           size: 11,
           family: "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, sans-serif",
-          backgroundColor: '#363a45',
-          borderColor: '#363a45',
+          backgroundColor: labelBg,
+          borderColor: labelBg,
           borderRadius: 2,
           paddingLeft: 4,
           paddingRight: 4,

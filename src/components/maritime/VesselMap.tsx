@@ -13,6 +13,7 @@ import {
   getProceduralCountryMacro,
   fetchLiveMacroSnapshot,
 } from "../../lib/macroData";
+import { useTheme } from "../../lib/theme";
 import "./maritime.css";
 
 const reportedTime = new Intl.DateTimeFormat("en-GB", { dateStyle: "short", timeStyle: "medium", timeZone: "UTC" });
@@ -21,9 +22,9 @@ const unit = (value: number | null, suffix: string) => value === null ? null : `
 const pad = (n: number) => String(n).padStart(2, "0");
 const noCoverage: [] = [];
 
-function VesselDetails({ vessel: v, stale, onClose }: { vessel: Vessel; stale: boolean; onClose: () => void }) {
+function VesselDetails({ vessel: v, stale, theme, onClose }: { vessel: Vessel; stale: boolean; theme: "dark" | "light"; onClose: () => void }) {
   const cat = resolveVesselCategory(v.type_code);
-  const color = vesselCategoryColor(cat);
+  const color = vesselCategoryColor(cat, theme);
   const fields = (rows: [string, string | number | null][]) => (
     <dl>
       {rows.map(([label, value]) => (
@@ -101,12 +102,12 @@ function FlightDetails({ flight: f, onClose }: { flight: Flight; onClose: () => 
     <article className="maritime-details" aria-label="Selected aircraft">
       <div className="maritime-detail-heading">
         <div>
-          <h2 style={{ display: "flex", alignItems: "center", gap: 6, color: "#38bdf8" }}>
+          <h2 style={{ display: "flex", alignItems: "center", gap: 6, color: "var(--geo-sky)" }}>
             <Plane size={16} />
             {f.callsign ?? `ICAO ${f.icao24}`}
           </h2>
           <p>
-            <span className="tag" style={{ color: "#38bdf8", borderColor: "#38bdf8", fontSize: "9.5px", marginRight: 6 }}>
+            <span className="tag" style={{ color: "var(--geo-sky)", borderColor: "var(--geo-sky)", fontSize: "9.5px", marginRight: 6 }}>
               ADS-B RADAR
             </span>
             {f.country ?? "International Flight"}
@@ -197,12 +198,12 @@ function CountryDetails({
     <article className="maritime-details" aria-label="Selected macroeconomic sovereign">
       <div className="maritime-detail-heading">
         <div>
-          <h2 style={{ display: "flex", alignItems: "center", gap: 8, color: "#38bdf8" }}>
+          <h2 style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--geo-sky)" }}>
             <span style={{ fontSize: "20px" }}>{macro.flag}</span>
             <span>{macro.name.toUpperCase()}</span>
           </h2>
           <p>
-            <span className="tag" style={{ color: "#38bdf8", borderColor: "#38bdf8", fontSize: "9.5px", marginRight: 6 }}>
+            <span className="tag" style={{ color: "var(--geo-sky)", borderColor: "var(--geo-sky)", fontSize: "9.5px", marginRight: 6 }}>
               {macro.id} · {macro.iso3}
             </span>
             <span>{macro.region}</span>
@@ -214,11 +215,11 @@ function CountryDetails({
       </div>
 
       {/* Main Monetary & Central Bank Policy Banner */}
-      <div style={{ background: "rgba(56, 189, 248, 0.08)", border: "1px solid rgba(56, 189, 248, 0.25)", padding: "8px 10px", borderRadius: 4, margin: "8px 0" }}>
+      <div style={{ background: "var(--geo-sky-bg)", border: "1px solid var(--geo-sky-border)", padding: "8px 10px", borderRadius: 4, margin: "8px 0" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div>
             <div style={{ fontSize: "10px", color: "var(--muted)", letterSpacing: "0.05em" }}>BENCHMARK POLICY RATE</div>
-            <div style={{ fontSize: "18px", fontWeight: 700, color: "#38bdf8", fontFamily: "var(--font-mono)" }}>
+            <div style={{ fontSize: "18px", fontWeight: 700, color: "var(--geo-sky)", fontFamily: "var(--font-mono)" }}>
               {macro.policyRate.toFixed(2)}%
             </div>
             <div style={{ fontSize: "10px", color: "var(--text)" }}>{macro.policyRateName}</div>
@@ -307,6 +308,7 @@ function CountryDetails({
 }
 
 export default function VesselMap() {
+  const { resolved: theme } = useTheme();
   const [snapshot, setSnapshot] = useState<{ data: ReturnType<typeof parseSnapshot>; received: number } | null>(null);
   const [flights, setFlights] = useState<Flight[]>([]);
   const [state, setState] = useState<"checking" | "disabled" | "polling" | "unavailable">("checking");
@@ -540,7 +542,7 @@ export default function VesselMap() {
                   style={{
                     fontSize: "9.5px",
                     padding: "1px 5px",
-                    color: cat === "all" ? undefined : vesselCategoryColor(cat as any),
+                    color: cat === "all" || vesselCat === cat ? undefined : vesselCategoryColor(cat as any, theme),
                   }}
                   onClick={() => setVesselCat(cat)}
                 >
@@ -620,7 +622,7 @@ export default function VesselMap() {
 
           {/* Contextual Selection Views */}
           {selected?.type === "vessel" && (
-            <VesselDetails vessel={selected.data} stale={stale(selected.data)} onClose={() => setSelected(null)} />
+            <VesselDetails vessel={selected.data} stale={stale(selected.data)} theme={theme} onClose={() => setSelected(null)} />
           )}
 
           {selected?.type === "flight" && (
@@ -662,7 +664,7 @@ export default function VesselMap() {
                     >
                       <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
                         <span style={{ fontSize: "14px" }}>{c.flag}</span>
-                        <strong style={{ color: "#38bdf8" }}>{c.name}</strong>
+                        <strong style={{ color: "var(--geo-sky)" }}>{c.name}</strong>
                         <small style={{ color: "var(--muted)" }}>{c.id}</small>
                       </span>
                       <span style={{ fontSize: "10px", color: "var(--amber)", fontFamily: "var(--font-mono)" }}>
@@ -687,7 +689,7 @@ export default function VesselMap() {
                     >
                       <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
                         <span style={{ fontSize: "14px" }}>{c.flag}</span>
-                        <strong style={{ color: "#38bdf8" }}>{c.name}</strong>
+                        <strong style={{ color: "var(--geo-sky)" }}>{c.name}</strong>
                       </span>
                       <span style={{ fontSize: "10px", fontFamily: "var(--font-mono)" }}>
                         Rate: <b style={{ color: "var(--amber)" }}>{c.policyRate.toFixed(2)}%</b> · GDP: <b style={{ color: "var(--up)" }}>+{c.gdpGrowthYoY.toFixed(1)}%</b>
@@ -718,7 +720,7 @@ export default function VesselMap() {
               </div>
               {matches.slice(0, limit).map((v) => {
                 const cat = resolveVesselCategory(v.type_code);
-                const color = vesselCategoryColor(cat);
+                const color = vesselCategoryColor(cat, theme);
                 return (
                   <button
                     key={v.mmsi}

@@ -52,7 +52,7 @@ export function getMarketSessionParams(symbolOrCategory?: string): SessionBounda
     cat === 'forex' ||
     cat === 'metals' ||
     cat === 'commodities' ||
-    /^(EURUSD|USDJPY|GBPUSD|AUDUSD|USDCAD|USDCHF|NZDUSD|XAUUSD|XAGUSD|BRENT|WTI|NATGAS|COPPER)$/.test(sym)
+    /^(EURUSD|USDJPY|GBPUSD|AUDUSD|USDCAD|USDCHF|NZDUSD|XAUUSD|XAGUSD|XTIUSD|XBRUSD|BRENT|WTI|NAT\.GAS|NATGAS|COPPER)$/.test(sym)
   ) {
     return { timeZone: 'America/New_York', sessionCloseHour: 17 }
   }
@@ -235,7 +235,7 @@ export function getMarketSessionStatus(
 
   // 3. Forex & Metals / Commodities
   const isForex = cat === 'forex' || /^(EURUSD|USDJPY|GBPUSD|AUDUSD|USDCAD|USDCHF|NZDUSD)$/.test(sym)
-  const isMetals = cat === 'metals' || cat === 'commodities' || /^(XAUUSD|XAGUSD|BRENT|WTI|NATGAS|COPPER)$/.test(sym)
+  const isMetals = cat === 'metals' || cat === 'commodities' || /^(XAUUSD|XAGUSD|XTIUSD|XBRUSD|BRENT|WTI|NAT\.GAS|NATGAS|COPPER)$/.test(sym)
 
   if (isForex || isMetals) {
     const { weekday, minutes } = getZonedTimeParts(date, 'America/New_York')

@@ -31,15 +31,15 @@ export const footprintPalette = (theme: FootprintTheme) => {
   const dark = theme === 'dark'
   const base = dark ? THEME_COLORS_DARK : THEME_COLORS_LIGHT
   return {
-    chart: dark ? '#0e121b' : '#f8fafc', surface: base.bgSurface, alt: base.bgSurfaceHover,
-    line: dark ? '#293346' : '#d4dce7', grid: dark ? '#1b2433' : '#e8edf3',
-    muted: dark ? '#9ba9ba' : '#536379', text: base.textPrimary, bright: base.textBright,
+    chart: dark ? '#0e121b' : '#fdfcfa', surface: base.bgSurface, alt: base.bgSurfaceHover,
+    line: dark ? '#293346' : '#d6cfc4', grid: dark ? '#1b2433' : '#ece7de',
+    muted: dark ? '#9ba9ba' : '#5e5851', text: base.textPrimary, bright: base.textBright,
     buy: dark ? '#6ddbb8' : '#07664f', sell: dark ? '#f698a7' : '#a52540',
     poc: dark ? '#efc078' : '#8c520d',
     volumeBuy: dark ? '#265c54' : '#aad8ca', volumeSell: dark ? '#724354' : '#edbdc5',
     deltaBuy: dark ? '#255d50' : '#91d0bb', deltaSell: dark ? '#773a4b' : '#efb4c1',
     cellBuy: dark ? '45,145,118' : '47,155,127', cellSell: dark ? '190,78,104' : '201,78,103',
-    crosshair: dark ? '#7c8ca6' : '#64748b', label: dark ? '#35445c' : '#475569',
+    crosshair: dark ? '#7c8ca6' : '#6e675f', label: dark ? '#35445c' : '#292524',
   }
 }
 const abs = (value: bigint) => value < 0n ? -value : value

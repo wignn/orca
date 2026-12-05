@@ -5,6 +5,7 @@
  */
 
 import { PiaClient } from '@piaa/sdk'
+import { canonicalInstrument } from '../../lib/instrument-routing'
 import type { MarketPrice, Candle } from '@piaa/sdk'
 import { TIMEFRAMES } from '@shared/types'
 import { decodeMeasurements, mergeMeasurements } from './volume-measurement'
@@ -819,7 +820,7 @@ export class PiaProvider {
 
   public async getSymbols(): Promise<SymbolInfo[]> {
     if (this.client) await this.refreshSymbolsCatalog()
-    return Array.from(this.discoveredSymbols.values())
+    return Array.from(this.discoveredSymbols.values()).filter((item) => canonicalInstrument(item.symbol) === item.symbol)
   }
 
   public getConnectionState(): ConnectionState {
@@ -2470,11 +2471,11 @@ export class PiaProvider {
           marketItems.find((item: any) => symbols.includes(String(item.symbol).toUpperCase()))
             ?.price
         const wtiPrice =
-          payloadRecord.crude_oil?.wti_price ?? wti?.latest_value ?? marketPrice(['USOIL', 'WTI'])
+          payloadRecord.crude_oil?.wti_price ?? wti?.latest_value ?? marketPrice(['XTIUSD'])
         const brentPrice =
           payloadRecord.crude_oil?.brent_price ??
           brent?.latest_value ??
-          marketPrice(['UKOIL', 'BRENT'])
+          marketPrice(['XBRUSD'])
         const storage = payloadRecord.natural_gas?.storage_bcf ?? gas?.latest_value
         const data = {
           ...payloadRecord,
@@ -2492,7 +2493,7 @@ export class PiaProvider {
             ...payloadRecord.natural_gas,
             henry_hub_price:
               payloadRecord.natural_gas?.henry_hub_price ??
-              marketPrice(['NATGAS', 'NGAS', 'HENRYHUB']),
+              marketPrice(['NAT.GAS']),
             storage_bcf: storage
           }
         }

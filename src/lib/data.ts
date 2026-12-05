@@ -7,6 +7,8 @@ import { playTerminalSound } from "./audio";
 import { snapshotChange } from "./market-overview";
 import { treasuryObservation, type TreasuryQuote } from "./treasury";
 import { attachRealtime } from "./realtime-listeners";
+import { canonicalInstrument } from './instrument-routing';
+import { tradingViewHistory } from './chart-history';
 
 let lastTickAudioTime = 0;
 function triggerTickAudio() {
@@ -22,7 +24,7 @@ let lastTreasury: Benchmark | null = null;
 const BENCHMARKS = [
   { sym: "DXY", name: "US Dollar Index", symbols: ["DXY"] },
   { sym: "SPX", name: "S&P 500 Index Cash CFD", symbols: ["FH_SPX500"] },
-  { sym: "WTI", name: "WTI Crude Oil", symbols: ["USOIL", "WTI"] },
+  { sym: "WTI", name: "WTI Crude Oil", symbols: ["XTIUSD"] },
   { sym: "XAU", name: "Gold Spot / U.S. Dollar", symbols: ["XAUUSD"] },
   { sym: "NAS100", name: "Nasdaq 100 Index Cash CFD", symbols: ["FH_NAS100"] },
 ] as const;
@@ -128,7 +130,7 @@ export async function loadOverview() {
     const fearGreed: any = await invoke("pia_get_fear_greed").catch(() => null);
     const pricesRes: any = await invoke("pia_get_prices").catch(() => null);
     const items: any[] = pricesRes?.items || [];
-    const catalog = await fetchSymbolCatalog();
+    const catalog = (await fetchSymbolCatalog()).filter((item) => canonicalInstrument(item.symbol) === item.symbol);
     const symList = [...new Set(catalog.map((item) => item.symbol))];
     const symbolInfo = Object.fromEntries(catalog.map((item) => [item.symbol, {
       name: item.name || item.symbol, category: item.asset_type || "Instrument", pricePrecision: item.price_precision,
@@ -157,6 +159,7 @@ export async function loadOverview() {
     };
 
     const saved = readLastChart();
+    if (saved.symbol) saved.symbol = canonicalInstrument(saved.symbol);
     setState((s) => ({
       ov,
       symbol: s.symbol && symList.includes(s.symbol) ? s.symbol :
@@ -171,7 +174,7 @@ export async function loadOverview() {
 export async function loadMonitor() {
   try {
     const pricesRes: any = await invoke("pia_get_prices");
-    const items: any[] = pricesRes?.items || [];
+    const items: any[] = (pricesRes?.items || []).filter((item: any) => canonicalInstrument(item.symbol) === item.symbol);
     const receivedAtMs = Date.now();
 
     if (items.length > 0) {
@@ -290,7 +293,8 @@ export async function loadMarket() {
 
   try {
     // Chart history must not wait for the separate order book request.
-    const candlesRes: any = await invoke("pia_get_candles", {
+    const referenceHistory = getState().mkt?.symbol === symbol && getState().mkt?.historySource === 'TradingView';
+    const candlesRes: any = referenceHistory ? await tradingViewHistory(symbol, tf, 180) : await invoke("pia_get_candles", {
       symbol,
       timeframe: tf,
       limit: 180,
@@ -328,12 +332,15 @@ export async function loadMarket() {
 
     const currentMkt = getState().mkt;
     let finalBars = bars;
+    const sameSource = (currentMkt?.historySource ?? 'PIA') === (candlesRes?.source ?? 'PIA') &&
+      currentMkt?.providerSymbol === candlesRes?.provider_symbol;
 
     const normCur = (currentMkt?.symbol || "").toUpperCase().replace(/[/\\-_]/g, "");
     const normReq = (symbol || "").toUpperCase().replace(/[/\\-_]/g, "");
 
     if (
       currentMkt &&
+      sameSource &&
       normCur === normReq &&
       currentMkt.tf === tf &&
       currentMkt.bars?.length > 0
@@ -348,7 +355,7 @@ export async function loadMarket() {
       // Preserve live active forming bars so periodic polling does not wipe tick progress
       const currentLast = currentMkt.bars[currentMkt.bars.length - 1];
       const fetchedLast = bars[bars.length - 1];
-      if (currentLast && fetchedLast && currentLast.time >= fetchedLast.time) {
+      if (candlesRes?.source !== 'TradingView' && currentLast && fetchedLast && currentLast.time >= fetchedLast.time) {
         const historical = finalBars.filter((b) => b.time < currentLast.time);
         const live = currentMkt.bars.filter((b) => b.time >= currentLast.time);
         finalBars = [...historical, ...live];
@@ -369,12 +376,15 @@ export async function loadMarket() {
          fundingRate: null,
       },
       bars: finalBars,
-      historyCursor: currentMkt?.symbol === symbol && currentMkt.tf === tf && currentMkt.bars?.[0]?.time < (bars[0]?.time ?? Infinity)
+      historyCursor: sameSource && currentMkt?.symbol === symbol && currentMkt.tf === tf && currentMkt.bars?.[0]?.time < (bars[0]?.time ?? Infinity)
         ? currentMkt.historyCursor : hasMoreHistory ? historyCursor : null,
-      hasMoreHistory: currentMkt?.symbol === symbol && currentMkt.tf === tf && currentMkt.bars?.[0]?.time < (bars[0]?.time ?? Infinity)
+      hasMoreHistory: sameSource && currentMkt?.symbol === symbol && currentMkt.tf === tf && currentMkt.bars?.[0]?.time < (bars[0]?.time ?? Infinity)
         ? currentMkt.hasMoreHistory : hasMoreHistory,
       historyLoaded: true,
       historyError: false,
+      historySource: candlesRes?.source ?? 'PIA',
+      providerSymbol: candlesRes?.provider_symbol,
+      historyReference: candlesRes?.reference,
     };
 
     setState({ mkt });
@@ -462,7 +472,9 @@ export async function loadOlderCandles(symbol: string, tf: string, before: numbe
   historyPending.add(requestKey);
   pauseDailyChange(true);
   try {
-    const response: any = await invoke("pia_get_candles", { symbol, timeframe: tf, limit: 180, before });
+    const response: any = getState().mkt?.historySource === 'TradingView'
+      ? await tradingViewHistory(symbol, tf, 180, before)
+      : await invoke("pia_get_candles", { symbol, timeframe: tf, limit: 180, before });
     const items: any[] = response?.items ?? response?.candles ?? [];
     if (!Array.isArray(items)) throw new Error("Invalid candle history response");
     const older: Bar[] = items.map((c: any) => ({
@@ -475,6 +487,7 @@ export async function loadOlderCandles(symbol: string, tf: string, before: numbe
     setState((state) => {
       const current = state.mkt;
       if (!current || current.symbol !== symbol || current.tf !== tf || current.historyCursor !== before) return {};
+      if ((current.historySource ?? 'PIA') !== (response?.source ?? 'PIA') || current.providerSymbol !== response?.provider_symbol) return {};
       const first = current.bars[0]?.time ?? Infinity;
       const unique = new Map<number, Bar>();
       for (const bar of older) if (bar.time < first) unique.set(bar.time, bar);
@@ -531,6 +544,7 @@ export async function loadNews() {
 }
 
 export function selectSymbol(symbol: string) {
+  symbol = canonicalInstrument(symbol);
   if (getState().symbol === symbol || !getState().ov?.settings?.symbols?.includes(symbol)) return;
   clearMarketRetry();
   log("SYSTEM", "info", `Active symbol changed to ${symbol}`);
@@ -736,7 +750,9 @@ export function connectSocket() {
           }
 
           // Stream directly into Canvas Bar Sink for 60fps charting
-          const activeMkt = getState().mkt;
+          const selectedMarket = getState().mkt;
+          // Keep PIA quotes/tape, but never extend reference OHLC with broker ticks.
+          const activeMkt = selectedMarket?.historySource === 'TradingView' ? null : selectedMarket;
           if (activeMkt?.symbol === currentActiveSymbol && activeMkt?.tf === getState().tf && !activeMkt.bars.length) {
             // Only start from a live tick when history genuinely succeeded with 0 candles (not on transient 503).
             if (activeMkt.historyLoaded === true && !activeMkt.historyError) {

@@ -5,6 +5,8 @@
  */
 
 import { Channel, invoke } from '@tauri-apps/api/core'
+import { isUsableHistoryBar, referenceBars, tradingViewHistory } from '../../lib/chart-history'
+import { tradingViewReference, canonicalInstrument } from '../../lib/instrument-routing'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { decodeBinaryCandles } from '../utils/binary-candle-decoder'
@@ -129,6 +131,17 @@ export async function createTauriApi(): Promise<TerminalAPI> {
     market: {
       getSymbols: () => piaProvider.getSymbols(),
       getCandles: async (params: GetCandlesInput) => {
+        params = { ...params, symbol: canonicalInstrument(params.symbol) }
+        const loadReference = async () => {
+          const mapping = tradingViewReference(params.symbol)
+          if (!mapping || (params.providerSource && params.providerSource !== `tradingview:${mapping.providerSymbol}`)) {
+            throw new Error('TradingView reference does not match the requested history source')
+          }
+          const bars = referenceBars(await tradingViewHistory(params.symbol, params.timeframe, params.limit, params.to))
+          return bars.filter((bar) => (params.from == null || bar.timestamp >= params.from) &&
+            (params.to == null || bar.timestamp < params.to))
+        }
+        if (params.providerSource?.startsWith('tradingview:')) return loadReference()
         // The binary endpoint only supports unfiltered latest history.
         if (params.from == null && params.to == null && !params.measurement && !params.providerSource &&
             typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__)) {
@@ -147,14 +160,20 @@ export async function createTauriApi(): Promise<TerminalAPI> {
                 binaryResponse instanceof ArrayBuffer
                   ? binaryResponse
                   : new Uint8Array(binaryResponse).buffer
-              const bars = decodeBinaryCandles(buffer)
+              const bars = decodeBinaryCandles(buffer).filter(isUsableHistoryBar)
               if (bars.length > 0) return bars
             }
           } catch (nativeErr) {
             console.warn('[tauri-bridge] Native binary candles fallback to JS SDK:', nativeErr)
           }
         }
-        return piaProvider.getCandles(params)
+        try {
+          const bars = (await piaProvider.getCandles(params)).filter(isUsableHistoryBar)
+          if (bars.length || params.measurement || params.providerSource || !tradingViewReference(params.symbol)) return bars
+        } catch (error) {
+          if (params.measurement || params.providerSource || !tradingViewReference(params.symbol)) throw error
+        }
+        return loadReference()
       },
       getPrices: (params?: GetPricesInput) => piaProvider.getPrices(params?.symbols),
       getPrice: (symbol: string) => piaProvider.getPrice(symbol),

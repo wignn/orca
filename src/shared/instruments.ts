@@ -443,8 +443,8 @@ export const KNOWN_INSTRUMENTS: Record<string, InstrumentMetadata> = {
   // =========================================================================
   // 3. COMMODITIES (Energies & Agriculture)
   // =========================================================================
-  USOIL: {
-    symbol: 'USOIL',
+  XTIUSD: {
+    symbol: 'XTIUSD',
     name: 'Crude Oil WTI Cash Spot',
     category: 'commodities',
     provider: 'cTrader/MT5',
@@ -454,8 +454,8 @@ export const KNOWN_INSTRUMENTS: Record<string, InstrumentMetadata> = {
     description: 'West Texas Intermediate Light Sweet Crude',
     isPopular: true
   },
-  UKOIL: {
-    symbol: 'UKOIL',
+  XBRUSD: {
+    symbol: 'XBRUSD',
     name: 'Brent Crude Oil Cash Spot',
     category: 'commodities',
     provider: 'cTrader/MT5',
@@ -476,18 +476,9 @@ export const KNOWN_INSTRUMENTS: Record<string, InstrumentMetadata> = {
     description: 'Henry Hub Natural Gas Cash Spot',
     isPopular: true
   },
-  WTI: {
-    symbol: 'WTI',
-    name: 'WTI Crude Oil',
-    category: 'commodities',
-    provider: 'cTrader/MT5',
-    pricePrecision: 2,
-    volumePrecision: 2,
-    minMove: 0.01
-  },
-  BRENT: {
-    symbol: 'BRENT',
-    name: 'Brent Crude Oil',
+  'NAT.GAS': {
+    symbol: 'NAT.GAS',
+    name: 'Natural Gas',
     category: 'commodities',
     provider: 'cTrader/MT5',
     pricePrecision: 2,

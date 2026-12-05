@@ -7,11 +7,15 @@ import { isWorldBounds, worldBounds, type Bounds, type Vessel, resolveVesselCate
 import { CHOKEPOINTS, CHOKEPOINTS_GEOJSON, type ChokePoint } from "./chokepoints";
 import { SHIPPING_LANES_GEOJSON } from "./shippingLanes";
 import { enrichCountriesGeoJson, type CountryMacroDetails, type MacroMetricType } from "../../lib/macroData";
+import { useTheme } from "../../lib/theme";
 
 setWorkerUrl(workerUrl);
 const empty: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
 const tileHost = "https://tiles.openfreemap.org/";
-const detailStyleUrl = `${tileHost}styles/fiord`;
+const detailStyleUrls = {
+  dark: `${tileHost}styles/fiord`,
+  light: `${tileHost}styles/positron`,
+} as const;
 
 export interface Flight {
   icao24: string;
@@ -51,18 +55,36 @@ const COUNTRY_CENTROIDS: Record<string, [number, number]> = {
   SE: [18.6, 60.1], NO: [8.4, 60.4], AR: [-63.6, -38.4], NZ: [174.8, -40.9]
 };
 
-const offlineOverviewStyle: StyleSpecification = {
-  version: 8,
-  sources: {
-    offline_land: { type: "geojson", data: rawCountries as GeoJSON.FeatureCollection },
-  },
-  layers: [
-    { id: "sea", type: "background", paint: { "background-color": "#0c2029" } },
-    { id: "land", type: "fill", source: "offline_land", paint: { "fill-color": "#1b252c", "fill-outline-color": "#334552" } },
-  ],
-};
+function getOfflineOverviewStyle(isLight: boolean): StyleSpecification {
+  return {
+    version: 8,
+    sources: {
+      offline_land: { type: "geojson", data: rawCountries as GeoJSON.FeatureCollection },
+    },
+    layers: [
+      { id: "sea", type: "background", paint: { "background-color": isLight ? "#dbe7ee" : "#0c2029" } },
+      {
+        id: "land",
+        type: "fill",
+        source: "offline_land",
+        paint: {
+          "fill-color": isLight ? "#f2efe9" : "#1b252c",
+          "fill-outline-color": isLight ? "#bfb8ac" : "#334552",
+        },
+      },
+    ],
+  };
+}
 
-function withOverlays(style: StyleSpecification): StyleSpecification {
+function withOverlays(style: StyleSpecification, isLight: boolean): StyleSpecification {
+  const laneGlowColor = isLight ? "#0284c7" : "#00e5ff";
+  const laneLineColor = isLight ? "#0369a1" : "#67e8f9";
+  const chokeColor = isLight ? "#b45309" : "#ff9e32";
+  const chokeCoreColor = isLight ? "#fffdf9" : "#ffffff";
+  const vesselStroke = isLight ? "#ffffff" : "#071217";
+  const flightColor = isLight ? "#0369a1" : "#38bdf8";
+  const flightStroke = isLight ? "#ffffff" : "#05131d";
+
   return {
     ...style,
     sources: {
@@ -83,13 +105,13 @@ function withOverlays(style: StyleSpecification): StyleSpecification {
         source: "macro_countries",
         paint: {
           "fill-color": ["case", ["has", "macroColor"], ["get", "macroColor"], "#2563eb"],
-          "fill-opacity": 0.38,
-          "fill-outline-color": "#38bdf8",
+          "fill-opacity": isLight ? 0.34 : 0.38,
+          "fill-outline-color": isLight ? "#0284c7" : "#38bdf8",
         },
       },
       // Coverage Area bounds
-      { id: "scan-area", type: "fill", source: "coverage", paint: { "fill-color": "#6abbbd", "fill-opacity": 0.08 } },
-      { id: "scan-limit", type: "line", source: "coverage", paint: { "line-color": "#76bebe", "line-width": 1, "line-dasharray": [3, 4] } },
+      { id: "scan-area", type: "fill", source: "coverage", paint: { "fill-color": isLight ? "#0f766e" : "#6abbbd", "fill-opacity": 0.08 } },
+      { id: "scan-limit", type: "line", source: "coverage", paint: { "line-color": isLight ? "#0f766e" : "#76bebe", "line-width": 1, "line-dasharray": [3, 4] } },
 
       // Shipping Lanes
       {
@@ -101,9 +123,9 @@ function withOverlays(style: StyleSpecification): StyleSpecification {
           "line-cap": "round",
         },
         paint: {
-          "line-color": "#00e5ff",
+          "line-color": laneGlowColor,
           "line-width": 3.5,
-          "line-opacity": 0.28,
+          "line-opacity": isLight ? 0.22 : 0.28,
         },
       },
       {
@@ -115,7 +137,7 @@ function withOverlays(style: StyleSpecification): StyleSpecification {
           "line-cap": "round",
         },
         paint: {
-          "line-color": "#67e8f9",
+          "line-color": laneLineColor,
           "line-width": 1.4,
           "line-dasharray": [3, 3],
           "line-opacity": 0.85,
@@ -129,10 +151,10 @@ function withOverlays(style: StyleSpecification): StyleSpecification {
         source: "chokepoints",
         paint: {
           "circle-radius": 10,
-          "circle-color": "#ff9e32",
+          "circle-color": chokeColor,
           "circle-opacity": 0.25,
           "circle-stroke-width": 1.5,
-          "circle-stroke-color": "#ff9e32",
+          "circle-stroke-color": chokeColor,
         },
       },
       {
@@ -141,7 +163,9 @@ function withOverlays(style: StyleSpecification): StyleSpecification {
         source: "chokepoints",
         paint: {
           "circle-radius": 4,
-          "circle-color": "#ffffff",
+          "circle-color": chokeCoreColor,
+          "circle-stroke-width": isLight ? 1 : 0,
+          "circle-stroke-color": chokeColor,
         },
       },
 
@@ -168,10 +192,10 @@ function withOverlays(style: StyleSpecification): StyleSpecification {
             ["get", "selected"], "#ffffff",
             ["get", "stale"], "#64748b",
             ["has", "color"], ["get", "color"],
-            "#00e5ff"
+            laneGlowColor
           ],
           "circle-stroke-width": 1.25,
-          "circle-stroke-color": ["case", ["get", "selected"], "#ff9e32", "#071217"],
+          "circle-stroke-color": ["case", ["get", "selected"], chokeColor, vesselStroke],
         },
       },
 
@@ -193,13 +217,34 @@ function withOverlays(style: StyleSpecification): StyleSpecification {
         source: "flights",
         paint: {
           "circle-radius": ["case", ["get", "selected"], 8, 4.5],
-          "circle-color": ["case", ["get", "selected"], "#ffffff", "#38bdf8"],
+          "circle-color": ["case", ["get", "selected"], "#ffffff", flightColor],
           "circle-stroke-width": 1.25,
-          "circle-stroke-color": ["case", ["get", "selected"], "#0284c7", "#05131d"],
+          "circle-stroke-color": ["case", ["get", "selected"], "#0284c7", flightStroke],
         },
       },
     ],
   };
+}
+
+async function loadGeointMapStyle(
+  theme: "dark" | "light"
+): Promise<{ style: StyleSpecification; status: "detail" | "overview" }> {
+  const isLight = theme === "light";
+  let chosenStyle = withOverlays(getOfflineOverviewStyle(isLight), isLight);
+  let status: "detail" | "overview" = "overview";
+
+  try {
+    const res = await fetch(detailStyleUrls[theme]);
+    if (res.ok) {
+      const detailStyleJson: StyleSpecification = await res.json();
+      chosenStyle = withOverlays(detailStyleJson, isLight);
+      status = "detail";
+    }
+  } catch (err) {
+    console.warn("[MapLibre] Using offline vector overview:", err);
+  }
+
+  return { style: chosenStyle, status };
 }
 
 function fit(map: MapLibre, coverage: Bounds[]) {
@@ -243,6 +288,10 @@ export function VesselChart({
 }) {
   const host = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibre | null>(null);
+  const { resolved: theme } = useTheme();
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+  const appliedThemeRef = useRef<"dark" | "light" | null>(null);
   const [styleRevision, setStyleRevision] = useState(0);
   const [basemapStatus, setBasemapStatus] = useState<"detail" | "overview">("detail");
   const coverageKey = JSON.stringify(coverage);
@@ -274,22 +323,13 @@ export function VesselChart({
     let active = true;
 
     const initMap = async () => {
-      let chosenStyle = withOverlays(offlineOverviewStyle);
-
-      try {
-        const res = await fetch(detailStyleUrl);
-        if (res.ok) {
-          const detailStyleJson: StyleSpecification = await res.json();
-          chosenStyle = withOverlays(detailStyleJson);
-          if (active) setBasemapStatus("detail");
-        }
-      } catch (err) {
-        console.warn("[MapLibre] Using offline vector overview:", err);
-        if (active) setBasemapStatus("overview");
-      }
+      const initialTheme = themeRef.current;
+      const { style: chosenStyle, status } = await loadGeointMapStyle(initialTheme);
+      if (active) setBasemapStatus(status);
 
       if (!active || !host.current) return;
 
+      appliedThemeRef.current = initialTheme;
       map = new MapLibre({
         container: host.current,
         center: [102.5, 2.2], // Centered on Strait of Malacca
@@ -310,6 +350,19 @@ export function VesselChart({
       map.on("load", () => {
         if (active) setStyleRevision((v) => v + 1);
       });
+
+      if (themeRef.current !== initialTheme) {
+        const nextTheme = themeRef.current;
+        void loadGeointMapStyle(nextTheme).then(({ style, status }) => {
+          if (!active || mapRef.current !== map) return;
+          appliedThemeRef.current = nextTheme;
+          setBasemapStatus(status);
+          map.once("style.load", () => {
+            if (active && mapRef.current === map) setStyleRevision((v) => v + 1);
+          });
+          map.setStyle(style);
+        });
+      }
 
       // Vessel click handlers (both core point and wide invisible hitbox)
       const handleVesselClick = (e: any) => {
@@ -400,9 +453,31 @@ export function VesselChart({
       resize.disconnect();
       mapRef.current?.remove();
       mapRef.current = null;
+      appliedThemeRef.current = null;
       fitted.current = null;
     };
   }, []);
+
+  // Re-apply basemap and overlay colors when theme changes
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || appliedThemeRef.current === null || appliedThemeRef.current === theme) return;
+    let cancelled = false;
+
+    void loadGeointMapStyle(theme).then(({ style, status }) => {
+      if (cancelled || mapRef.current !== map) return;
+      appliedThemeRef.current = theme;
+      setBasemapStatus(status);
+      map.once("style.load", () => {
+        if (!cancelled && mapRef.current === map) setStyleRevision((v) => v + 1);
+      });
+      map.setStyle(style);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [theme]);
 
   // Update Macro Countries GeoJSON with dynamic choropleth colors
   useEffect(() => {
@@ -455,13 +530,13 @@ export function VesselChart({
             selected: v.mmsi === selectedVesselMmsi,
             stale,
             category: cat,
-            color: stale ? "#64748b" : vesselCategoryColor(cat),
+            color: stale ? "#64748b" : vesselCategoryColor(cat, theme),
           },
           geometry: { type: "Point", coordinates: [v.lon, v.lat] },
         };
       }),
     });
-  }, [vessels, styleRevision, selectedVesselMmsi, isStale]);
+  }, [vessels, styleRevision, selectedVesselMmsi, isStale, theme]);
 
   // Update Flights GeoJSON
   useEffect(() => {
@@ -540,20 +615,24 @@ export function VesselChart({
           Global Fit
         </button>
         <span className="maritime-map-status" role="status">
-          {basemapStatus === "detail" ? "OpenFreeMap Vector (Fiord)" : "Vector Fallback"}
+          {basemapStatus === "detail"
+            ? theme === "light"
+              ? "OpenFreeMap Vector (Positron)"
+              : "OpenFreeMap Vector (Fiord)"
+            : "Vector Fallback"}
         </span>
       </div>
       <div className="maritime-map-note" style={{ display: "flex", gap: 12, alignItems: "center" }}>
         <span><b>Legend:</b></span>
-        <span style={{ color: "#ff6b35" }}>● Tanker</span>
-        <span style={{ color: "#00e5ff" }}>● Cargo</span>
-        <span style={{ color: "#4ade80" }}>● Passenger</span>
-        <span style={{ color: "#facc15" }}>● Fishing</span>
-        <span style={{ color: "#c084fc" }}>● Tug</span>
-        <span style={{ color: "#38bdf8" }}>▲ Aircraft</span>
-        <span style={{ color: "#ff9e32" }}>◎ Chokepoint</span>
+        <span style={{ color: vesselCategoryColor("tanker", theme) }}>● Tanker</span>
+        <span style={{ color: vesselCategoryColor("cargo", theme) }}>● Cargo</span>
+        <span style={{ color: vesselCategoryColor("passenger", theme) }}>● Passenger</span>
+        <span style={{ color: vesselCategoryColor("fishing", theme) }}>● Fishing</span>
+        <span style={{ color: vesselCategoryColor("tug", theme) }}>● Tug</span>
+        <span style={{ color: "var(--geo-sky)" }}>▲ Aircraft</span>
+        <span style={{ color: "var(--amber)" }}>◎ Chokepoint</span>
         {layers.macro && (
-          <span style={{ color: "#38bdf8", marginLeft: 8 }}>
+          <span style={{ color: "var(--geo-sky)", marginLeft: 8 }}>
             ▦ Macro: <b>{macroMetric.toUpperCase().replace("_", " ")}</b>
           </span>
         )}

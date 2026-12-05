@@ -1,4 +1,5 @@
 import type { Tick } from './store';
+import { canonicalInstrument } from './instrument-routing';
 
 export type CatalogEntry = { name?: string; category?: string; pricePrecision?: number };
 export type MarketObservation = {
@@ -63,6 +64,7 @@ export function crossAssetGroups(rows: MarketObservation[], catalog: Record<stri
   const groups = new Map<string, MarketObservation[]>();
   const seen = new Set<string>();
   for (const row of rows) {
+    if (canonicalInstrument(row.symbol) !== row.symbol) continue;
     // Exact catalog membership only. No symbol parsing, aliases or synthetic representatives.
     if (!Object.hasOwn(catalog, row.symbol) || seen.has(row.symbol)) continue;
     seen.add(row.symbol);

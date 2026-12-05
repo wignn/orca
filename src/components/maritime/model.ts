@@ -75,7 +75,25 @@ export function resolveVesselCategory(code: number | null): VesselCategory {
   return "other";
 }
 
-export function vesselCategoryColor(cat: VesselCategory): string {
+export function vesselCategoryColor(cat: VesselCategory, theme: "dark" | "light" = "dark"): string {
+  if (theme === "light") {
+    switch (cat) {
+      case "tanker":
+        return "#c2410c";
+      case "cargo":
+        return "#0369a1";
+      case "passenger":
+        return "#15803d";
+      case "fishing":
+        return "#a16207";
+      case "tug":
+        return "#7e22ce";
+      case "pleasure":
+        return "#be123c";
+      default:
+        return "#475569";
+    }
+  }
   switch (cat) {
     case "tanker":
       return "#ff6b35"; // Vibrant Amber-Orange

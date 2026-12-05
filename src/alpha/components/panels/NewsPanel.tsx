@@ -253,7 +253,7 @@ export const NewsPanel: React.FC<NewsPanelProps> = ({ customArticles }) => {
                         width: '100%',
                         height: '100%',
                         background:
-                          'linear-gradient(135deg, rgba(41, 98, 255, 0.2) 0%, rgba(19, 23, 34, 0.95) 100%)',
+                          `linear-gradient(135deg, rgba(41, 98, 255, 0.16) 0%, ${THEME_TOKENS.colors.bgSurface} 100%)`,
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
@@ -394,7 +394,7 @@ export const NewsPanel: React.FC<NewsPanelProps> = ({ customArticles }) => {
                         width: '100%',
                         height: '100%',
                         background:
-                          'linear-gradient(135deg, rgba(41, 98, 255, 0.18) 0%, rgba(19, 23, 34, 0.95) 100%)',
+                          `linear-gradient(135deg, rgba(41, 98, 255, 0.14) 0%, ${THEME_TOKENS.colors.bgSurface} 100%)`,
                         display: 'flex',
                         flexDirection: 'column',
                         alignItems: 'center',
