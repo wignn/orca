@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getAudioConfig, setAudioConfig, playTerminalSound, type AudioConfig } from "../lib/audio";
 import { getState, setState, useStore } from "../lib/store";
 import { selectTf } from "../lib/data";
@@ -6,15 +6,98 @@ import { invoke } from "@tauri-apps/api/core";
 import { Monitor, Moon, Sun } from "lucide-react";
 import { setDarkSurface, setThemePreference, useTheme, type ThemePreference } from "../lib/theme";
 import { AiAgentSettings } from "./AiAgentSettings";
+import { dailyChange } from "../lib/daily-change";
+import { APP_VERSION } from "../lib/app-version";
+import {
+  checkForUpdates,
+  downloadAndInstallUpdate,
+  getUpdaterState,
+  subscribeUpdater,
+  type AppUpdaterState,
+} from "../lib/updater";
+import {
+  formatDiscordPresence,
+  getAlphaPresenceContext,
+  getAlphaQuoteSnapshot,
+  getDiscordRpcPrefs,
+  getDiscordRpcStatus,
+  resolveActiveQuote,
+  setDiscordRpcPrefs,
+  subscribeDiscordRpcPrefs,
+  subscribeDiscordRpcStatus,
+  syncDiscordPresence,
+  type DiscordRpcPrefs,
+  type DiscordRpcStatus,
+} from "../lib/discord-rpc";
+import {
+  SUPPORTED_LANGUAGES,
+  detectUserLocale,
+  getAutoTranslatePreference,
+  getLocalePreference,
+  languageDisplayName,
+  setAutoTranslatePreference,
+  setLocalePreference,
+  subscribeNewsLocalePrefs,
+  type DetectedLocale,
+} from "../lib/news-reader";
 
 export function SettingsView() {
   const auth = useStore((s) => s.auth);
+  const view = useStore((s) => s.view);
   const tf = useStore((s) => s.tf);
   const symbol = useStore((s) => s.symbol);
   const socket = useStore((s) => s.socket);
   const theme = useTheme();
   const [audio, setAudio] = useState<AudioConfig>(() => getAudioConfig());
   const [detachedCount, setDetachedCount] = useState<number>(0);
+  const [detectedLocale, setDetectedLocale] = useState<DetectedLocale | null>(null);
+  const [localePref, setLocalePrefState] = useState<string>(() => getLocalePreference());
+  const [autoTranslate, setAutoTranslateState] = useState<boolean>(() => getAutoTranslatePreference());
+  const [detectingIp, setDetectingIp] = useState(false);
+  const [discordPrefs, setDiscordPrefsState] = useState<DiscordRpcPrefs>(() => getDiscordRpcPrefs());
+  const [discordStatus, setDiscordStatus] = useState<DiscordRpcStatus | null>(null);
+  const [refreshingDiscord, setRefreshingDiscord] = useState(false);
+  const [updater, setUpdater] = useState<AppUpdaterState>(() => getUpdaterState());
+  const discordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void detectUserLocale(false).then((loc) => {
+      if (active) setDetectedLocale(loc);
+    });
+    void getDiscordRpcStatus().then((st) => {
+      if (active && st) setDiscordStatus(st);
+    });
+    const unsubLocale = subscribeNewsLocalePrefs(() => {
+      setLocalePrefState(getLocalePreference());
+      setAutoTranslateState(getAutoTranslatePreference());
+    });
+    const unsubDiscordPrefs = subscribeDiscordRpcPrefs(() => {
+      setDiscordPrefsState(getDiscordRpcPrefs());
+    });
+    const unsubDiscordStatus = subscribeDiscordRpcStatus((st) => {
+      if (active) setDiscordStatus(st);
+    });
+    const unsubUpdater = subscribeUpdater((st) => {
+      if (active) setUpdater(st);
+    });
+    return () => {
+      active = false;
+      unsubLocale();
+      unsubDiscordPrefs();
+      unsubDiscordStatus();
+      unsubUpdater();
+      if (discordTimerRef.current) clearTimeout(discordTimerRef.current);
+    };
+  }, []);
+
+  const scheduleDiscordStatusCheck = () => {
+    if (discordTimerRef.current) clearTimeout(discordTimerRef.current);
+    discordTimerRef.current = setTimeout(() => {
+      discordTimerRef.current = null;
+      void getDiscordRpcStatus();
+    }, 300);
+  };
 
   useEffect(() => {
     const onUpdate = (e: any) => {
@@ -42,6 +125,36 @@ export function SettingsView() {
 
   const isLight = theme.resolved === "light";
   const isPitchBlack = theme.darkSurface === "pitch-black";
+  const alphaCtx = getAlphaPresenceContext();
+  const storeSnap = getState();
+  const activeQuote = resolveActiveQuote(
+    symbol ?? "BTCUSDT_PERP",
+    storeSnap.ticks,
+    storeSnap.mon?.rows,
+    dailyChange,
+  );
+  const alphaQuote = view === "eval" ? getAlphaQuoteSnapshot() : null;
+  const previewTarget = discordPrefs.enabled
+    ? formatDiscordPresence({
+        view: view === "eval" ? "eval" : "mon",
+        symbol: (view === "eval" ? alphaCtx.symbol : null) ?? symbol ?? "BTCUSDT_PERP",
+        tf: (view === "eval" ? alphaCtx.tf : null) ?? tf ?? "5",
+        price: alphaQuote?.price ?? activeQuote.price,
+        pct24h: alphaQuote?.pct24h ?? activeQuote.pct24h,
+        live: alphaQuote?.live ?? socket.connected,
+        hideSymbol: discordPrefs.hideSymbol,
+      })
+    : null;
+  const discordPreviewText = !previewTarget
+    ? "Off"
+    : previewTarget.state
+      ? `${previewTarget.details} — ${previewTarget.state}`
+      : previewTarget.details;
+  const discordStatusBadge = !discordPrefs.enabled || discordStatus?.status === "disabled"
+    ? { label: "OFF", cls: "tag flat" }
+    : discordStatus?.connected
+      ? { label: "CONNECTED", cls: "tag long" }
+      : { label: "NOT DETECTED", cls: "tag flat" };
   const themeSubtitle =
     theme.preference === "system"
       ? `Following OS (${theme.systemTheme === "light" ? "Alabaster Ivory" : "Obsidian"})`
@@ -421,13 +534,267 @@ export function SettingsView() {
                     <tr>
                       <td style={{ padding: "6px 10px", color: "var(--text-2)" }}>Desktop Runtime</td>
                       <td className="r" style={{ padding: "6px 10px" }}>
-                        <b>v2.0.1-ENTERPRISE (Tauri v2 + Rust)</b>
+                        <b>v{APP_VERSION}-ENTERPRISE (Tauri v2 + Rust)</b>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td style={{ padding: "6px 10px", color: "var(--text-2)" }}>
+                        Auto-Update
+                        <div style={{ color: "var(--text-2)", fontSize: "10.5px" }}>
+                          {updater.status === "checking"
+                            ? "Checking for updates…"
+                            : updater.status === "available"
+                              ? `Update v${updater.availableVersion ?? ""} available`
+                              : updater.status === "downloading"
+                                ? `Downloading update (${updater.progressPercent ?? 0}%)…`
+                                : updater.status === "downloaded"
+                                  ? `v${updater.availableVersion ?? ""} downloaded, ready to install`
+                                  : updater.status === "installing"
+                                    ? `Installing v${updater.availableVersion ?? ""}…`
+                                    : updater.status === "up-to-date"
+                                      ? "Up to date"
+                                      : updater.status === "error"
+                                        ? (updater.error || "Update check failed")
+                                        : "Signed GitHub Releases auto-updater"}
+                        </div>
+                      </td>
+                      <td className="r" style={{ padding: "6px 10px" }}>
+                        {updater.status === "available" || updater.status === "downloaded" ? (
+                          <button
+                            type="button"
+                            className="kbtn mini amber"
+                            onClick={() => void downloadAndInstallUpdate()}
+                          >
+                            INSTALL v{updater.availableVersion ?? "NEW"}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="kbtn mini"
+                            disabled={
+                              updater.status === "checking" ||
+                              updater.status === "downloading" ||
+                              updater.status === "installing"
+                            }
+                            onClick={() => void checkForUpdates({ silent: false })}
+                          >
+                            {updater.status === "downloading"
+                              ? `UPDATING ${updater.progressPercent ?? 0}%`
+                              : updater.status === "installing"
+                                ? "INSTALLING…"
+                                : updater.status === "checking"
+                                  ? "CHECKING…"
+                                  : "CHECK UPDATES"}
+                          </button>
+                        )}
                       </td>
                     </tr>
                     <tr>
                       <td style={{ padding: "6px 10px", color: "var(--text-2)" }}>Primary Host</td>
                       <td className="r" style={{ padding: "6px 10px", color: "var(--amber)" }}>
                         api-engine.wign.dev
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            {/* 05: News Reader & Region Localization */}
+            <section className="pnl">
+              <div className="ph">
+                <span className="code">05</span>NEWS READER & REGION LOCALIZATION
+                <span className="ph-r">
+                  <span className="tag amb">
+                    {detectedLocale ? `${detectedLocale.countryCode} · ${languageDisplayName(localePref === "auto" ? detectedLocale.languageCode : localePref)}` : "IP AUTO"}
+                  </span>
+                </span>
+              </div>
+              <div className="pb" style={{ padding: 0 }}>
+                <table className="t">
+                  <tbody>
+                    <tr>
+                      <td style={{ width: "42%", padding: "7px 10px" }}>
+                        <b>Detected Region & IP Timezone</b>
+                        <div style={{ color: "var(--text-2)", fontSize: "10.5px" }}>
+                          {detectedLocale
+                            ? `${[detectedLocale.city, detectedLocale.region, detectedLocale.countryName].filter(Boolean).join(", ")} · ${detectedLocale.timezone}`
+                            : "Detecting location via IP geolocation…"}
+                        </div>
+                      </td>
+                      <td className="r" style={{ padding: "7px 10px" }}>
+                        <button
+                          type="button"
+                          className="kbtn mini"
+                          disabled={detectingIp}
+                          onClick={async () => {
+                            setDetectingIp(true);
+                            try {
+                              const next = await detectUserLocale(true);
+                              setDetectedLocale(next);
+                            } finally {
+                              setDetectingIp(false);
+                            }
+                          }}
+                        >
+                          {detectingIp ? "DETECTING…" : "DETECT IP"}
+                        </button>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td style={{ padding: "7px 10px" }}>
+                        <b>Translation Language</b>
+                        <div style={{ color: "var(--text-2)", fontSize: "10.5px" }}>
+                          Target language when reading articles
+                        </div>
+                      </td>
+                      <td className="r" style={{ padding: "7px 10px" }}>
+                        <select
+                          aria-label="Default news translation language"
+                          value={localePref}
+                          onChange={(e) => {
+                            setLocalePreference(e.target.value);
+                            setLocalePrefState(e.target.value);
+                          }}
+                          style={{
+                            background: "var(--bg)",
+                            color: "var(--text)",
+                            border: "1px solid var(--line)",
+                            padding: "3px 6px",
+                            font: "11px var(--mono)",
+                            maxWidth: 210,
+                          }}
+                        >
+                          <option value="auto">
+                            Auto by IP ({detectedLocale?.countryCode || "SYS"} · {languageDisplayName(detectedLocale?.languageCode || "en")})
+                          </option>
+                          {SUPPORTED_LANGUAGES.map((lang) => (
+                            <option key={lang.code} value={lang.code}>
+                              {lang.nativeName} ({lang.code})
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td style={{ padding: "7px 10px" }}>
+                        <b>Auto-Translate on Open</b>
+                        <div style={{ color: "var(--text-2)", fontSize: "10.5px" }}>
+                          Translate article headlines & body automatically
+                        </div>
+                      </td>
+                      <td className="r" style={{ padding: "7px 10px" }}>
+                        <button
+                          type="button"
+                          className={`kbtn mini ${autoTranslate ? "on" : ""}`}
+                          onClick={() => {
+                            const next = !autoTranslate;
+                            setAutoTranslatePreference(next);
+                            setAutoTranslateState(next);
+                          }}
+                        >
+                          {autoTranslate ? "ON" : "OFF"}
+                        </button>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            {/* 06: Discord Rich Presence */}
+            <section className="pnl">
+              <div className="ph">
+                <span className="code">06</span>DISCORD RICH PRESENCE
+                <span className="ph-r">
+                  <span className={discordStatusBadge.cls}>{discordStatusBadge.label}</span>
+                </span>
+              </div>
+              <div className="pb" style={{ padding: 0 }}>
+                <table className="t">
+                  <tbody>
+                    <tr>
+                      <td style={{ width: "54%", padding: "7px 10px" }}>
+                        <b>Enable Discord RPC</b>
+                        <div style={{ color: "var(--text-2)", fontSize: "10.5px" }}>
+                          Show active workspace on Discord profile
+                        </div>
+                      </td>
+                      <td className="r" style={{ padding: "7px 10px" }}>
+                        <button
+                          type="button"
+                          className={`kbtn mini ${discordPrefs.enabled ? "on" : ""}`}
+                          onClick={() => {
+                            const next = !discordPrefs.enabled;
+                            setDiscordRpcPrefs({ enabled: next });
+                            playTerminalSound("click");
+                            scheduleDiscordStatusCheck();
+                          }}
+                        >
+                          {discordPrefs.enabled ? "ON" : "OFF"}
+                        </button>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td style={{ padding: "7px 10px" }}>
+                        <b>Hide Active Symbol</b>
+                        <div style={{ color: "var(--text-2)", fontSize: "10.5px" }}>
+                          Display workspace name only
+                        </div>
+                      </td>
+                      <td className="r" style={{ padding: "7px 10px" }}>
+                        <button
+                          type="button"
+                          disabled={!discordPrefs.enabled}
+                          className={`kbtn mini ${discordPrefs.hideSymbol ? "on" : ""}`}
+                          onClick={() => {
+                            setDiscordRpcPrefs({ hideSymbol: !discordPrefs.hideSymbol });
+                            playTerminalSound("click");
+                            scheduleDiscordStatusCheck();
+                          }}
+                        >
+                          {discordPrefs.hideSymbol ? "ON" : "OFF"}
+                        </button>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td style={{ padding: "7px 10px" }}>
+                        <b>Presence Preview</b>
+                        <div style={{ color: "var(--text-2)", fontSize: "10.5px", fontFamily: "var(--mono)" }}>
+                          {discordPreviewText}
+                        </div>
+                      </td>
+                      <td className="r" style={{ padding: "7px 10px" }}>
+                        <button
+                          type="button"
+                          className="kbtn mini"
+                          disabled={refreshingDiscord}
+                          onClick={async () => {
+                            setRefreshingDiscord(true);
+                            try {
+                              const st = getState();
+                              const quote = resolveActiveQuote(st.symbol, st.ticks, st.mon?.rows, dailyChange);
+                              await syncDiscordPresence(
+                                {
+                                  view: st.view,
+                                  symbol: st.symbol,
+                                  tf: st.tf,
+                                  price: quote.price,
+                                  pct24h: quote.pct24h,
+                                  live: st.socket.connected,
+                                },
+                                true,
+                              );
+                              await new Promise((resolve) => setTimeout(resolve, 250));
+                              const latest = await getDiscordRpcStatus();
+                              if (latest) setDiscordStatus(latest);
+                            } finally {
+                              setRefreshingDiscord(false);
+                            }
+                          }}
+                        >
+                          {refreshingDiscord ? "CHECKING…" : "REFRESH"}
+                        </button>
                       </td>
                     </tr>
                   </tbody>

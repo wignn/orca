@@ -1,3 +1,5 @@
+import { useEffect, useMemo } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { selectSymbol } from '../lib/data';
 import { useStore } from '../lib/store';
 import { changeReadout, crossAssetGroups, marketNumber, marketObservation, observationTime, positiveMetric } from '../lib/market-overview';
@@ -10,6 +12,33 @@ export default function CrossAssetMonitor() {
   const ticks = useStore((s) => s.ticks);
   const symbol = useStore((s) => s.symbol);
   const groups = crossAssetGroups(mon?.crossAssetRows ?? mon?.rows ?? [], catalog ?? {});
+  const crossSymbolKey = groups
+    .flatMap((group) => group.rows.map((row) => String(row.symbol).trim().toUpperCase()))
+    .filter(Boolean)
+    .join(',');
+  const crossSymbols = useMemo(
+    () => (crossSymbolKey ? [...new Set(crossSymbolKey.split(','))] : []),
+    [crossSymbolKey],
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !(window as any).__TAURI_INTERNALS__) return;
+    if (crossSymbols.length > 0) {
+      void invoke('pia_subscribe_symbols', {
+        symbols: crossSymbols,
+        scope: 'monitor_cross_asset',
+        active: false,
+      }).catch(() => {});
+    }
+    return () => {
+      void invoke('pia_subscribe_symbols', {
+        symbols: [],
+        scope: 'monitor_cross_asset',
+        active: false,
+      }).catch(() => {});
+    };
+  }, [crossSymbols]);
+
   const treasury = mon?.macro?.find((item: any) => item.sym === 'US10Y');
   let bonds = groups.find((group) => /^bonds?$/i.test(group.category));
   if (treasury && !bonds) {

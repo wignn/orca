@@ -3,7 +3,9 @@ import { useNewsStore } from '../../stores/useNewsStore'
 import { THEME_TOKENS } from '../../theme/tokens'
 import type { NewsArticle } from '@shared/types'
 import { useStore } from '../../../lib/store'
+import { openNewsReader } from '../../../lib/data'
 import { newsMatchesSymbol } from '../../../lib/news-context'
+import { matchesNewsSearch, type NewsHeadline } from '../../../lib/news-reader'
 import { NewsContextFilter } from '../../../components/NewsContextFilter'
 
 const CATEGORIES = ['All', 'Macro', 'Crypto', 'Stocks', 'Commodities', 'Energy']
@@ -15,9 +17,14 @@ export interface NewsPanelProps {
 export const NewsPanel: React.FC<NewsPanelProps> = ({ customArticles }) => {
   const storeArticles = useNewsStore((state) => state.articles)
   const isLoading = useNewsStore((state) => state.isLoading)
+  const isLoadingMore = useNewsStore((state) => state.isLoadingMore)
+  const hasMore = useNewsStore((state) => state.hasMore)
   const category = useNewsStore((state) => state.category)
+  const searchQuery = useNewsStore((state) => state.searchQuery)
   const fetchNews = useNewsStore((state) => state.fetchNews)
+  const loadMore = useNewsStore((state) => state.loadMore)
   const setCategory = useNewsStore((state) => state.setCategory)
+  const setSearchQuery = useNewsStore((state) => state.setSearchQuery)
   const startRealtimeSync = useNewsStore((state) => state.startRealtimeSync)
 
   const selectedArticle = useNewsStore((state) => state.selectedArticle)
@@ -26,7 +33,11 @@ export const NewsPanel: React.FC<NewsPanelProps> = ({ customArticles }) => {
   const availableArticles = customArticles ?? (selectedArticle
     ? [selectedArticle, ...storeArticles.filter((item) => item.id !== selectedArticle.id && item.url !== selectedArticle.url)]
     : storeArticles)
-  const articles = availableArticles.filter((article) => scope === 'all' || newsMatchesSymbol(article, symbol))
+  const articles = availableArticles.filter(
+    (article) =>
+      (scope === 'all' || newsMatchesSymbol(article, symbol)) &&
+      matchesNewsSearch(article, searchQuery)
+  )
   const [currentTimestamp, setCurrentTimestamp] = useState<number>(() => Date.now())
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({})
 
@@ -34,6 +45,14 @@ export const NewsPanel: React.FC<NewsPanelProps> = ({ customArticles }) => {
     if (customArticles) return
     return startRealtimeSync(15_000)
   }, [customArticles, startRealtimeSync])
+
+  useEffect(() => {
+    if (customArticles) return
+    const timer = setTimeout(() => {
+      void fetchNews({ replace: true })
+    }, 350)
+    return () => clearTimeout(timer)
+  }, [searchQuery, customArticles, fetchNews])
 
   // Periodic clock tick to refresh relative time without impure Date.now() during render
   useEffect(() => {
@@ -48,6 +67,24 @@ export const NewsPanel: React.FC<NewsPanelProps> = ({ customArticles }) => {
     window.api.system.openExternal(url).catch((err) => {
       console.error('Failed to open external link:', err)
     })
+  }
+
+  const handleOpenArticle = (item: NewsArticle): void => {
+    const headline: NewsHeadline = {
+      id: item.id,
+      title: item.title,
+      source: item.source,
+      url: item.url,
+      media_url: item.imageUrl ?? null,
+      published_at: item.publishedAt ? Math.floor(item.publishedAt / 1000) : null,
+      impact: item.impactLevel ? item.impactLevel.toUpperCase() : null,
+      sentiment: item.sentiment ? item.sentiment.toUpperCase() : null,
+      summary: item.summary,
+      content: item.content ?? '',
+      symbols: item.symbols ?? [],
+      category: item.category
+    }
+    openNewsReader(headline)
   }
 
   const handleImageError = (id: string): void => {
@@ -140,6 +177,53 @@ export const NewsPanel: React.FC<NewsPanelProps> = ({ customArticles }) => {
       </div>
 
       <NewsContextFilter />
+      <div
+        style={{
+          padding: '6px 12px',
+          borderBottom: `1px solid ${THEME_TOKENS.colors.borderSubtle}`,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6
+        }}
+      >
+        <input
+          type="search"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !customArticles) {
+              e.preventDefault()
+              void fetchNews({ replace: true })
+            }
+          }}
+          placeholder="Search all news…"
+          aria-label="Search Alpha news"
+          style={{
+            flex: 1,
+            minWidth: 0,
+            backgroundColor: THEME_TOKENS.colors.bgApp,
+            color: THEME_TOKENS.colors.textBright,
+            border: `1px solid ${THEME_TOKENS.colors.borderSubtle}`,
+            borderRadius: 4,
+            padding: '4px 8px',
+            fontSize: 11,
+            outline: 'none'
+          }}
+        />
+        {searchQuery && (
+          <button
+            type="button"
+            className="tv-btn"
+            onClick={() => {
+              setSearchQuery('')
+              if (!customArticles) void fetchNews({ replace: true })
+            }}
+            style={{ fontSize: 10, padding: '3px 7px' }}
+          >
+            Clear
+          </button>
+        )}
+      </div>
       {scope === 'symbol' && articles.length === 0 && <div style={{ padding: 12, color: THEME_TOKENS.colors.textSecondary }}>No text matches for {symbol ?? 'the active symbol'} in the loaded articles. Select ALL NEWS for broader context.</div>}
       {/* Category Pills Strip */}
       <div
@@ -204,21 +288,21 @@ export const NewsPanel: React.FC<NewsPanelProps> = ({ customArticles }) => {
           return (
             <div
               key={item.id}
-              onClick={(): void => handleOpenLink(item.url)}
+              onClick={(): void => handleOpenArticle(item)}
               style={{
                 padding: '12px',
                 borderBottom: `1px solid ${THEME_TOKENS.colors.borderSubtle}`,
-                cursor: item.url ? 'pointer' : 'default',
+                cursor: 'pointer',
                 display: 'flex',
                 flexDirection: isHero ? 'column' : 'row',
                 gap: 10,
                 transition: 'background 0.12s ease'
               }}
               onMouseEnter={(e): void => {
-                if (item.url) e.currentTarget.style.backgroundColor = THEME_TOKENS.colors.bgSurfaceHover
+                e.currentTarget.style.backgroundColor = THEME_TOKENS.colors.bgSurfaceHover
               }}
               onMouseLeave={(e): void => {
-                if (item.url) e.currentTarget.style.backgroundColor = 'transparent'
+                e.currentTarget.style.backgroundColor = 'transparent'
               }}
             >
               {/* Hero Banner (Top Article) */}
@@ -330,6 +414,27 @@ export const NewsPanel: React.FC<NewsPanelProps> = ({ customArticles }) => {
                       {item.category}
                     </span>
                   )}
+                  {/^https?:\/\//i.test(item.url || '') && (
+                    <button
+                      type="button"
+                      title="Open original source"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        handleOpenLink(item.url)
+                      }}
+                      style={{
+                        marginLeft: item.category ? 4 : 'auto',
+                        border: 'none',
+                        background: 'transparent',
+                        color: THEME_TOKENS.colors.textSecondary,
+                        cursor: 'pointer',
+                        fontSize: 11,
+                        padding: '0 3px'
+                      }}
+                    >
+                      ↗
+                    </button>
+                  )}
                 </div>
 
                 {/* Title */}
@@ -429,6 +534,21 @@ export const NewsPanel: React.FC<NewsPanelProps> = ({ customArticles }) => {
             </div>
           )
         })}
+        {!customArticles && hasMore && articles.length > 0 && (
+          <div style={{ padding: 12, textAlign: 'center' }}>
+            <button
+              type="button"
+              className="tv-btn"
+              disabled={isLoadingMore}
+              onClick={(): void => {
+                void loadMore()
+              }}
+              style={{ width: '100%', padding: '6px 10px', fontSize: 11 }}
+            >
+              {isLoadingMore ? 'Loading more articles…' : 'Load more news'}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   )

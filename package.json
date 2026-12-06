@@ -1,11 +1,14 @@
 {
   "name": "orca-enterprise",
   "private": true,
-  "version": "2.0.1",
+  "version": "3.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "release:bump": "bun scripts/release-bump.mjs",
     "build:sidecar": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-python-sidecar.ps1",
     "build:bundle": "bun run build:sidecar && bun run build",
     "preview": "vite preview",

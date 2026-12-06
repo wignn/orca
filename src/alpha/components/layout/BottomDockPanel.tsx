@@ -516,7 +516,7 @@ export const BottomDockPanel: React.FC<BottomDockPanelProps> = ({
                       fontSize: 11,
                       padding: '0 10px',
                       backgroundColor: THEME_TOKENS.colors.accent,
-                      color: '#fff',
+                      color: THEME_TOKENS.colors.onAccent,
                       fontWeight: 600
                     }}
                     disabled={isRunningScript}
@@ -1005,9 +1005,9 @@ export const BottomDockPanel: React.FC<BottomDockPanelProps> = ({
                       padding: '3px 8px',
                       fontSize: 10,
                       fontWeight: 600,
-                      backgroundColor: 'rgba(59, 130, 246, 0.15)',
+                      backgroundColor: THEME_TOKENS.colors.accentBg,
                       color: THEME_TOKENS.colors.accent,
-                      border: '1px solid rgba(59, 130, 246, 0.3)',
+                      border: `1px solid ${THEME_TOKENS.colors.accentBorder}`,
                       borderRadius: 4,
                       cursor: 'pointer'
                     }}
@@ -1140,7 +1140,7 @@ export const BottomDockPanel: React.FC<BottomDockPanelProps> = ({
                           fontSize: 11,
                           fontWeight: 600,
                           backgroundColor: THEME_TOKENS.colors.accent,
-                          color: '#ffffff',
+                          color: THEME_TOKENS.colors.onAccent,
                           borderRadius: 4
                         }}
                       >

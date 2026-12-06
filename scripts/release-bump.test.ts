@@ -1,0 +1,173 @@
+import { describe, expect, test } from "bun:test";
+import {
+  buildChangelogEntry,
+  bumpSemver,
+  classifyCommits,
+  parseSemver,
+  updateCargoLockVersion,
+  updateCargoTomlVersion,
+  updateJsonVersion,
+  upsertChangelog,
+} from "./release-bump.mjs";
+
+describe("release-bump semver helpers", () => {
+  test("parses valid semver and rejects malformed versions", () => {
+    expect(parseSemver("3.0.0")).toEqual({ major: 3, minor: 0, patch: 0 });
+    expect(parseSemver("v12.4.9")).toEqual({ major: 12, minor: 4, patch: 9 });
+    expect(() => parseSemver("3.0")).toThrow();
+    expect(() => parseSemver("abc")).toThrow();
+  });
+
+  test("bumps major, minor, patch, initial, and none accurately", () => {
+    expect(bumpSemver("2.0.1", "major")).toBe("3.0.0");
+    expect(bumpSemver("3.0.0", "minor")).toBe("3.1.0");
+    expect(bumpSemver("3.1.4", "patch")).toBe("3.1.5");
+    expect(bumpSemver("3.0.0", "initial")).toBe("3.0.0");
+    expect(bumpSemver("3.0.0", "none")).toBe("3.0.0");
+  });
+});
+
+describe("classifyCommits", () => {
+  test("promotes breaking changes to major, features to minor, fixes to patch", () => {
+    const minorRun = classifyCommits([
+      { hash: "1111111aaaa", subject: "fix(ui): align row badges" },
+      { hash: "2222222bbbb", subject: "feat(discord): add Playing mode [skip ci]" },
+    ]);
+    expect(minorRun.bump).toBe("minor");
+    expect(minorRun.sections.fixed).toEqual(["- **ui:** align row badges (`1111111`)"]);
+    expect(minorRun.sections.added).toEqual(["- **discord:** add Playing mode (`2222222`)"]);
+
+    const majorBang = classifyCommits([
+      { hash: "3333333cccc", subject: "feat!: migrate updater endpoint" },
+    ]);
+    expect(majorBang.bump).toBe("major");
+    expect(majorBang.sections.breaking).toEqual(["- migrate updater endpoint (`3333333`)"]);
+
+    const majorFooter = classifyCommits([
+      {
+        hash: "4444444dddd",
+        subject: "refactor(ipc): change payload",
+        body: "Details here\n\nBREAKING CHANGE: removed legacy key",
+      },
+    ]);
+    expect(majorFooter.bump).toBe("major");
+    expect(majorFooter.sections.breaking).toHaveLength(1);
+  });
+
+  test("ignores release bot commits and [skip release] commits", () => {
+    const res = classifyCommits([
+      { hash: "aaaa111", subject: "chore(release): v3.0.0 [skip ci]" },
+      { hash: "bbbb222", subject: "docs: tweak readme [skip release]" },
+    ]);
+    expect(res.bump).toBeNull();
+    expect(res.sections.changed).toEqual([]);
+  });
+});
+
+describe("changelog generation and stamping", () => {
+  test("prepends generated entry before first existing version heading", () => {
+    const existing = [
+      "# Changelog",
+      "",
+      "Intro paragraph.",
+      "",
+      "## [3.0.0] - 2026-12-06",
+      "",
+      "### Added",
+      "",
+      "- Initial 3.0.0 release.",
+      "",
+    ].join("\n");
+
+    const generated = buildChangelogEntry("3.1.0", "2026-12-07", {
+      breaking: [],
+      added: ["- **alerts:** support custom cooldown (`abcdef1`)"],
+      fixed: [],
+      performance: [],
+      changed: [],
+    });
+
+    const { content, releaseNotes } = upsertChangelog(existing, "3.1.0", "2026-12-07", generated);
+    expect(content.indexOf("## [3.1.0] - 2026-12-07")).toBeLessThan(
+      content.indexOf("## [3.0.0] - 2026-12-06"),
+    );
+    expect(releaseNotes).toContain("### Added");
+    expect(releaseNotes).toContain("support custom cooldown");
+  });
+
+  test("stamps existing Unreleased heading preserving curated release notes", () => {
+    const existing = [
+      "# Changelog",
+      "",
+      "## [3.0.0] - Unreleased",
+      "",
+      "### Added",
+      "",
+      "- Curated updater feature.",
+      "",
+      "## [2.0.1] - Unreleased",
+      "",
+      "- Older item.",
+      "",
+    ].join("\n");
+
+    const { content, releaseNotes } = upsertChangelog(
+      existing,
+      "3.0.0",
+      "2026-12-06",
+      "## [3.0.0] - 2026-12-06\n",
+    );
+
+    expect(content).toContain("## [3.0.0] - 2026-12-06");
+    expect(content).not.toContain("## [3.0.0] - Unreleased");
+    expect(content).toContain("## [2.0.1] - Unreleased");
+    expect(releaseNotes).toContain("Curated updater feature.");
+    expect(releaseNotes).not.toContain("Older item.");
+  });
+});
+
+describe("version file updaters", () => {
+  test("updates Cargo.toml only inside [package] and not dependencies", () => {
+    const toml = [
+      "[package]",
+      'name = "orca-enterprise"',
+      'version = "2.0.1"',
+      'description = "Terminal"',
+      "",
+      "[dependencies]",
+      'tauri = { version = "2", features = [] }',
+      'url = "2.5.9"',
+      "",
+    ].join("\n");
+
+    const next = updateCargoTomlVersion(toml, "3.0.0");
+    expect(next).toContain('[package]\nname = "orca-enterprise"\nversion = "3.0.0"');
+    expect(next).toContain('tauri = { version = "2", features = [] }');
+    expect(next).toContain('url = "2.5.9"');
+  });
+
+  test("updates Cargo.lock only for the orca-enterprise [[package]] entry", () => {
+    const lock = [
+      "[[package]]",
+      'name = "other-crate"',
+      'version = "2.0.1"',
+      "",
+      "[[package]]",
+      'name = "orca-enterprise"',
+      'version = "2.0.1"',
+      'dependencies = ["tauri"]',
+      "",
+    ].join("\n");
+
+    const next = updateCargoLockVersion(lock, "orca-enterprise", "3.0.0");
+    expect(next).toContain('name = "other-crate"\nversion = "2.0.1"');
+    expect(next).toContain('name = "orca-enterprise"\nversion = "3.0.0"');
+  });
+
+  test("updates JSON top-level version preserving formatting", () => {
+    const json = '{\n  "name": "orca-enterprise",\n  "version": "2.0.1",\n  "private": true\n}\n';
+    expect(updateJsonVersion(json, "3.0.0")).toBe(
+      '{\n  "name": "orca-enterprise",\n  "version": "3.0.0",\n  "private": true\n}\n',
+    );
+  });
+});

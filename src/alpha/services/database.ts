@@ -146,8 +146,9 @@ export class DatabaseService {
     } as any)
 
     try {
-      const raw = await invoke<number[]>('load_db')
-      if (raw && raw.length > 0) {
+      const raw = await invoke<ArrayBuffer | number[]>('load_db')
+      const byteLen = raw instanceof ArrayBuffer ? raw.byteLength : Array.isArray(raw) ? raw.length : 0
+      if (raw && byteLen > 0) {
         const fileBuffer = new Uint8Array(raw)
         this.db = new SQL.Database(fileBuffer)
       } else {
@@ -385,7 +386,7 @@ export class DatabaseService {
     const data = this.db.export()
     const previousSave = this.pendingSave
     const save = (previousSave ? previousSave.catch(() => undefined) : Promise.resolve())
-      .then(() => invoke('save_db', { data: Array.from(data) }))
+      .then(() => invoke('save_db', data))
       .then(() => undefined)
     this.pendingSave = save
     try {

@@ -118,7 +118,7 @@ export const TopToolbar: React.FC<{ footprint?: FootprintControls }> = ({ footpr
       style={{
         height: THEME_TOKENS.dimensions.topToolbarHeight,
         minHeight: THEME_TOKENS.dimensions.topToolbarHeight,
-        backgroundColor: theme === 'dark' ? 'rgba(11, 14, 20, 0.88)' : 'rgba(253, 252, 250, 0.92)',
+        backgroundColor: theme === 'dark' ? 'rgba(8, 9, 11, 0.90)' : 'rgba(253, 252, 250, 0.92)',
         backdropFilter: 'blur(16px)',
         WebkitBackdropFilter: 'blur(16px)',
         borderBottom: `1px solid ${THEME_TOKENS.colors.borderSubtle}`,

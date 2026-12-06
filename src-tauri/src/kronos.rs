@@ -222,6 +222,20 @@ impl KronosRuntime {
         result
     }
 
+    pub fn release_idle(&self, app: Option<&tauri::AppHandle>) -> bool {
+        let Ok(mut slot) = self.session.try_lock() else {
+            return false;
+        };
+        if slot.is_some() {
+            self.stop_child();
+            *slot = None;
+            self.update_status(json!({"status":"idle"}), app);
+            true
+        } else {
+            false
+        }
+    }
+
     #[cfg(test)]
     fn for_test(path: PathBuf, mode: String, timeout: Duration) -> Self {
         let mut runtime = Self::default();
@@ -250,6 +264,11 @@ pub async fn kronos_forecast(app: tauri::AppHandle, state: tauri::State<'_, std:
 
 #[tauri::command]
 pub fn kronos_status(state: tauri::State<'_, std::sync::Arc<KronosRuntime>>) -> Value { state.snapshot() }
+
+#[tauri::command]
+pub fn kronos_release_idle(app: tauri::AppHandle, state: tauri::State<'_, std::sync::Arc<KronosRuntime>>) -> bool {
+    state.release_idle(Some(&app))
+}
 
 #[cfg(test)]
 mod tests {
@@ -345,5 +364,23 @@ mod tests {
             mutate(&mut invalid);
             assert!(validate_payload(&invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn kronos_release_idle_stops_worker_and_allows_restart() {
+        let runtime = runtime("ok");
+        runtime.initialize_at(PathBuf::from("cache"), None).unwrap();
+        assert_eq!(runtime.starts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(runtime.child.lock().unwrap().is_some());
+
+        assert!(runtime.release_idle(None));
+        assert!(!runtime.release_idle(None));
+        assert!(runtime.child.lock().unwrap().is_none());
+        assert_eq!(runtime.snapshot()["status"], "idle");
+
+        runtime.initialize_at(PathBuf::from("cache"), None).unwrap();
+        assert_eq!(runtime.starts.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(runtime.snapshot()["status"], "ready");
+        runtime.shutdown();
     }
 }

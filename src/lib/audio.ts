@@ -145,6 +145,7 @@ export function playTerminalSound(type: SoundType, forceCategory = false): void 
 
         osc.connect(gain);
         gain.connect(ctx.destination);
+        osc.onended = () => { try { osc.disconnect(); gain.disconnect(); } catch {} };
         osc.start(now);
         osc.stop(now + 0.03);
         break;
@@ -163,6 +164,7 @@ export function playTerminalSound(type: SoundType, forceCategory = false): void 
 
         osc.connect(gain);
         gain.connect(ctx.destination);
+        osc.onended = () => { try { osc.disconnect(); gain.disconnect(); } catch {} };
         osc.start(now);
         osc.stop(now + 0.05);
         break;
@@ -187,6 +189,8 @@ export function playTerminalSound(type: SoundType, forceCategory = false): void 
         osc1.connect(gain);
         osc2.connect(gain);
         gain.connect(ctx.destination);
+        osc1.onended = () => { try { osc1.disconnect(); } catch {} };
+        osc2.onended = () => { try { osc2.disconnect(); gain.disconnect(); } catch {} };
 
         osc1.start(now);
         osc1.stop(now + 0.08);
@@ -211,6 +215,7 @@ export function playTerminalSound(type: SoundType, forceCategory = false): void 
 
           osc.connect(gain);
           gain.connect(ctx.destination);
+          osc.onended = () => { try { osc.disconnect(); gain.disconnect(); } catch {} };
 
           osc.start(noteTime);
           osc.stop(noteTime + 0.13);
@@ -230,6 +235,7 @@ export function playTerminalSound(type: SoundType, forceCategory = false): void 
 
         osc.connect(gain);
         gain.connect(ctx.destination);
+        osc.onended = () => { try { osc.disconnect(); gain.disconnect(); } catch {} };
         osc.start(now);
         osc.stop(now + 0.1);
         break;

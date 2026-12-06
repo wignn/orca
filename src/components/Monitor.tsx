@@ -1,6 +1,6 @@
-import { Fragment, lazy, memo, Suspense, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AnalyticsSubmit } from "../lib/private-analytics-dev";
-import { loadNews, selectSymbol } from "../lib/data";
+import { loadMoreNews, loadNews, openNewsReader, selectSymbol } from "../lib/data";
 import { setState, useStore } from "../lib/store";
 import { dailyChange, getSparkCloses, useDailyChanges } from "../lib/daily-change";
 import { dt, fx, px, sg, splitSymbolLabel, ud, usd } from "../lib/format";
@@ -13,6 +13,7 @@ import UsLiquidityPanel from "./UsLiquidityPanel";
 import MarketMoversPanel from "./MarketMoversPanel";
 import { NewsContextFilter } from "./NewsContextFilter";
 import { newsMatchesSymbol } from "../lib/news-context";
+import { matchesNewsSearch } from "../lib/news-reader";
 import CrossAssetMonitor from "./CrossAssetMonitor";
 import GlobalMarketHeatmap from "./GlobalMarketHeatmap";
 import "./monitor-layout.css";
@@ -40,7 +41,7 @@ export function MonitorView({ hidden, submitAnalytics }: { hidden: boolean; subm
     <main className="view on" style={hidden ? { display: "none" } : undefined}>
       <div className="grid-mon">
         {/* Watchlist & Cross-Asset */}
-        <section className="pnl a-mon">
+        <section className="pnl primary-pnl a-mon">
           <Ph
             code="MON"
             right={
@@ -66,12 +67,12 @@ export function MonitorView({ hidden, submitAnalytics }: { hidden: boolean; subm
             <button type="button" aria-pressed={marketPanel === 'watchlist'} onClick={() => setMarketPanel('watchlist')}>Watchlist</button>
             <button type="button" aria-pressed={marketPanel === 'cross'} onClick={() => setMarketPanel('cross')}>Cross-Asset</button>
           </div>
-          {marketPanel === 'watchlist' ? <div className="pb tight scroll" style={{ flex: 1 }}><Watchlist /></div> :
-            <div className="cross-asset-scroll" tabIndex={0} aria-label="Cross-asset observations"><CrossAssetMonitor /></div>}
+          {marketPanel === 'watchlist' ? <div className="pb tight scroll" style={{ flex: 1 }}><Watchlist active={!hidden} /></div> :
+            !hidden ? <div className="cross-asset-scroll" tabIndex={0} aria-label="Cross-asset observations"><CrossAssetMonitor /></div> : null}
         </section>
 
         {/* Realtime Chart */}
-        <section className="pnl a-chart">
+        <section className="pnl primary-pnl a-chart">
           <ChartHeader />
           <PriceChart />
         </section>
@@ -99,30 +100,30 @@ export function MonitorView({ hidden, submitAnalytics }: { hidden: boolean; subm
             News Wire
           </Ph>
           <div className="pb tight scroll">
-            <NewsFeedPanel />
+            <NewsFeedPanel active={!hidden} />
           </div>
         </section>
 
         {/* Live TV & Account Panel */}
         <section className="pnl a-acct">
-          <LiveTVPanel />
+          <LiveTVPanel active={!hidden} />
         </section>
 
         {/* Market Map */}
         <section className="pnl a-map">
-          <GlobalMarketHeatmap />
+          <GlobalMarketHeatmap active={!hidden} />
         </section>
 
         {/* L2 Orderbook */}
-        <section className="pnl a-book">
-          <BookPanel />
+        <section className="pnl primary-pnl a-book">
+          <BookPanel active={!hidden} />
         </section>
 
         <MonitorDashboard active={!hidden} />
 
         {/* Tape */}
         <section className="pnl a-tape">
-          <Tape />
+          <Tape active={!hidden} />
         </section>
 
       </div>
@@ -136,15 +137,17 @@ export function MonitorDashboard({ active }: { active: boolean }) {
       <Ph code="FGI">Fear & Greed</Ph>
       <div className="pb scroll"><FearGreedPanel /></div>
     </section>
-    <section className="pnl a-stats"><TickPulse /></section>
-    <section className="pnl a-perf"><MacroCalendarPanel /></section>
-    <MarketMoversPanel />
+    <section className="pnl a-stats"><TickPulse active={active} /></section>
+    <section className="pnl a-perf"><MacroCalendarPanel active={active} /></section>
+    <MarketMoversPanel active={active} />
     <UsLiquidityPanel active={active} />
   </section>;
 }
 
 /* ---------------------------------------------------------------- Watchlist */
-function spark(vals: number[] | undefined, w = 40, h = 14) {
+const EMPTY_SPARK: number[] = [];
+
+const Sparkline = memo(function Sparkline({ vals, w = 40, h = 14 }: { vals: number[]; w?: number; h?: number }) {
   if (!vals || vals.length < 2) return null;
   const mn = Math.min(...vals),
     mx = Math.max(...vals),
@@ -165,24 +168,81 @@ function spark(vals: number[] | undefined, w = 40, h = 14) {
       />
     </svg>
   );
-}
+});
 
 const LastCell = memo(function LastCell({ value }: { value?: string }) {
   const prev = useRef(value);
   const ref = useRef<HTMLTableCellElement>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+  }, []);
   useLayoutEffect(() => {
     const el = ref.current;
     if (el && prev.current && value && prev.current !== value) {
+      if (timerRef.current) clearTimeout(timerRef.current);
       el.classList.remove("flash-up", "flash-dn");
-      void el.offsetWidth;
       el.classList.add(Number(value) > Number(prev.current) ? "flash-up" : "flash-dn");
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        el.classList.remove("flash-up", "flash-dn");
+      }, 120);
     }
     prev.current = value;
   }, [value]);
-  return <td ref={ref} className="r">{px(value)}</td>;
+  return <td ref={ref} className="r watch-last">{px(value)}</td>;
 });
 
-function Watchlist() {
+const WatchlistRow = memo(function WatchlistRow({
+  row,
+  last,
+  pct,
+  selected,
+  sparkPoints,
+}: {
+  row: any;
+  last?: string;
+  pct: number | null;
+  selected: boolean;
+  sparkPoints: number[];
+}) {
+  const { base, market } = splitSymbolLabel(row.symbol);
+  const tipHeader = row.name && row.name.toUpperCase().includes(row.symbol.toUpperCase())
+    ? row.name
+    : row.name
+      ? `${row.symbol} · ${row.name}`
+      : row.symbol;
+  return (
+    <tr
+      className={`click ${selected ? "sel" : ""}`}
+      onClick={() => selectSymbol(row.symbol)}
+      data-tip={`${tipHeader}\n24h High: ${px(row.high24h)} · Low: ${px(row.low24h)}\nTurnover: $${usd(row.turnover24h)}`}
+    >
+      <td className="sym" title={row.symbol}>
+        <span className={market ? "sym-cell has-mkt" : "sym-cell"}>
+          <span className="sym-base">{base}</span>
+          {market && (
+            <span className={`mkt-badge ${market === "PERP" ? "perp" : "spot"}`}>
+              {market}
+            </span>
+          )}
+        </span>
+      </td>
+      <LastCell value={last} />
+      <td className={`r ${ud(pct)}`}>{sg(pct, 2, "%")}</td>
+      <td className="r" style={{ paddingRight: "4px" }} title="PIA 1h candle closes (up to 24 bars)">
+        {sparkPoints.length >= 2 ? <Sparkline vals={sparkPoints} w={40} h={14} /> : <span className="muted">—</span>}
+      </td>
+    </tr>
+  );
+});
+
+function Watchlist({ active = true }: { active?: boolean }) {
+  if (!active) return null;
+  return <WatchlistBody />;
+}
+
+function WatchlistBody() {
   const mon = useStore((s) => s.mon);
   const ticks = useStore((s) => s.ticks);
   const symbol = useStore((s) => s.symbol);
@@ -202,37 +262,22 @@ function Watchlist() {
       </thead>
       <tbody>
         {mon.rows.map((r: any) => {
-          const t = ticks[r.symbol];
-          const last = t?.last ?? r.last;
-          const pct = dailyChange(r.symbol, last);
-          const sparkPoints = r.spark?.length ? r.spark : (getSparkCloses(r.symbol) ?? []);
-          const { base, market } = splitSymbolLabel(r.symbol);
-          const tipHeader = r.name && r.name.toUpperCase().includes(r.symbol.toUpperCase())
-            ? r.name
-            : r.name
-              ? `${r.symbol} · ${r.name}`
-              : r.symbol;
+          const t = ticks[r.symbol] ?? ticks[String(r.symbol).toUpperCase()];
+          const last =
+            t?.last && (!r.receivedAtMs || (t.receivedAtMs ?? 0) >= r.receivedAtMs)
+              ? t.last
+              : (r.last ?? t?.last);
+          const pct = dailyChange(r.symbol, last) ?? t?.pct24h ?? r.pct24h ?? null;
+          const sparkPoints = r.spark?.length ? r.spark : (getSparkCloses(r.symbol) ?? EMPTY_SPARK);
           return (
-            <tr
+            <WatchlistRow
               key={r.symbol}
-              className={`click ${r.symbol === symbol ? "sel" : ""}`}
-              onClick={() => selectSymbol(r.symbol)}
-              data-tip={`${tipHeader}\n24h High: ${px(r.high24h)} · Low: ${px(r.low24h)}\nTurnover: $${usd(r.turnover24h)}`}
-            >
-              <td className="sym" title={r.symbol}>
-                <span className="sym-cell">
-                  <span className="sym-base">{base}</span>
-                  {market && (
-                    <span className={`mkt-badge ${market === "PERP" ? "perp" : "spot"}`}>
-                      {market}
-                    </span>
-                  )}
-                </span>
-              </td>
-              <LastCell value={last} />
-              <td className={`r ${ud(pct)}`}>{sg(pct, 2, "%")}</td>
-              <td className="r" style={{ paddingRight: "4px" }} title="PIA 1h candle closes (up to 24 bars)">{spark(sparkPoints, 40, 14) ?? <span className="muted">—</span>}</td>
-            </tr>
+              row={r}
+              last={last}
+              pct={pct}
+              selected={r.symbol === symbol}
+              sparkPoints={sparkPoints}
+            />
           );
         })}
       </tbody>
@@ -240,7 +285,12 @@ function Watchlist() {
   );
 }
 
-export function BookPanel() {
+export function BookPanel({ active = true }: { active?: boolean }) {
+  if (!active) return null;
+  return <BookPanelBody />;
+}
+
+function BookPanelBody() {
   const book = useStore((s) => s.book);
   const [now, setNow] = useState(Date.now());
   useLayoutEffect(() => {
@@ -372,16 +422,56 @@ export function NewsThumbnail({
   );
 }
 
-export function NewsFeedPanel() {
+export function NewsFeedPanel({ active = true }: { active?: boolean }) {
   const news = useStore((s) => s.news);
   const scope = useStore((s) => s.newsScope);
   const symbol = useStore((s) => s.symbol);
-  const headlines = (news?.headlines || []).filter((item: any) => scope === "all" || newsMatchesSymbol(item, symbol));
+  const [search, setSearch] = useState("");
+  if (!active) return null;
+  const activeQuery = search || news.query;
+  const headlines = (news?.headlines || []).filter(
+    (item) =>
+      (scope === "all" || newsMatchesSymbol(item, symbol)) &&
+      matchesNewsSearch(item, search),
+  );
+  const searchBar = (
+    <div className="monitor-news-search">
+      <input
+        type="search"
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            void loadNews({ q: search, source: news.source, limit: 100 });
+          }
+        }}
+        placeholder="Search wire (Enter = archive)…"
+        aria-label="Search Monitor news wire"
+      />
+      {activeQuery && (
+        <button
+          type="button"
+          className="mini"
+          onClick={() => {
+            setSearch("");
+            if (news.query) void loadNews({ q: "", source: news.source, limit: 100 });
+          }}
+        >
+          ✕
+        </button>
+      )}
+    </div>
+  );
 
   if (headlines.length === 0) {
     return (
-      <><NewsContextFilter /><div className="empty" style={{ padding: "40px 10px" }}>
-        {scope === "symbol" ? `No text matches for ${symbol ?? "the active symbol"} in the loaded headlines. Select ALL NEWS for broader context.` : "Fetching live institutional wire…"}
+      <><NewsContextFilter />{searchBar}<div className="empty" style={{ padding: "40px 10px" }}>
+        {search || news.query
+          ? "No headlines match this query. Press Enter to search server archive or clear."
+          : scope === "symbol"
+            ? `No text matches for ${symbol ?? "the active symbol"} in the loaded headlines. Select ALL NEWS for broader context.`
+            : "Fetching live institutional wire…"}
       </div></>
     );
   }
@@ -389,14 +479,15 @@ export function NewsFeedPanel() {
   return (
     <div className="news-feed">
       <NewsContextFilter />
+      {searchBar}
       {headlines.map((n: any) => {
         const published = n.published_at != null ? dt(n.published_at) : "Time unavailable";
         return (
-          <a
+          <button
             key={n.id}
-            href={n.url || undefined}
-            target="_blank"
-            rel="noreferrer"
+            type="button"
+            onClick={() => openNewsReader(n)}
+            style={{ width: "100%", borderTop: 0, borderLeft: 0, borderRight: 0, background: "transparent", textAlign: "left", font: "inherit" }}
             className="news-item"
             data-tip={`Source: ${n.source}\nPublished: ${published}`}
           >
@@ -414,9 +505,22 @@ export function NewsFeedPanel() {
               <h4 className="news-title">{n.title}</h4>
               {n.summary && <p className="news-summary">{n.summary}</p>}
             </div>
-          </a>
+          </button>
         );
       })}
+      {news.hasMore && headlines.length > 0 && (
+        <div className="news-load-more">
+          <span>{headlines.length} loaded</span>
+          <button
+            type="button"
+            className="mini"
+            disabled={news.loadingMore}
+            onClick={() => void loadMoreNews()}
+          >
+            {news.loadingMore ? "LOADING…" : "LOAD MORE"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -427,7 +531,12 @@ function tradeSize(size: number): string {
   return size.toFixed(8).replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1");
 }
 
-export function Tape() {
+export function Tape({ active = true }: { active?: boolean }) {
+  if (!active) return null;
+  return <TapeBody />;
+}
+
+function TapeBody() {
   const symbol = useStore((s) => s.symbol) || "—";
   const liveTape = useStore((s) => s.tape);
   const category = useStore((s) => s.ov?.settings?.symbolInfo?.[s.symbol || ""]?.category);

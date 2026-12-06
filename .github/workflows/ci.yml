@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Python runtime builder
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: TypeScript typecheck
+        run: bun run typecheck
+
+      - name: Frontend unit tests
+        run: bun test
+
+      - name: Frontend production build
+        run: bun run build
+
+      - name: Build Python market worker sidecar
+        run: bun run build:sidecar
+
+      - name: Stage lightweight Kronos runtime stub for compile check
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "src-tauri/resources/kronos-runtime" | Out-Null
+          Set-Content -Path "src-tauri/resources/kronos-runtime/.ci-stub" -Value "ci"
+
+      - name: Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Rust compiler check
+        run: cargo check --manifest-path src-tauri/Cargo.toml

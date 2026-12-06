@@ -306,7 +306,7 @@ const SettingsModalContent: React.FC = () => {
                 fontSize: 12,
                 padding: '6px 16px',
                 backgroundColor: THEME_TOKENS.colors.accent,
-                color: '#ffffff',
+                color: THEME_TOKENS.colors.onAccent,
                 borderRadius: 4,
                 fontWeight: 600
               }}

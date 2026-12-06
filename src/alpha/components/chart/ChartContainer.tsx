@@ -986,7 +986,7 @@ export const ChartContainer: React.FC = () => {
     if (!chart) return
 
     try {
-      const bgColor = theme === 'dark' ? '#0b0e14' : '#fdfcfa'
+      const bgColor = theme === 'dark' ? '#08090b' : '#fdfcfa'
       const dataUrl = chart.getConvertPictureUrl(true, 'png', bgColor)
       if (dataUrl) {
         useWorkspaceStore.getState().openSnapshotModal(dataUrl)

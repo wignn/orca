@@ -4,6 +4,20 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.0.0] - Unreleased
+
+### Added
+
+- Signed Tauri v2 in-app auto-updater checking public GitHub Releases (`wignn/orca-enterprise-releases`), with non-intrusive update notification banner, TopBar badge, and Settings diagnostic controls.
+- Automated CI verification and continuous release pipeline with semantic version bumps, annotated Git tags, Keep-a-Changelog updates, bundled Kronos CPU runtime packaging, and signed NSIS installers.
+- Native Discord Rich Presence integration (`Playing Orca`) showing active view, selected market, live price and 24h change, and small asset icon with automatic app-icon sync and privacy controls.
+- Native News Reader localization and translation drawer alongside expanded Maritime F8 vessel map coverage.
+
+### Fixed
+
+- Realtime market quote coalescing via standalone `RealtimeBroker` stream and generation counters, plus non-gated Fear & Greed sentiment fallback endpoints.
+- Watchlist `PERP` / `SPOT` badge alignment, contrast, and spacing.
+
 ## [2.0.1] - Unreleased
 
 ### Fixed

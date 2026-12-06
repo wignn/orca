@@ -80,6 +80,7 @@ type Snapshot = {
   quality: { gapCount: number; missingVolumeCount: number }
   inputState?: KronosInputState
 }
+const KRONOS_IDLE_RELEASE_MS = 180_000
 let running = false
 let pending: Snapshot | null = null
 let latest: Snapshot | null = null
@@ -88,6 +89,7 @@ let sequence = 0
 let unlisten: UnlistenFn | null = null
 let listenerSetup: Promise<void> | null = null
 let listenerEpoch = 0
+let idleReleaseTimer: ReturnType<typeof setTimeout> | null = null
 
 function sameChart(a: KronosChartIdentity | null, b: KronosChartIdentity | null): boolean {
   return a?.symbol === b?.symbol && a?.timeframe === b?.timeframe
@@ -99,6 +101,10 @@ function current(snapshot: Snapshot): boolean {
 }
 
 export function setActiveKronosChart(identity: KronosChartIdentity | null): void {
+  if (idleReleaseTimer) {
+    clearTimeout(idleReleaseTimer)
+    idleReleaseTimer = null
+  }
   const state = useKronosStore.getState()
   if (sameChart(state.identity, identity)) return
   pending = null
@@ -116,6 +122,12 @@ export function setActiveKronosChart(identity: KronosChartIdentity | null): void
     unlisten?.()
     unlisten = null
     listenerSetup = null
+    idleReleaseTimer = setTimeout(() => {
+      idleReleaseTimer = null
+      if (!useKronosStore.getState().identity && !running && isTauri()) {
+        void invoke('kronos_release_idle').catch(() => {})
+      }
+    }, KRONOS_IDLE_RELEASE_MS)
   }
 }
 

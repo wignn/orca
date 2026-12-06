@@ -4,6 +4,7 @@ import { getState, setState, useStore, type AuthProfile } from "../lib/store";
 import { selectSymbol } from "../lib/data";
 import { invoke } from "@tauri-apps/api/core";
 import { viewNavigation } from "../lib/view-navigation";
+import { NewsReaderModal } from "./NewsReaderModal";
 
 function Dialog({ className, children }: { className?: string; children: React.ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -42,6 +43,7 @@ export function Modals() {
   if (modal.kind === "keys") return <KeysModal />;
   if (modal.kind === "help") return <HelpModal />;
   if (modal.kind === "universe") return <UniverseModal />;
+  if (modal.kind === "news-reader" && modal.data) return <NewsReaderModal article={modal.data} />;
   return null;
 }
 
@@ -88,7 +90,7 @@ function HelpModal() {
   const rows: [string, string][] = [
     ["BTC · ETH · SOL · XAU · NAS100", "Switch chart, model signal, and book to target symbol"],
     ["1M · 5M · 15M · 1H · 4H", "Change candle resolution"],
-    [viewNavigation.map(({ command }) => command).join(" · "), "Navigate views (F1–F8)"],
+    [viewNavigation.map(({ command }) => command).join(" · "), "Navigate views (F1–F7)"],
     ["LOGIN", "Sign in with Google to ORCA Enterprise"],
     ["UNIV / SYMBOLS", "Choose active multi-asset universe"],
     ["DARK · LIGHT · SYSTEM", "Switch terminal color theme"],

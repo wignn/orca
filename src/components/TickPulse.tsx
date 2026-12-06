@@ -4,7 +4,12 @@ import { px } from "../lib/format";
 
 const WINDOW_MS = 30_000;
 
-export function TickPulse() {
+export function TickPulse({ active = true }: { active?: boolean }) {
+  if (!active) return null;
+  return <TickPulseBody />;
+}
+
+function TickPulseBody() {
   const symbol = useStore((s) => s.symbol);
   const history = useStore((s) => s.tickHistory);
   const connected = useStore((s) => s.socket.connected);

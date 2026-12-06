@@ -356,7 +356,7 @@ export const ControlPanelView: React.FC = () => {
               padding: '5px 12px',
               borderRadius: 4,
               backgroundColor: THEME_TOKENS.colors.accent,
-              color: '#ffffff',
+              color: THEME_TOKENS.colors.onAccent,
               border: 'none',
               fontSize: 11,
               fontWeight: 600,

@@ -6,6 +6,9 @@
 
 import { PiaClient } from '@piaa/sdk'
 import { canonicalInstrument } from '../../lib/instrument-routing'
+import { invoke } from '@tauri-apps/api/core'
+import { decodeNewsEntities } from '../../lib/news-reader'
+import { lruGet, lruSet } from '../../lib/lru'
 import type { MarketPrice, Candle } from '@piaa/sdk'
 import { TIMEFRAMES } from '@shared/types'
 import { decodeMeasurements, mergeMeasurements } from './volume-measurement'
@@ -160,9 +163,11 @@ export class PiaProvider {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectAttempts = 0
   private lastActivityAt = 0
+  private useNativeRealtime: boolean
 
-  constructor(credManager: CredentialManager) {
+  constructor(credManager: CredentialManager, options?: { useNativeRealtime?: boolean }) {
     this.credManager = credManager
+    this.useNativeRealtime = Boolean(options?.useNativeRealtime)
     this.initializeClient()
   }
 
@@ -205,11 +210,16 @@ export class PiaProvider {
         debug: false
       })
 
-      this.setupRealtimeListeners()
       this.lastLatencyCheck = Date.now()
-      this.client.realtime.connect()
-      this.startWatchdog()
-      this.setConnectionState({ status: 'connecting' })
+      if (this.useNativeRealtime) {
+        // Desktop runtime reuses the native Rust WebSocket transport rather than opening a duplicate socket.
+        this.setConnectionState({ status: 'connecting' })
+      } else {
+        this.setupRealtimeListeners()
+        this.client.realtime.connect()
+        this.startWatchdog()
+        this.setConnectionState({ status: 'connecting' })
+      }
       this.refreshSymbolsCatalog().catch((err) => {
         console.warn('Initial refreshSymbolsCatalog error:', err)
       })
@@ -221,6 +231,11 @@ export class PiaProvider {
   }
 
   public reconnectRealtime(reason = 'manual'): void {
+    if (this.useNativeRealtime) {
+      this.lastActivityAt = Date.now()
+      this.setConnectionState({ status: 'reconnecting' })
+      return
+    }
     if (!this.client || this.reconnectTimer) return
     console.info(`[PiaProvider] Reconnecting realtime connection (reason: ${reason})...`)
     this.lastActivityAt = Date.now()
@@ -416,6 +431,35 @@ export class PiaProvider {
     this.broadcast(IPC_CHANNELS.MARKET_ON_CONNECTION_STATE, state)
   }
 
+  public setNativeConnectionState(state: ConnectionState): void {
+    this.lastActivityAt = Date.now()
+    if (state.status === 'connected') {
+      const latency = Date.now() - this.lastLatencyCheck
+      this.setConnectionState({
+        ...state,
+        latencyMs: state.latencyMs ?? (latency > 0 && latency < 5000 ? latency : 35),
+        lastHeartbeat: state.lastHeartbeat ?? Date.now()
+      })
+      return
+    }
+    if (state.status === 'disconnected') {
+      this.liveQuoteSymbols.clear()
+    }
+    this.setConnectionState(state)
+  }
+
+  public ingestNativeEvent(payload: unknown): void {
+    const realtimeNews = this.extractRealtimeNews(payload)
+    if (realtimeNews.length > 0) {
+      this.broadcast(IPC_CHANNELS.NEWS_ON_UPDATE, realtimeNews)
+    }
+  }
+
+  public getSubscriptionCount(symbol: string): number {
+    const clean = symbol?.trim().toUpperCase()
+    return clean ? (this.subscriptionCounts.get(clean) || 0) : 0
+  }
+
   public on(channel: string, listener: (data: any) => void): () => void {
     if (!this.listeners.has(channel)) {
       this.listeners.set(channel, new Set())
@@ -511,7 +555,7 @@ export class PiaProvider {
       : rawValue.received_at ? Date.parse(rawValue.received_at) : receivedAt
     if (ts < 1e11) ts *= 1000
     if (!Number.isSafeInteger(ts) || ts <= 0 || ts > receivedAt + 5000) return null
-    const previous = this.latestQuotes.get(cleanSymbol)
+    const previous = lruGet(this.latestQuotes, cleanSymbol)
     const receiptTime = live && rawValue.provider_source === 'ctrader_fix' &&
       timestampEstimated && typeof rawValue.received_at === 'string' && rawValue.received_at.length > 0
     // A delayed REST/snapshot response must not overwrite this socket's live quote.
@@ -538,11 +582,11 @@ export class PiaProvider {
       change24h = (price * change24hPercent) / 100
     } else {
       const dayClose = getDayClose(cleanSymbol)
-      const cached = this.dayOpenCache.get(cleanSymbol)
+      const cached = lruGet(this.dayOpenCache, cleanSymbol)
       let baseline: number | undefined = dayClose ?? (cached && cached.open > 0 ? cached.open : undefined)
 
       if (baseline === undefined) {
-        baseline = this.sessionBaselinePrices.get(cleanSymbol)
+        baseline = lruGet(this.sessionBaselinePrices, cleanSymbol)
       }
 
       if (baseline !== undefined && baseline > 0) {
@@ -579,7 +623,7 @@ export class PiaProvider {
       low24h: raw.low_24h !== undefined ? Number(raw.low_24h) : undefined
     }
 
-    this.latestQuotes.set(cleanSymbol, quote)
+    lruSet(this.latestQuotes, cleanSymbol, quote, 1000)
     if (live) this.liveQuoteSymbols.add(cleanSymbol)
     return quote
   }
@@ -587,34 +631,99 @@ export class PiaProvider {
   /**
    * Directly ingest native market tick from Tauri 2 Typed Channel
    */
-  public pushNativeTick(tick: { s: string; p: number; t: number; v?: number; d?: number }): void {
-    if (!tick.s || typeof tick.p !== 'number') return
+  public pushNativeTick(tick: {
+    s: string
+    p: number
+    t: number
+    v?: number
+    d?: number
+    bid?: number
+    ask?: number
+    vol24?: number
+    chg24?: number
+    hi24?: number
+    lo24?: number
+    src?: string
+    vbasis?: string
+    recv?: string
+    live?: boolean
+  }): void {
+    if (!tick.s || typeof tick.p !== 'number' || !Number.isFinite(tick.p) || tick.p <= 0) return
     const cleanSymbol = tick.s.trim().toUpperCase()
-    const existing = this.latestQuotes.get(cleanSymbol)
+    const isLive = tick.live !== false
+    if (!isLive && this.liveQuoteSymbols.has(cleanSymbol)) return
 
-    const dayClose = getDayClose(cleanSymbol)
-    const cached = this.dayOpenCache.get(cleanSymbol)
-    const baseline = dayClose ?? (cached && cached.open > 0 ? cached.open : undefined) ?? this.sessionBaselinePrices.get(cleanSymbol)
+    const existing = lruGet(this.latestQuotes, cleanSymbol)
+    const receivedAt = Date.now()
+    const ts = tick.t || existing?.timestamp || receivedAt
 
     let change24h = existing?.change24h
     let change24hPercent = existing?.change24hPercent
 
-    if (baseline !== undefined && baseline > 0) {
-      change24h = tick.p - baseline
-      change24hPercent = ((tick.p - baseline) / baseline) * 100
+    if (typeof tick.chg24 === 'number' && Number.isFinite(tick.chg24)) {
+      change24hPercent = tick.chg24
+      change24h = (tick.p * change24hPercent) / 100
+    } else {
+      const dayClose = getDayClose(cleanSymbol)
+      const cached = lruGet(this.dayOpenCache, cleanSymbol)
+      const baseline =
+        dayClose ??
+        (cached && cached.open > 0 ? cached.open : undefined) ??
+        lruGet(this.sessionBaselinePrices, cleanSymbol)
+
+      if (baseline !== undefined && baseline > 0) {
+        change24h = tick.p - baseline
+        change24hPercent = ((tick.p - baseline) / baseline) * 100
+      } else {
+        requestDailyChange([cleanSymbol])
+      }
     }
+
+    const volumeType = tick.vbasis
+      ? (tick.vbasis === 'trade'
+          ? 'exchange'
+          : tick.vbasis === 'unavailable' || tick.src === 'ctrader_fix'
+            ? 'unavailable'
+            : 'tick')
+      : existing?.volumeType
+    const volumeAvailable = tick.vbasis
+      ? tick.vbasis === 'trade' && typeof tick.v === 'number' && Number.isFinite(tick.v)
+      : existing?.volumeAvailable
+    const timestampBasis =
+      isLive && tick.src === 'ctrader_fix' && typeof tick.recv === 'string' && tick.recv.length > 0
+        ? ('receipt' as const)
+        : existing?.timestampBasis
 
     const quote: PriceQuote = {
       ...existing,
       symbol: cleanSymbol,
       price: tick.p,
+      bid: typeof tick.bid === 'number' && Number.isFinite(tick.bid) ? tick.bid : existing?.bid,
+      ask: typeof tick.ask === 'number' && Number.isFinite(tick.ask) ? tick.ask : existing?.ask,
+      volume24h: typeof tick.vol24 === 'number' && Number.isFinite(tick.vol24) ? tick.vol24 : existing?.volume24h,
+      high24h: typeof tick.hi24 === 'number' && Number.isFinite(tick.hi24) ? tick.hi24 : existing?.high24h,
+      low24h: typeof tick.lo24 === 'number' && Number.isFinite(tick.lo24) ? tick.lo24 : existing?.low24h,
+      volumeType,
+      volumeAvailable,
+      timestampBasis,
       change24h,
       change24hPercent,
-      timestamp: tick.t || existing?.timestamp || Date.now(),
-      receivedAt: tick.t || Date.now(),
+      timestamp: ts,
+      receivedAt,
       timestampEstimated: false
     }
-    this.latestQuotes.set(cleanSymbol, quote)
+    lruSet(this.latestQuotes, cleanSymbol, quote, 1000)
+    if (isLive) {
+      this.liveQuoteSymbols.add(cleanSymbol)
+      this.lastActivityAt = receivedAt
+      if (this.connectionState.status !== 'connected') {
+        this.setConnectionState({
+          status: 'connected',
+          latencyMs: this.connectionState.latencyMs ?? 35,
+          lastHeartbeat: receivedAt
+        })
+      }
+    }
     this.broadcast(IPC_CHANNELS.MARKET_ON_PRICE_UPDATE, quote)
   }
 
@@ -777,7 +886,7 @@ export class PiaProvider {
             if (!item.symbol) continue
             const quote = this.normalizeMarketPrice(item)
             if (quote) {
-              this.latestQuotes.set(quote.symbol, quote)
+              lruSet(this.latestQuotes, quote.symbol, quote, 1000)
             }
             const price = Number(item.price)
             const known = getKnownInstrument(item.symbol)
@@ -919,7 +1028,7 @@ export class PiaProvider {
         ? Math.min(params.limit ?? 300, 300)
         : Math.min(params.limit ?? 300, 1000)
     const cacheKey = `${cleanSymbol}:${params.timeframe}:${effectiveLimit}:${params.from ?? ''}:${params.to ?? 'latest'}:${params.measurement ?? 'legacy'}:${params.providerSource ?? ''}`
-    const cached = this.candleCache.get(cacheKey)
+    const cached = lruGet(this.candleCache, cacheKey)
     // ponytail: memory cache 120s for active candles (instant 0ms chart switches). Live ticks update via WebSocket.
     const ttl = params.to ? 600_000 : 120_000
     if (cached && Date.now() - cached.cachedAt < ttl) {
@@ -960,7 +1069,7 @@ export class PiaProvider {
             })
             const m15Bars = this.aggregate15mBars(fiveMinBars)
             if (m15Bars.length > 0) {
-              this.candleCache.set(cacheKey, { bars: m15Bars, cachedAt: Date.now() })
+              lruSet(this.candleCache, cacheKey, { bars: m15Bars, cachedAt: Date.now() }, 120)
               return m15Bars
             }
           } catch {}
@@ -975,7 +1084,7 @@ export class PiaProvider {
           })
           const weeklyBars = this.aggregateWeeklyBars(dailyBars)
           if (weeklyBars.length > 0) {
-            this.candleCache.set(cacheKey, { bars: weeklyBars, cachedAt: Date.now() })
+            lruSet(this.candleCache, cacheKey, { bars: weeklyBars, cachedAt: Date.now() }, 120)
           }
           return weeklyBars
         }
@@ -997,7 +1106,7 @@ export class PiaProvider {
             })
             const m15Bars = this.aggregate15mBars(fiveMinBars)
             if (m15Bars.length > 0) {
-              this.candleCache.set(cacheKey, { bars: m15Bars, cachedAt: Date.now() })
+              lruSet(this.candleCache, cacheKey, { bars: m15Bars, cachedAt: Date.now() }, 120)
               return m15Bars
             }
           } catch {}
@@ -1012,7 +1121,7 @@ export class PiaProvider {
           })
           const weeklyBars = this.aggregateWeeklyBars(dailyBars)
           if (weeklyBars.length > 0) {
-            this.candleCache.set(cacheKey, { bars: weeklyBars, cachedAt: Date.now() })
+            lruSet(this.candleCache, cacheKey, { bars: weeklyBars, cachedAt: Date.now() }, 120)
           }
           return weeklyBars
         }
@@ -1045,11 +1154,7 @@ export class PiaProvider {
 
       bars.sort((a, b) => a.timestamp - b.timestamp)
       if (bars.length > 0) {
-        this.candleCache.set(cacheKey, { bars, cachedAt: Date.now() })
-        if (this.candleCache.size > 150) {
-          const firstKey = this.candleCache.keys().next().value
-          if (firstKey) this.candleCache.delete(firstKey)
-        }
+        lruSet(this.candleCache, cacheKey, { bars, cachedAt: Date.now() }, 120)
       }
       return bars
     } catch (err) {
@@ -1152,7 +1257,7 @@ export class PiaProvider {
     const current = this.subscriptionCounts.get(clean) || 0
     this.subscriptionCounts.set(clean, current + 1)
 
-    if (this.client) {
+    if (!this.useNativeRealtime && this.client) {
       const state = this.client.realtime.getState()
       if (state === 'AUTHENTICATED' || state === 'CONNECTING' || state === 'AUTHENTICATING') {
         if (current === 0) {
@@ -1177,7 +1282,7 @@ export class PiaProvider {
     const current = this.subscriptionCounts.get(clean) || 0
     if (current <= 1) {
       this.subscriptionCounts.delete(clean)
-      if (this.client) {
+      if (!this.useNativeRealtime && this.client) {
         this.client.realtime.unsubscribe(clean)
       }
     } else {
@@ -1245,7 +1350,32 @@ export class PiaProvider {
     }
   }
 
-  public async getNews(params?: { category?: string; limit?: number }): Promise<NewsArticle[]> {
+  public async getNews(params?: { category?: string; q?: string; source?: string; offset?: number; limit?: number }): Promise<NewsArticle[]> {
+    const isTauri =
+      typeof window !== 'undefined' &&
+      Boolean((window as unknown as Record<string, unknown>).__TAURI_INTERNALS__)
+    if (isTauri) {
+      try {
+        const res = (await invoke('pia_get_news', {
+          limit: params?.limit ?? 100,
+          offset: params?.offset ?? 0,
+          q: params?.q?.trim() || undefined,
+          source: params?.source?.trim() || undefined,
+          category: params?.category === 'all' ? undefined : params?.category
+        })) as { items?: Record<string, unknown>[] } | null
+        if (res && Array.isArray(res.items)) {
+          return res.items.map((item, idx) =>
+            this.normalizeNewsArticle(
+              item,
+              `news-${idx}-${String(item?.published_at || item?.title || idx)}`
+            )
+          )
+        }
+      } catch (nativeErr) {
+        console.warn('[PiaProvider] native pia_get_news fallback:', this.formatProviderError(nativeErr))
+      }
+    }
+    if (params?.q || params?.source) return []
     if (!this.client) {
       if (params?.category && params.category !== 'all') {
         return DEFAULT_MARKET_NEWS.filter(
@@ -1538,12 +1668,32 @@ export class PiaProvider {
 
     return {
       id,
-      title,
-      summary,
+      title: decodeNewsEntities(title),
+      summary: decodeNewsEntities(summary),
+      content:
+        decodeNewsEntities(
+          typeof raw.content === 'string'
+            ? raw.content
+            : typeof raw.original_content === 'string'
+              ? raw.original_content
+              : ''
+        ) || undefined,
       url,
       source,
       publishedAt,
       category: typeof raw.category === 'string' ? raw.category : undefined,
+      sentiment: typeof raw.sentiment === 'string' ? raw.sentiment : undefined,
+      impactLevel: typeof raw.impact_level === 'string' ? raw.impact_level : undefined,
+      symbols: Array.isArray(raw.symbols)
+        ? raw.symbols
+            .filter((s: unknown): s is string => typeof s === 'string' && Boolean(s.trim()))
+            .map((s: string) => s.trim().toUpperCase())
+        : typeof raw.currency_pairs === 'string'
+          ? raw.currency_pairs
+              .split(',')
+              .map((s: string) => s.trim().toUpperCase())
+              .filter(Boolean)
+          : undefined,
       imageUrl
     }
   }

@@ -10,12 +10,17 @@ export interface FetchNewsOptions {
   silent?: boolean
   replace?: boolean
   notify?: boolean
+  append?: boolean
+  offset?: number
 }
 
 interface NewsState {
   articles: NewsArticle[]
   isLoading: boolean
+  isLoadingMore: boolean
+  hasMore: boolean
   category: string | undefined
+  searchQuery: string
   lastUpdatedAt: number | null
   notifications: NewsArticle[]
   notificationStartedAt: number | null
@@ -26,13 +31,15 @@ interface NewsState {
   selectNotification: (id: string) => void
   recordIncomingNews: (incoming: NewsArticle[], notify: boolean) => void
   fetchNews: (options?: FetchNewsOptions) => Promise<void>
+  loadMore: () => Promise<void>
   setCategory: (category: string | undefined) => void
+  setSearchQuery: (q: string) => void
   ingestRealtimeNews: (incoming: NewsArticle | NewsArticle[]) => void
   startRealtimeSync: (intervalMs?: number) => () => void
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 15_000
-const MAX_STORED_ARTICLES = 60
+const MAX_STORED_ARTICLES = 1000
 
 function isSampleArticle(article: NewsArticle): boolean {
   return typeof article.id === 'string' && article.id.startsWith('news-sample-')
@@ -96,7 +103,10 @@ let visibilityHandler: (() => void) | null = null
 export const useNewsStore = create<NewsState>((set, get) => ({
   articles: [],
   isLoading: false,
+  isLoadingMore: false,
+  hasMore: true,
   category: undefined,
+  searchQuery: '',
   lastUpdatedAt: null,
   notifications: [],
   notificationStartedAt: null,
@@ -138,26 +148,36 @@ export const useNewsStore = create<NewsState>((set, get) => ({
   fetchNews: async (options?: FetchNewsOptions) => {
     const silent = Boolean(options?.silent)
     const replace = Boolean(options?.replace)
+    const append = Boolean(options?.append)
+    const offset = Math.max(0, options?.offset ?? 0)
+    const limit = 100
     const activeCategory = get().category
+    const activeSearch = get().searchQuery.trim()
     const generation = syncGeneration
 
     if (!silent) {
-      set({ isLoading: true })
+      set({ isLoading: !append, isLoadingMore: append })
+    } else if (append) {
+      set({ isLoadingMore: true })
     }
 
     try {
       const newsApi = window.api?.news
       if (!newsApi) {
-        if (!silent) set({ isLoading: false })
+        if (!silent) set({ isLoading: false, isLoadingMore: false })
         return
       }
 
       const [feedResult, latestResult] = await Promise.allSettled([
         newsApi.get({
           category: activeCategory,
-          limit: 30
+          q: activeSearch || undefined,
+          offset,
+          limit
         }),
-        typeof newsApi.getLatest === 'function' ? newsApi.getLatest() : Promise.resolve([])
+        !append && !activeSearch && typeof newsApi.getLatest === 'function'
+          ? newsApi.getLatest()
+          : Promise.resolve([])
       ])
 
       const feedItems =
@@ -172,32 +192,48 @@ export const useNewsStore = create<NewsState>((set, get) => ({
       get().recordIncomingNews(mergeNewsArticles(feedItems, allLatestItems), options?.notify ?? activeSyncConsumers > 0)
       const latestItems = allLatestItems.filter((item) => matchesCategoryFilter(item, activeCategory))
 
-      // Guard against stale response if category changed while request was in flight
-      if (get().category !== activeCategory) {
+      // Guard against stale response if category or query changed while request was in flight
+      if (get().category !== activeCategory || get().searchQuery.trim() !== activeSearch) {
         return
       }
 
-      const incoming = mergeNewsArticles(feedItems, latestItems)
+      const incoming = mergeNewsArticles(feedItems, latestItems, MAX_STORED_ARTICLES)
       const baseArticles = replace ? [] : get().articles
       const merged =
-        incoming.length > 0 ? mergeNewsArticles(baseArticles, incoming) : baseArticles
+        incoming.length > 0 ? mergeNewsArticles(baseArticles, incoming, MAX_STORED_ARTICLES) : baseArticles
+      const grew = merged.length > baseArticles.length
+      const hasMore = append
+        ? grew && feedItems.length >= limit && merged.length < MAX_STORED_ARTICLES
+        : feedItems.length >= limit
 
       set({
         articles: merged,
         isLoading: false,
+        isLoadingMore: false,
+        hasMore,
         lastUpdatedAt: Date.now()
       })
     } catch (err) {
       console.error('Failed to fetch news:', err)
-      if (!silent) {
-        set({ isLoading: false })
+      if (!silent || append) {
+        set({ isLoading: false, isLoadingMore: false })
       }
     }
   },
 
+  loadMore: async () => {
+    const state = get()
+    if (state.isLoading || state.isLoadingMore || !state.hasMore) return
+    await state.fetchNews({ append: true, offset: state.articles.length, silent: true, notify: false })
+  },
+
   setCategory: (cat) => {
-    set({ category: cat, selectedArticle: null })
+    set({ category: cat, selectedArticle: null, hasMore: true })
     void get().fetchNews({ replace: true })
+  },
+
+  setSearchQuery: (q) => {
+    set({ searchQuery: q, selectedArticle: null, hasMore: true })
   },
 
   ingestRealtimeNews: (incoming) => {

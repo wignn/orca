@@ -71,7 +71,12 @@ const PRESET_MAP = new Map<string, HeatmapItem>(
   ALL_HEATMAP_PRESETS.map((item) => [item.symbol.toUpperCase(), item])
 );
 
-export function GlobalMarketHeatmap() {
+export function GlobalMarketHeatmap({ active = true }: { active?: boolean }) {
+  if (!active) return null;
+  return <GlobalMarketHeatmapBody />;
+}
+
+function GlobalMarketHeatmapBody() {
   const containerRef = useRef<HTMLDivElement>(null);
   const { resolved: theme } = useTheme();
   const [dimensions, setDimensions] = useState({ width: 380, height: 260 });
@@ -180,10 +185,18 @@ export function GlobalMarketHeatmap() {
   useDailyChanges(visibleSymbols);
 
   useEffect(() => {
-    if (visibleSymbols.length > 0 && typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__)) {
-      invoke('pia_subscribe_symbols', { symbols: visibleSymbols }).catch(() => {});
+    if (typeof window === 'undefined' || !Boolean((window as any).__TAURI_INTERNALS__)) return;
+    if (visibleSymbols.length > 0) {
+      invoke('pia_subscribe_symbols', { symbols: visibleSymbols, scope: 'monitor_heatmap', active: false }).catch(() => {});
     }
   }, [visibleSymbols]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !Boolean((window as any).__TAURI_INTERNALS__)) return;
+    return () => {
+      invoke('pia_subscribe_symbols', { symbols: [], scope: 'monitor_heatmap', active: false }).catch(() => {});
+    };
+  }, []);
 
   const monitorRowsBySymbol = useMemo(() => new Map<string, any>(
     (mon?.rows || []).map((row: any) => [row.symbol, row])

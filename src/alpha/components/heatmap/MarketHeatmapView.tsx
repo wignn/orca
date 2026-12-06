@@ -258,15 +258,40 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
     return items.sort((a, b) => (b.marketCap ?? b.value ?? 0) - (a.marketCap ?? a.value ?? 0) || a.symbol.localeCompare(b.symbol))
   }, [processedItems, searchQuery, focusedGroup])
 
-  useDailyChanges(filteredItems.slice(0, 60).map((item) => item.symbol))
+  const visibleSymbolKey = useMemo(
+    () => filteredItems.slice(0, 80).map((i) => i.symbol).join(','),
+    [filteredItems]
+  )
+  const visibleSymbols = useMemo(
+    () => (visibleSymbolKey ? visibleSymbolKey.split(',') : []),
+    [visibleSymbolKey]
+  )
+  const dailyChangeSymbols = useMemo(() => visibleSymbols.slice(0, 60), [visibleSymbols])
 
-  // Dynamically subscribe to visible instruments for native realtime ticks
+  useDailyChanges(dailyChangeSymbols)
+
+  // Dynamically subscribe to visible instruments for native realtime ticks without flooding on tick updates
   useEffect(() => {
-    const syms = filteredItems.slice(0, 80).map((i) => i.symbol)
-    if (syms.length > 0 && typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__)) {
-      invoke('pia_subscribe_symbols', { symbols: syms }).catch(() => {})
+    const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__)
+    if (!isTauri) return
+    invoke('pia_subscribe_symbols', {
+      symbols: visibleSymbols,
+      scope: 'alpha_heatmap',
+      active: false
+    }).catch(() => {})
+  }, [visibleSymbols])
+
+  useEffect(() => {
+    const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__)
+    if (!isTauri) return
+    return () => {
+      invoke('pia_subscribe_symbols', {
+        symbols: [],
+        scope: 'alpha_heatmap',
+        active: false
+      }).catch(() => {})
     }
-  }, [filteredItems])
+  }, [])
 
   const changeFor = (symbol: string): number | null => {
     const quote = livePrices[symbol]
@@ -419,7 +444,7 @@ export const MarketHeatmapView: React.FC<{ onSelectSymbol?: (symbol: string) => 
                   }}
                   style={{
                     backgroundColor: active ? THEME_TOKENS.colors.accent : 'transparent',
-                    color: active ? '#ffffff' : THEME_TOKENS.colors.textSecondary,
+                    color: active ? THEME_TOKENS.colors.onAccent : THEME_TOKENS.colors.textSecondary,
                     border: 'none',
                     borderRadius: 4,
                     padding: '4px 10px',

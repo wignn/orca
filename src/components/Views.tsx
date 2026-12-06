@@ -1,10 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ExternalLink, Globe, Search, X } from "lucide-react";
 import { dt } from "../lib/format";
-import { useStore } from "../lib/store";
+import { loadMoreNews, loadNews, loadNewsSources, openNewsReader } from "../lib/data";
+import { setState, useStore } from "../lib/store";
 import { NewsThumbnail } from "./Monitor";
 import { SocialFeedPanel } from "./SocialFeed";
 import { NewsContextFilter } from "./NewsContextFilter";
 import { newsMatchesSymbol } from "../lib/news-context";
+import {
+  SUPPORTED_LANGUAGES,
+  detectUserLocale,
+  formatArticleContent,
+  getLocalePreference,
+  languageDisplayName,
+  matchesNewsSearch,
+  setLocalePreference,
+  subscribeNewsLocalePrefs,
+  type DetectedLocale,
+} from "../lib/news-reader";
 import { getLogs, clearLogs, subscribeLogs, type LogEntry, type LogCategory, type LogLevel } from "../lib/logger";
 
 export function EvalView() {
@@ -22,31 +35,253 @@ export function TradesView() {
 }
 
 export function NewsView() {
-  const loadedHeadlines = useStore((s) => s.news.headlines);
+  const news = useStore((s) => s.news);
   const scope = useStore((s) => s.newsScope);
   const symbol = useStore((s) => s.symbol);
-  const headlines = loadedHeadlines.filter((item: any) => scope === "all" || newsMatchesSymbol(item, symbol));
-  return <main className="view on news-view">
-    <div className="news-view-heading">
-      <div><h1>News & market conversation</h1><p>Headlines and posts, side by side.</p></div>
-      <span className="news-view-count">{headlines.length} headlines</span>
-    </div>
-    <NewsContextFilter />
-    <div className="news-columns">
-      <section className="pnl news-view-panel news-wire" aria-label="News wire">
-        <div className="ph"><span className="code">NEWS</span>News wire<span className="ph-r">LATEST FIRST</span></div>
-        <div className="pb scroll news-feed">
-          {!headlines.length && <div className="empty">{scope === "symbol" ? `No text matches for ${symbol ?? "the active symbol"} in the loaded headlines. Select ALL NEWS for broader context.` : "No headlines available. Check the news connection."}</div>}
-          {headlines.map((n: any, index: number) => <a className="news-item" key={`${n.id ?? n.url ?? "headline"}-${index}`} href={n.url || undefined} target="_blank" rel="noopener noreferrer">
-            <NewsThumbnail url={n.media_url} source={n.source} title={n.title} />
-            <div className="news-content"><div className="news-meta"><span className="news-source">{n.source}</span><span className="news-time">{n.published_at == null ? "—" : dt(n.published_at)}</span></div>
-              <h2 className="news-title">{n.title}</h2>{n.summary && <p className="news-summary">{n.summary}</p>}</div>
-          </a>)}
+
+  const [searchInput, setSearchInput] = useState<string>(() => news.query);
+  const [quickFilter, setQuickFilter] = useState<"all" | "high" | "full">("all");
+  const [detectedLocale, setDetectedLocale] = useState<DetectedLocale | null>(null);
+  const [localePref, setLocalePrefState] = useState<string>(() => getLocalePreference());
+
+  useEffect(() => {
+    setSearchInput(news.query);
+  }, [news.query]);
+
+  useEffect(() => {
+    void loadNewsSources();
+    let active = true;
+    void detectUserLocale(false).then((loc) => {
+      if (active) setDetectedLocale(loc);
+    });
+    const unsub = subscribeNewsLocalePrefs(() => setLocalePrefState(getLocalePreference()));
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (searchInput === news.query) return;
+    const timer = setTimeout(() => {
+      void loadNews({ q: searchInput, source: news.source, limit: 100 });
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [searchInput, news.query, news.source]);
+
+  const headlines = useMemo(() => {
+    return news.headlines.filter((item) => {
+      if (scope === "symbol" && !newsMatchesSymbol(item, symbol)) return false;
+      if (quickFilter === "high" && item.impact !== "HIGH" && item.impact !== "CRITICAL") return false;
+      if (quickFilter === "full" && !formatArticleContent(item).hasFullBody) return false;
+      if (!matchesNewsSearch(item, searchInput)) return false;
+      return true;
+    });
+  }, [news.headlines, scope, symbol, quickFilter, searchInput]);
+
+  const activeRegionLabel = detectedLocale
+    ? `${detectedLocale.countryCode} · ${languageDisplayName(detectedLocale.languageCode)}`
+    : "Detecting IP…";
+
+  return (
+    <main className="view on news-view">
+      <div className="news-view-heading">
+        <div>
+          <h1>News & market conversation</h1>
+          <p>Search full news archive, read full scraped articles, or translate to your local region.</p>
         </div>
-      </section>
-      <section className="pnl news-view-panel news-social" aria-label="X posts"><SocialFeedPanel /></section>
-    </div>
-  </main>;
+        <span className="news-view-count">
+          {headlines.length}
+          {news.total && news.total > headlines.length ? ` of ${news.total.toLocaleString()}` : ""} headlines
+        </span>
+      </div>
+
+      <div className="news-toolbar" role="search" aria-label="News archive search and filters">
+        <div className="news-search-wrap">
+          <Search size={13} aria-hidden="true" style={{ color: "var(--muted)", flexShrink: 0 }} />
+          <input
+            type="search"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void loadNews({ q: searchInput, source: news.source, limit: 100 });
+              }
+            }}
+            placeholder="Search all news (headline, body, source, ticker)…"
+            aria-label="Search all news"
+          />
+          {searchInput && (
+            <button
+              type="button"
+              className="news-search-clear"
+              aria-label="Clear news search"
+              onClick={() => {
+                setSearchInput("");
+                void loadNews({ q: "", source: news.source, limit: 100 });
+              }}
+            >
+              <X size={12} />
+            </button>
+          )}
+        </div>
+
+        <select
+          className="news-source-select"
+          aria-label="Filter by news source"
+          value={news.source}
+          onChange={(e) => {
+            void loadNews({ q: searchInput, source: e.target.value, limit: 100 });
+          }}
+        >
+          <option value="">All Sources</option>
+          {news.sources.map((src) => (
+            <option key={src} value={src}>
+              {src}
+            </option>
+          ))}
+        </select>
+
+        <div className="news-filter-pills" role="group" aria-label="Quick article filters">
+          <button
+            type="button"
+            className={`news-context-option`}
+            aria-pressed={quickFilter === "all"}
+            onClick={() => setQuickFilter("all")}
+          >
+            ALL
+          </button>
+          <button
+            type="button"
+            className="news-context-option"
+            aria-pressed={quickFilter === "high"}
+            onClick={() => setQuickFilter("high")}
+          >
+            HIGH IMPACT
+          </button>
+          <button
+            type="button"
+            className="news-context-option"
+            aria-pressed={quickFilter === "full"}
+            onClick={() => setQuickFilter("full")}
+          >
+            FULL TEXT
+          </button>
+        </div>
+
+        <label className="news-region-select" title="Translation target language (Auto uses IP geolocation)">
+          <Globe size={13} aria-hidden="true" />
+          <select
+            aria-label="Preferred news translation language"
+            value={localePref}
+            onChange={(e) => {
+              setLocalePreference(e.target.value);
+              setLocalePrefState(e.target.value);
+            }}
+          >
+            <option value="auto">Auto ({activeRegionLabel})</option>
+            {SUPPORTED_LANGUAGES.map((lang) => (
+              <option key={lang.code} value={lang.code}>
+                {lang.nativeName}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <NewsContextFilter />
+
+      <div className="news-columns">
+        <section className="pnl news-view-panel news-wire" aria-label="News wire">
+          <div className="ph">
+            <span className="code">NEWS</span>News wire
+            <span className="ph-r">
+              {news.loading ? "SEARCHING ARCHIVE…" : "CLICK TO READ & TRANSLATE"}
+            </span>
+          </div>
+          <div className="pb scroll news-feed">
+            {!headlines.length && !news.loading && (
+              <div className="empty">
+                {scope === "symbol"
+                  ? `No text matches for ${symbol ?? "the active symbol"} in the matching headlines. Select ALL NEWS for broader context.`
+                  : searchInput || news.source
+                    ? "No news articles match this search/filter. Try broader keywords or clear the source filter."
+                    : "No headlines available. Check the news connection."}
+              </div>
+            )}
+            {headlines.map((n, index) => {
+              const safeUrl = /^https?:\/\//i.test(n.url || "") ? n.url : "";
+              const hasFull = formatArticleContent(n).hasFullBody;
+              return (
+                <article className="news-item" key={`${n.id ?? n.url ?? "headline"}-${index}`}>
+                  <button
+                    type="button"
+                    className="news-item-btn"
+                    onClick={() => openNewsReader(n)}
+                  >
+                    <NewsThumbnail url={n.media_url} source={n.source} title={n.title} />
+                    <div className="news-content">
+                      <div className="news-meta">
+                        <span className="news-source">{n.source}</span>
+                        <span className="news-time">{n.published_at == null ? "—" : dt(n.published_at)}</span>
+                        {n.impact && n.impact !== "MEDIUM" && (
+                          <span className={`news-tag ${n.impact === "HIGH" || n.impact === "CRITICAL" ? "high" : ""}`}>
+                            {n.impact}
+                          </span>
+                        )}
+                        {n.sentiment && n.sentiment !== "NEUTRAL" && (
+                          <span className={`news-sentiment-badge ${n.sentiment === "POSITIVE" ? "up" : n.sentiment === "NEGATIVE" ? "down" : ""}`}>
+                            {n.sentiment}
+                          </span>
+                        )}
+                        {hasFull && <span className="news-full-badge">FULL TEXT</span>}
+                      </div>
+                      <h2 className="news-title">{n.title}</h2>
+                      {n.summary && <p className="news-summary">{n.summary}</p>}
+                    </div>
+                  </button>
+                  {safeUrl && (
+                    <a
+                      href={safeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="news-item-ext"
+                      title="Open original source in browser"
+                      aria-label={`Open original article: ${n.title}`}
+                    >
+                      <ExternalLink size={12} />
+                    </a>
+                  )}
+                </article>
+              );
+            })}
+
+            {headlines.length > 0 && (
+              <div className="news-load-more">
+                <span>
+                  Showing {headlines.length}
+                  {news.total ? ` of ${news.total.toLocaleString()}` : ""} articles
+                  {!news.hasMore && !news.total && " · Use Search or Source filter to query the full archive"}
+                </span>
+                {news.hasMore && (
+                  <button
+                    type="button"
+                    className="kbtn mini amber"
+                    disabled={news.loadingMore}
+                    onClick={() => void loadMoreNews()}
+                  >
+                    {news.loadingMore ? "LOADING MORE…" : "LOAD MORE NEWS"}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+        <section className="pnl news-view-panel news-social" aria-label="X posts"><SocialFeedPanel /></section>
+      </div>
+    </main>
+  );
 }
 
 export function LogView() {

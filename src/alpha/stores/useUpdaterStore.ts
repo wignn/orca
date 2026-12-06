@@ -5,6 +5,7 @@
 
 import { create } from 'zustand'
 import type { UpdaterStatus } from '@shared/types'
+import { APP_VERSION } from '../../lib/app-version'
 
 interface UpdaterState {
   status: UpdaterStatus
@@ -20,7 +21,7 @@ interface UpdaterState {
 export const useUpdaterStore = create<UpdaterState>((set, get) => ({
   status: {
     state: 'idle',
-    currentVersion: '3.0.18'
+    currentVersion: APP_VERSION
   },
   isChecking: false,
   isBannerDismissed: false,

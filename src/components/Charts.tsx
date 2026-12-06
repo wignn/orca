@@ -7,21 +7,11 @@ import {
 } from "lightweight-charts";
 import { getState, setState, setBarSink, useStore, type Bar } from "../lib/store";
 import { cssVar, decimalsOf, fx, SERIES_C, sg, short, ud } from "../lib/format";
+import { computeEmaSeries, stepIncrementalEma } from "../lib/ema";
 import { loadOlderCandles, selectSymbol, selectTf } from "../lib/data";
 import { useTheme } from "../lib/theme";
 
 type Candle = { time: number; open: number; high: number; low: number; close: number; volume: number };
-
-function ema(vals: number[], p: number) {
-  const k = 2 / (p + 1);
-  const out: (number | null)[] = [];
-  let e: number | null = null;
-  vals.forEach((v, i) => {
-    e = e === null ? v : v * k + e * (1 - k);
-    out.push(i >= p - 1 ? e : null);
-  });
-  return out;
-}
 
 const baseOpts = () => ({
   autoSize: false,
@@ -67,6 +57,13 @@ export function PriceChart() {
   const restoringRange = useRef(false);
   const historyRef = useRef<{ symbol: string; tf: string; before: number } | null>(null);
   const lastLegendUpdate = useRef(0);
+  const emaState = useRef<{
+    lastTime: number | null;
+    prev20: number | null;
+    cur20: number | null;
+    prev50: number | null;
+    cur50: number | null;
+  }>({ lastTime: null, prev20: null, cur20: null, prev50: null, cur50: null });
   const [ohlc, setOhlc] = useState<Candle | null>(null);
   const mkt = useStore((s) => s.mkt);
   const tf = useStore((s) => s.tf);
@@ -86,6 +83,16 @@ export function PriceChart() {
     if (!a) return;
     const b = bars.current;
     const closes = b.map((x) => x.close);
+    const e20Vals = computeEmaSeries(closes, 20);
+    const e50Vals = computeEmaSeries(closes, 50);
+    const n = b.length;
+    emaState.current = {
+      lastTime: n > 0 ? b[n - 1].time : null,
+      prev20: n >= 2 ? e20Vals[n - 2] : null,
+      cur20: n >= 1 ? e20Vals[n - 1] : null,
+      prev50: n >= 2 ? e50Vals[n - 2] : null,
+      cur50: n >= 1 ? e50Vals[n - 1] : null,
+    };
     const f = (vals: (number | null)[]) =>
       b
         .map((x, i) => {
@@ -95,8 +102,8 @@ export function PriceChart() {
         })
         .filter((pt): pt is { time: UTCTimestamp; value: number } => pt !== null);
     try {
-      a.e20.setData(f(ema(closes, 20)));
-      a.e50.setData(f(ema(closes, 50)));
+      a.e20.setData(f(e20Vals));
+      a.e50.setData(f(e50Vals));
     } catch (e) {
       console.warn("EMA setData error:", e);
     }
@@ -107,16 +114,54 @@ export function PriceChart() {
     if (!a) return;
     const b = bars.current;
     if (b.length < 20) return;
-    const closes = b.map((x) => x.close);
-    const e20Vals = ema(closes, 20);
-    const e50Vals = ema(closes, 50);
-    const v20 = e20Vals[e20Vals.length - 1];
-    const v50 = e50Vals[e50Vals.length - 1];
-    if (v20 !== null && v20 !== undefined && !Number.isNaN(v20) && Number.isFinite(v20)) {
-      a.e20.update({ time: bar.time as UTCTimestamp, value: v20 });
+
+    const st = emaState.current;
+    if (st.lastTime === null || st.cur20 === null) {
+      drawEmas();
+      return;
     }
-    if (v50 !== null && v50 !== undefined && !Number.isNaN(v50) && Number.isFinite(v50)) {
-      a.e50.update({ time: bar.time as UTCTimestamp, value: v50 });
+
+    if (bar.time === st.lastTime) {
+      if (st.prev20 === null || (b.length >= 50 && st.prev50 === null)) {
+        drawEmas();
+        return;
+      }
+      const v20 = stepIncrementalEma(st.prev20, bar.close, 20);
+      st.cur20 = v20;
+      if (Number.isFinite(v20)) {
+        a.e20.update({ time: bar.time as UTCTimestamp, value: v20 });
+      }
+      if (b.length >= 50 && st.prev50 !== null) {
+        const v50 = stepIncrementalEma(st.prev50, bar.close, 50);
+        st.cur50 = v50;
+        if (Number.isFinite(v50)) {
+          a.e50.update({ time: bar.time as UTCTimestamp, value: v50 });
+        }
+      }
+      return;
+    }
+
+    if (bar.time > st.lastTime) {
+      st.lastTime = bar.time;
+      st.prev20 = st.cur20;
+      const v20 = stepIncrementalEma(st.prev20, bar.close, 20);
+      st.cur20 = v20;
+      if (Number.isFinite(v20)) {
+        a.e20.update({ time: bar.time as UTCTimestamp, value: v20 });
+      }
+
+      if (b.length >= 50) {
+        st.prev50 = st.cur50;
+        if (st.prev50 === null) {
+          drawEmas();
+          return;
+        }
+        const v50 = stepIncrementalEma(st.prev50, bar.close, 50);
+        st.cur50 = v50;
+        if (Number.isFinite(v50)) {
+          a.e50.update({ time: bar.time as UTCTimestamp, value: v50 });
+        }
+      }
     }
   };
 
@@ -283,6 +328,7 @@ export function PriceChart() {
       apiRef.current = null;
       bars.current = [];
       byTime.current.clear();
+      emaState.current = { lastTime: null, prev20: null, cur20: null, prev50: null, cur50: null };
       key.current = "";
     };
   }, []);
@@ -323,6 +369,7 @@ export function PriceChart() {
       a.e50.setData([]);
       bars.current = [];
       byTime.current.clear();
+      emaState.current = { lastTime: null, prev20: null, cur20: null, prev50: null, cur50: null };
       key.current = "";
       setOhlc(null);
       return;

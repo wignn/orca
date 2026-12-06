@@ -1,12 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import { Bar, Book, getState, pushBar, setState, Tick } from "./store";
+import { Bar, Book, getState, pushBar, setState, type TapeEntry, Tick } from "./store";
+import { decodeNewsEntities, type NewsHeadline } from "./news-reader";
 import { dailyChange, getSparkCloses, pauseDailyChange, request as requestDailyChange } from "./daily-change";
 import { log } from "./logger";
 import { playTerminalSound } from "./audio";
 import { snapshotChange } from "./market-overview";
 import { treasuryObservation, type TreasuryQuote } from "./treasury";
-import { attachRealtime } from "./realtime-listeners";
+import { subscribeNativeRealtime, type RealtimePollResponse } from "./native-realtime";
 import { canonicalInstrument } from './instrument-routing';
 import { tradingViewHistory } from './chart-history';
 
@@ -171,6 +171,32 @@ export async function loadOverview() {
   }
 }
 
+let lastWatchlistSubKey = "";
+let lastWatchlistSymbols: string[] = [];
+
+function syncWatchlistRealtime(symbols: string[], force = false) {
+  const normalized: string[] = [];
+  for (const raw of symbols) {
+    if (typeof raw !== "string") continue;
+    const sym = raw.trim().toUpperCase();
+    if (!sym) continue;
+    normalized.push(sym);
+    const canon = canonicalInstrument(sym);
+    if (canon && canon !== sym) normalized.push(canon);
+  }
+  const unique = [...new Set(normalized)];
+  lastWatchlistSymbols = unique;
+  const key = unique.join(",");
+  if (!force && key === lastWatchlistSubKey) return;
+  lastWatchlistSubKey = key;
+  if (typeof window === "undefined" || !(window as any).__TAURI_INTERNALS__) return;
+  void invoke("pia_subscribe_symbols", {
+    symbols: unique,
+    scope: "monitor_watchlist",
+    active: false,
+  }).catch(() => {});
+}
+
 export async function loadMonitor() {
   try {
     const pricesRes: any = await invoke("pia_get_prices");
@@ -223,6 +249,7 @@ export async function loadMonitor() {
 
       const activeSymbol = getState().symbol;
       const benchmarkSymbols = BENCHMARKS.flatMap((b) => [...b.symbols]);
+      syncWatchlistRealtime([...rows.map((row: any) => row.symbol), ...benchmarkSymbols]);
       const priorityDailySymbols = [
         ...(activeSymbol ? [activeSymbol] : []),
         ...rows.slice(0, 25).map((row: any) => row.symbol),
@@ -466,6 +493,8 @@ export async function loadOrderbook() {
 
 const historyPending = new Set<string>();
 
+const MAX_HISTORY_BARS = 5000;
+
 export async function loadOlderCandles(symbol: string, tf: string, before: number): Promise<void> {
   const requestKey = `${symbol}:${tf}:${before}`;
   if (historyPending.has(requestKey)) return;
@@ -491,9 +520,11 @@ export async function loadOlderCandles(symbol: string, tf: string, before: numbe
       const first = current.bars[0]?.time ?? Infinity;
       const unique = new Map<number, Bar>();
       for (const bar of older) if (bar.time < first) unique.set(bar.time, bar);
-      const combined = [...unique.values(), ...current.bars].sort((a, b) => a.time - b.time);
+      const rawCombined = [...unique.values(), ...current.bars].sort((a, b) => a.time - b.time);
+      const capped = rawCombined.length >= MAX_HISTORY_BARS;
+      const combined = rawCombined.length > MAX_HISTORY_BARS ? rawCombined.slice(-MAX_HISTORY_BARS) : rawCombined;
       const next = response?.next_before == null ? null : Number(response.next_before);
-      const hasMore = response?.has_more === true && Number.isFinite(next) && next! < before && unique.size > 0;
+      const hasMore = !capped && response?.has_more === true && Number.isFinite(next) && next! < before && unique.size > 0;
       return { mkt: { ...current, bars: combined, historyCursor: hasMore ? next : null, hasMoreHistory: hasMore } };
     });
   } catch (error) {
@@ -504,43 +535,245 @@ export async function loadOlderCandles(symbol: string, tf: string, before: numbe
   }
 }
 
-export async function loadNews() {
-  try {
-    const res: any = await invoke("pia_get_news");
-    const items: any[] = res?.items || [];
+export type LoadNewsOptions = {
+  q?: string;
+  source?: string;
+  limit?: number;
+  offset?: number;
+  append?: boolean;
+  silent?: boolean;
+};
 
-    if (items.length > 0) {
-      const headlines = items.map((item: any, idx: number) => ({
-        id: item.id || `news-${idx}`,
-        title: item.title || item.original_title || "Untitled news item",
-        source: item.source_name || item.source || "Unknown source",
-        url: item.url || item.original_url || "",
-        media_url: item.media_url || item.image || item.image_url || item.thumbnail || null,
-        published_at: (() => {
-          const raw = item.published_at ?? item.publishedAt ?? item.pub_date ?? item.date;
-          if (raw == null || raw === "") return null;
-          const millis = typeof raw === "number" || /^\d+$/.test(String(raw))
-            ? Number(raw) * (Number(raw) < 1e12 ? 1000 : 1)
-            : Date.parse(String(raw));
-          return Number.isFinite(millis) ? Math.floor(millis / 1000) : null;
-        })(),
-        impact: item.impact_level == null ? null : String(item.impact_level).toUpperCase(),
-        sentiment: item.sentiment == null ? null : String(item.sentiment).toUpperCase(),
-        summary: item.summary || item.content?.slice(0, 180) || "",
-      })).sort((a: any, b: any) => (b.published_at ?? -Infinity) - (a.published_at ?? -Infinity)).slice(0, 30);
+let latestNewsRequestSeq = 0;
 
-      setState({
-        news: {
-          headlines,
-          forecasts: [],
-        },
+function normalizeNewsItem(item: any, idx: number): NewsHeadline {
+  const rawContent =
+    typeof item?.content === "string"
+      ? decodeNewsEntities(item.content)
+      : typeof item?.original_content === "string"
+        ? decodeNewsEntities(item.original_content)
+        : "";
+  const rawSummary = decodeNewsEntities(
+    typeof item?.summary === "string" ? item.summary : "",
+  );
+  const symbols: string[] = Array.isArray(item?.symbols)
+    ? item.symbols
+        .filter((v: unknown): v is string => typeof v === "string" && Boolean(v.trim()))
+        .map((v: string) => v.trim().toUpperCase())
+    : typeof item?.currency_pairs === "string"
+      ? item.currency_pairs
+          .split(",")
+          .map((v: string) => v.trim().toUpperCase())
+          .filter(Boolean)
+      : [];
+
+  return {
+    id: String(item?.id || item?.article_id || `news-${idx}`),
+    title: decodeNewsEntities(
+      item?.title || item?.original_title || "Untitled news item",
+    ),
+    source: item?.source_name || item?.source || "Unknown source",
+    url: item?.url || item?.original_url || "",
+    media_url: item?.media_url || item?.image || item?.image_url || item?.thumbnail || null,
+    published_at: (() => {
+      const raw = item?.published_at ?? item?.publishedAt ?? item?.pub_date ?? item?.date;
+      if (raw == null || raw === "") return null;
+      const millis = typeof raw === "number" || /^\d+$/.test(String(raw))
+        ? Number(raw) * (Number(raw) < 1e12 ? 1000 : 1)
+        : Date.parse(String(raw));
+      return Number.isFinite(millis) ? Math.floor(millis / 1000) : null;
+    })(),
+    impact: item?.impact_level == null ? null : String(item.impact_level).toUpperCase(),
+    sentiment: item?.sentiment == null ? null : String(item.sentiment).toUpperCase(),
+    summary: rawSummary || (rawContent ? rawContent.slice(0, 260) : ""),
+    content: rawContent,
+    symbols,
+    category: typeof item?.category === "string" ? item.category : undefined,
+  };
+}
+
+function newsItemKey(item: NewsHeadline): string {
+  if (item.id && !item.id.startsWith("news-")) return `id:${item.id}`;
+  if (item.url) return `url:${item.url}`;
+  return `title:${item.source}:${item.title}`.toLowerCase();
+}
+
+function mergeUniqueHeadlines(
+  existing: NewsHeadline[],
+  incoming: NewsHeadline[],
+): { items: NewsHeadline[]; addedCount: number } {
+  const byKey = new Map<string, NewsHeadline>();
+  for (const item of existing) {
+    byKey.set(newsItemKey(item), item);
+  }
+  let addedCount = 0;
+  for (const item of incoming) {
+    const key = newsItemKey(item);
+    const prev = byKey.get(key);
+    if (!prev) {
+      addedCount += 1;
+      byKey.set(key, item);
+    } else {
+      byKey.set(key, {
+        ...prev,
+        ...item,
+        content: item.content.length >= prev.content.length ? item.content : prev.content,
+        summary: item.summary.length >= prev.summary.length ? item.summary : prev.summary,
+        symbols: item.symbols.length ? item.symbols : prev.symbols,
       });
-      return;
+    }
+  }
+  const items = Array.from(byKey.values()).sort(
+    (a, b) => (b.published_at ?? -Infinity) - (a.published_at ?? -Infinity),
+  );
+  return { items, addedCount };
+}
+
+function collectSources(existing: string[], items: NewsHeadline[]): string[] {
+  const set = new Set(existing);
+  for (const item of items) {
+    if (item.source && item.source !== "Unknown source") {
+      set.add(item.source);
+    }
+  }
+  return Array.from(set).sort((a, b) => a.localeCompare(b));
+}
+
+export async function loadNews(rawOptions?: LoadNewsOptions | unknown) {
+  const options: LoadNewsOptions =
+    rawOptions &&
+    typeof rawOptions === "object" &&
+    !("nativeEvent" in rawOptions) &&
+    !("preventDefault" in rawOptions)
+      ? (rawOptions as LoadNewsOptions)
+      : {};
+  const isBackgroundPoll = !rawOptions;
+  const currentNews = getState().news;
+  const query = options.q !== undefined ? options.q : currentNews.query;
+  const source = options.source !== undefined ? options.source : currentNews.source;
+  const limit = Math.min(200, Math.max(1, options.limit ?? 100));
+  const offset = Math.max(0, options.offset ?? 0);
+  const append = Boolean(options.append);
+  const silent = options.silent ?? (isBackgroundPoll && currentNews.headlines.length > 0);
+  const seq = ++latestNewsRequestSeq;
+
+  if (!silent) {
+    setState((s) => ({
+      news: {
+        ...s.news,
+        loading: !append,
+        loadingMore: append,
+        query,
+        source,
+        error: null,
+      },
+    }));
+  } else if (append) {
+    setState((s) => ({
+      news: { ...s.news, loadingMore: true, error: null },
+    }));
+  }
+
+  try {
+    const res: any = await invoke("pia_get_news", {
+      limit,
+      offset,
+      q: query.trim() || undefined,
+      source: source.trim() || undefined,
+    });
+    if (seq !== latestNewsRequestSeq) return;
+
+    const rawItems: any[] = Array.isArray(res?.items) ? res.items : [];
+    const mapped = rawItems
+      .map((item, idx) => normalizeNewsItem(item, offset + idx))
+      .sort((a, b) => (b.published_at ?? -Infinity) - (a.published_at ?? -Infinity));
+
+    const prevHeadlines = getState().news.headlines;
+    const preservePaginatedPool = append || (isBackgroundPoll && prevHeadlines.length > limit);
+    const { items: nextHeadlines, addedCount } = preservePaginatedPool
+      ? mergeUniqueHeadlines(prevHeadlines, mapped)
+      : { items: mapped, addedCount: mapped.length };
+
+    const apiTotal = typeof res?.total === "number" && Number.isFinite(res.total) ? res.total : null;
+    const hasExplicitHasMore = typeof res?.has_more === "boolean";
+    const cappedHeadlines = nextHeadlines.slice(0, 1000);
+    const hasMore = hasExplicitHasMore
+      ? Boolean(res.has_more)
+      : append
+        ? addedCount > 0 && rawItems.length >= limit && cappedHeadlines.length < 1000
+        : rawItems.length >= limit;
+    const total = hasExplicitHasMore
+      ? apiTotal
+      : apiTotal != null && apiTotal > cappedHeadlines.length
+        ? apiTotal
+        : null;
+
+    setState((s) => ({
+      news: {
+        ...s.news,
+        headlines: cappedHeadlines,
+        total,
+        hasMore,
+        loading: false,
+        loadingMore: false,
+        query,
+        source,
+        sources: collectSources(s.news.sources, cappedHeadlines),
+        error: null,
+      },
+    }));
+    return;
+  } catch (err) {
+    if (seq !== latestNewsRequestSeq) return;
+    console.warn("Failed to load news from native Rust SDK:", err);
+    setState((s) => ({
+      news: {
+        ...s.news,
+        loading: false,
+        loadingMore: false,
+        error: err instanceof Error ? err.message : String(err),
+      },
+    }));
+  }
+}
+
+export async function loadMoreNews() {
+  const { loading, loadingMore, hasMore, query, source, headlines } = getState().news;
+  if (loading || loadingMore || !hasMore) return;
+  await loadNews({
+    q: query,
+    source,
+    limit: 100,
+    offset: headlines.length,
+    append: true,
+    silent: true,
+  });
+}
+
+export async function loadNewsSources() {
+  try {
+    const res: any = await invoke("pia_get_news_sources");
+    const rawItems: any[] = Array.isArray(res?.items) ? res.items : [];
+    const fetched = rawItems
+      .map((item) => (typeof item?.name === "string" ? item.name.trim() : ""))
+      .filter(Boolean);
+    if (fetched.length > 0) {
+      setState((s) => ({
+        news: {
+          ...s.news,
+          sources: Array.from(new Set([...s.news.sources, ...fetched])).sort((a, b) =>
+            a.localeCompare(b),
+          ),
+        },
+      }));
     }
   } catch (err) {
-    console.warn("Failed to load news from native Rust SDK:", err);
+    console.warn("Failed to load news sources:", err);
   }
-  setState({ news: { headlines: [], forecasts: [] } });
+}
+
+export function openNewsReader(article: NewsHeadline) {
+  setState({ modal: { kind: "news-reader", data: article } });
 }
 
 export function selectSymbol(symbol: string) {
@@ -551,7 +784,7 @@ export function selectSymbol(symbol: string) {
   setState({ symbol, mkt: null, book: null, tape: [], tickHistory: [] });
   saveLastChart();
   // Dynamically subscribe on native background thread
-  invoke("pia_subscribe_symbols", { symbols: [symbol] }).catch(() => {});
+  invoke("pia_subscribe_symbols", { symbols: [symbol], active: true }).catch(() => {});
   loadMarket().catch(() => {});
   void loadOrderbook();
 }
@@ -567,196 +800,229 @@ export function selectTf(tf: string) {
 
 export function connectSocket() {
   const s = getState();
-  const initialSymbols = [...new Set([s.symbol, ...(s.ov?.settings?.symbols ?? []).slice(0, 5)].filter((symbol): symbol is string => typeof symbol === "string" && symbol.length > 0))];
+  const initialSymbols = [
+    ...new Set(
+      [
+        s.symbol,
+        ...(s.mon?.rows ?? []).map((row: any) => row.symbol),
+        ...PRIORITY_SYMBOLS,
+        ...BENCHMARKS.flatMap((b) => [...b.symbols]),
+      ]
+        .filter((symbol): symbol is string => typeof symbol === "string" && symbol.length > 0)
+        .map((symbol) => symbol.trim().toUpperCase()),
+    ),
+  ];
 
-  // Register status and data listeners before starting/re-attaching native streaming.
-  const statusReady = listen("pia-realtime-status", (event: any) => {
-    const payload = event.payload;
-    if (payload?.connected !== undefined) {
-      log("SYSTEM", payload.connected ? "info" : "warn", `WebSocket Gateway: ${payload.connected ? "CONNECTED" : "DISCONNECTED"}${payload.error ? ` — ${payload.error}` : ""}`);
-      setState((st) => ({
-        socket: {
-          ...st.socket,
-          connected: Boolean(payload.connected),
-          error: payload.error || null,
-        },
-      }));
-    }
-  });
+  let lastConnected: boolean | null = null;
+  let lastSocketError: string | null = null;
 
-  // 3. Listen for live high-frequency ticks & trades directly from native Rust background thread
-  let lastStateFlush = 0;
-  let pendingTicks: Record<string, Tick> = {};
-  let pendingHistory: Array<{ price: number; receivedAt: number; count: number }> = [];
-  let pendingHistorySymbol: string | null = null;
-  let flushTimer: ReturnType<typeof setTimeout> | null = null;
-  const flushTicks = () => {
-    flushTimer = null;
-    if (!Object.keys(pendingTicks).length && !pendingHistory.length) return;
-    const flush = pendingTicks;
-    const history = pendingHistory;
-    pendingTicks = {};
-    pendingHistory = [];
-    lastStateFlush = Date.now();
-    const activeHistory = pendingHistorySymbol === getState().symbol ? history : [];
-    pendingHistorySymbol = null;
-    setState((st) => {
-      // Merge buckets across flush boundaries; a busy feed must not evict the
-      // entire 30-second trace after only 240 individual trades.
-      const tickHistory = st.tickHistory.filter((point) => point.receivedAt >= lastStateFlush - 30_000);
-      for (const point of activeHistory) {
-        const previous = tickHistory[tickHistory.length - 1];
-        if (previous?.receivedAt === point.receivedAt) {
-          tickHistory[tickHistory.length - 1] = { ...point, count: (previous.count ?? 1) + point.count };
-        } else {
-          tickHistory.push(point);
-        }
-      }
-      return {
-        socket: { ...st.socket, lastMsg: lastStateFlush, msgs: st.socket.msgs + 1 },
-        ticks: { ...st.ticks, ...flush },
-        tickHistory: tickHistory.slice(-320),
-      };
-    });
-  };
-
-  const eventReady = listen("pia-realtime-event", (event: any) => {
+  const unsubscribe = subscribeNativeRealtime((batch: RealtimePollResponse) => {
     try {
-      const msg = event.payload;
-      if (!msg) return;
-
       const now = Date.now();
+      const st = getState();
+      const previousTicks = st.ticks;
 
-      if (msg.event === "orderbook.snapshot") {
-        const snapshot = msg.data?.book;
-        const selected = getState().symbol;
-        if (!snapshot || String(snapshot.symbol).toUpperCase() !== selected?.toUpperCase()) return;
-        const bids: [number, number][] = (snapshot.bids ?? []).map((level: any) =>
-          [Number(level.price), Number(level.size)] as [number, number]);
-        const asks: [number, number][] = (snapshot.asks ?? []).map((level: any) =>
-          [Number(level.price), Number(level.size)] as [number, number]);
-        if (snapshot.synthetic || snapshot.is_live !== true || !bids.length || !asks.length ||
-            [...bids, ...asks].some(([price, size]) => !Number.isFinite(price) || price <= 0 || !Number.isFinite(size) || size <= 0) ||
-            bids[0][0] >= asks[0][0]) return;
-        const sourceTimestampMs = Number(snapshot.source_timestamp_ms);
-        const receivedAtMs = Number(snapshot.received_at_ms);
-        if (!Number.isFinite(sourceTimestampMs) || now - sourceTimestampMs > 10_000 || sourceTimestampMs > now + 5_000 ||
-            !Number.isFinite(receivedAtMs) || now - receivedAtMs > 10_000 || receivedAtMs > now + 5_000) return;
-        const book: Book = { symbol: selected, bids, asks, ts: sourceTimestampMs,
-          sourceTimestampMs, receivedAtMs, venue: snapshot.venue, instrumentId: snapshot.instrument_id,
-          sizeUnit: snapshot.size_unit, depthType: snapshot.depth_type, synthetic: false, isLive: true };
-        setState((state) => {
-          if (state.symbol !== selected || state.book?.sourceTimestampMs && state.book.sourceTimestampMs > sourceTimestampMs) return {};
-          return { book };
-        });
-        return;
-      }
+      let nextConnected = st.socket.connected;
+      let nextSocketError = st.socket.error ?? null;
+      let statusChanged = false;
 
-      // Handle market.snapshot event if present
-      if (msg.event === "market.snapshot" && Array.isArray(msg.data?.items)) {
-        if (flushTimer) clearTimeout(flushTimer);
-        flushTicks();
-        const snapshotTicks: Record<string, Tick> = {};
-        const previousTicks = getState().ticks;
-        for (const item of msg.data.items) {
-          if (!item.symbol || item.price === undefined) continue;
-          const s = String(item.symbol).toUpperCase();
-          const p = Number(item.price);
-          if (!Number.isFinite(p) || p <= 0) continue;
-          const rawPct = item.change_24h_pct ?? item.change_24h;
-          const pct = typeof rawPct === "number" || (typeof rawPct === "string" && rawPct.trim() !== "")
-            ? Number(rawPct) : NaN;
-          snapshotTicks[s] = {
-            last: String(p),
-            mark: String(item.mark ?? p),
-            bid: item.bid == null ? undefined : String(item.bid),
-            ask: item.ask == null ? undefined : String(item.ask),
-            pct24h: Number.isFinite(pct) ? pct : previousTicks[s]?.pct24h ?? null,
-            changeBasis: Number.isFinite(pct) ? 'Provider 24h' : undefined,
-            source: 'PIA stream snapshot',
-            receivedAtMs: now,
-            ts: now,
-          };
-        }
-        setState((st) => ({
-          ticks: { ...st.ticks, ...snapshotTicks },
-        }));
-        return;
-      }
-
-      const tick = msg.data?.tick || (msg.data?.price !== undefined ? msg.data : null);
-
-      if (tick && tick.symbol && tick.price !== undefined) {
-        const sym = String(tick.symbol).toUpperCase();
-        const price = Number(tick.price);
-        if (!Number.isFinite(price) || price <= 0) return;
-
-        const quantity = Number(tick.quantity ?? tick.volume);
-
-        const currentTicks = getState().ticks;
-        const prevTick = currentTicks[sym];
-
-        const calcPct = dailyChange(sym, price);
-        pendingTicks[sym] = {
-          last: String(price),
-          mark: String(tick.mark ?? price),
-          bid: tick.bid == null ? undefined : String(tick.bid),
-          ask: tick.ask == null ? undefined : String(tick.ask),
-          pct24h: calcPct !== null ? calcPct : prevTick?.pct24h ?? null,
-          changeBasis: calcPct !== null ? 'Cached hourly baseline (approx.)' : undefined,
-          source: 'PIA stream',
-          receivedAtMs: now,
-          sourceTimestampMs: Number(tick.trade_time_ms || tick.timestamp_ms) > 0 ? Number(tick.trade_time_ms || tick.timestamp_ms) : undefined,
-          ts: tick.trade_time_ms || tick.timestamp_ms || now,
-        };
-
-        // Active symbol operations: update tape and candlestick chart canvas
-        const currentActiveSymbol = getState().symbol;
-        const normSym = sym.replace(/[/\\-_]/g, "");
-        const normActive = (currentActiveSymbol || "").toUpperCase().replace(/[/\\-_]/g, "");
-
-        if (normSym === normActive) {
-          triggerTickAudio();
-          if (pendingHistorySymbol !== currentActiveSymbol) pendingHistory = [];
-          pendingHistorySymbol = currentActiveSymbol;
-           const bucket = Math.floor(now / 100) * 100;
-           const lastPoint = pendingHistory[pendingHistory.length - 1];
-           if (lastPoint?.receivedAt === bucket) {
-             lastPoint.price = price;
-             lastPoint.count += 1;
-           } else {
-             pendingHistory.push({ price, receivedAt: bucket, count: 1 });
-           }
-          const d = new Date(now);
-          const timeStr = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
-
-          const assetType = String(getState().ov?.settings?.symbolInfo?.[currentActiveSymbol || ""]?.category ?? "").toLowerCase();
-          const isUsdtPair = assetType === "crypto" && (normActive.endsWith("USDT") || normActive.endsWith("USDTSPOT") || normActive.endsWith("USDTPERP"));
-          const id = `${sym}-${now}-${Math.random().toString(36).slice(2, 6)}`;
-          if (isUsdtPair) {
-            if (Number.isFinite(quantity) && quantity > 0 && typeof tick.is_buyer_maker === "boolean") {
-              const trade = { kind: "trade" as const, id, side: tick.is_buyer_maker ? ("SELL" as const) : ("BUY" as const), size: quantity, price, time: timeStr };
-              setState((st) => st.symbol === currentActiveSymbol ? { tape: [trade, ...st.tape].slice(0, 30) } : {});
+      if (batch.status?.connected !== undefined) {
+        const statusConnected = Boolean(batch.status.connected);
+        const statusErr = batch.status.error ? String(batch.status.error) : null;
+        if (lastConnected !== statusConnected || lastSocketError !== statusErr) {
+          if (lastConnected !== statusConnected) {
+            if (statusConnected && lastWatchlistSymbols.length > 0) {
+              syncWatchlistRealtime(lastWatchlistSymbols, true);
             }
-          } else if (assetType) {
-            const bid = tick.bid == null ? null : Number(tick.bid);
-            const ask = tick.ask == null ? null : Number(tick.ask);
-            const quote = {
-              kind: "quote" as const, id, price, time: timeStr,
-              bid: bid !== null && Number.isFinite(bid) && bid > 0 ? bid : null,
-              ask: ask !== null && Number.isFinite(ask) && ask > 0 ? ask : null,
+            log(
+              "SYSTEM",
+              statusConnected ? "info" : "warn",
+              `WebSocket Gateway: ${statusConnected ? "CONNECTED" : "DISCONNECTED"}${statusErr ? ` — ${statusErr}` : ""}`,
+            );
+          }
+          lastConnected = statusConnected;
+          lastSocketError = statusErr;
+          nextConnected = statusConnected;
+          nextSocketError = statusErr;
+          statusChanged = true;
+        }
+      }
+
+      const tickPatch: Record<string, Tick> = {};
+      let tickCount = 0;
+      for (const nt of batch.ticks) {
+        if (!nt?.s || !Number.isFinite(nt.p) || nt.p <= 0) continue;
+        const sym = nt.s.toUpperCase();
+        const prevTick = previousTicks[sym];
+        const calcPct = dailyChange(sym, nt.p);
+        const isLive = nt.live !== false;
+        const pct =
+          typeof nt.chg24 === "number" && Number.isFinite(nt.chg24)
+            ? nt.chg24
+            : calcPct !== null
+              ? calcPct
+              : prevTick?.pct24h ?? null;
+        const basis =
+          typeof nt.chg24 === "number" && Number.isFinite(nt.chg24)
+            ? "Provider 24h"
+            : calcPct !== null
+              ? "Cached hourly baseline (approx.)"
+              : prevTick?.changeBasis;
+
+        const nextTick: Tick = {
+          last: String(nt.p),
+          mark: String(nt.p),
+          bid: nt.bid == null ? prevTick?.bid : String(nt.bid),
+          ask: nt.ask == null ? prevTick?.ask : String(nt.ask),
+          pct24h: pct,
+          changeBasis: basis,
+          source: isLive ? "PIA stream" : "PIA stream snapshot",
+          receivedAtMs: now,
+          sourceTimestampMs: isLive && nt.t > 0 ? nt.t : undefined,
+          ts: nt.t || now,
+        };
+        tickPatch[sym] = nextTick;
+        const canon = canonicalInstrument(sym);
+        if (canon !== sym) {
+          tickPatch[canon] = nextTick;
+        }
+        tickCount++;
+      }
+
+      let nextBook: Book | undefined;
+      if (batch.orderbook) {
+        const snapshot = batch.orderbook;
+        const selected = st.symbol;
+        if (snapshot && selected && String(snapshot.symbol).toUpperCase() === selected.toUpperCase()) {
+          const bids: [number, number][] = (snapshot.bids ?? []).map((level: any) =>
+            [Number(level.price), Number(level.size)] as [number, number],
+          );
+          const asks: [number, number][] = (snapshot.asks ?? []).map((level: any) =>
+            [Number(level.price), Number(level.size)] as [number, number],
+          );
+          const sourceTimestampMs = Number(snapshot.source_timestamp_ms);
+          const receivedAtMs = Number(snapshot.received_at_ms);
+          const validLevels =
+            !snapshot.synthetic &&
+            snapshot.is_live === true &&
+            bids.length > 0 &&
+            asks.length > 0 &&
+            ![...bids, ...asks].some(([p, sz]) => !Number.isFinite(p) || p <= 0 || !Number.isFinite(sz) || sz <= 0) &&
+            bids[0][0] < asks[0][0];
+          const validTimes =
+            Number.isFinite(sourceTimestampMs) &&
+            Number.isFinite(receivedAtMs) &&
+            now - sourceTimestampMs <= 10_000 &&
+            sourceTimestampMs <= now + 5_000 &&
+            now - receivedAtMs <= 10_000 &&
+            receivedAtMs <= now + 5_000;
+          if (validLevels && validTimes && !(st.book?.sourceTimestampMs && st.book.sourceTimestampMs > sourceTimestampMs)) {
+            nextBook = {
+              symbol: selected,
+              bids,
+              asks,
+              ts: sourceTimestampMs,
+              sourceTimestampMs,
+              receivedAtMs,
+              venue: snapshot.venue,
+              instrumentId: snapshot.instrument_id,
+              sizeUnit: snapshot.size_unit,
+              depthType: snapshot.depth_type,
+              synthetic: false,
+              isLive: true,
             };
-            setState((st) => st.symbol === currentActiveSymbol ? { tape: [quote, ...st.tape].slice(0, 30) } : {});
+          }
+        }
+      }
+
+      const currentActiveSymbol = st.symbol;
+      const normActive = (currentActiveSymbol || "").toUpperCase().replace(/[/\\-_]/g, "");
+      let activeEvents = normActive
+        ? batch.activeTicks.filter(
+            (item) =>
+              item &&
+              typeof item.symbol === "string" &&
+              item.symbol.toUpperCase().replace(/[/\\-_]/g, "") === normActive,
+          )
+        : [];
+
+      // Fallback for detached windows watching another symbol not equal to main's active_symbol.
+      if (activeEvents.length === 0 && normActive) {
+        const matched = batch.ticks.find(
+          (nt) => nt.live !== false && nt.s.toUpperCase().replace(/[/\\-_]/g, "") === normActive,
+        );
+        if (matched) {
+          activeEvents = [
+            {
+              symbol: matched.s,
+              price: matched.p,
+              quantity: matched.v,
+              is_buyer_maker: matched.d === -1 ? true : matched.d === 1 ? false : undefined,
+              bid: matched.bid,
+              ask: matched.ask,
+              trade_time_ms: matched.t,
+            },
+          ];
+        }
+      }
+
+      const newHistoryPoints: Array<{ price: number; receivedAt: number; count: number }> = [];
+      const newTapeEntries: TapeEntry[] = [];
+      const selectedMarket = st.mkt;
+      let activeMkt = selectedMarket?.historySource === "TradingView" ? null : selectedMarket;
+      let bootstrapMkt: any = null;
+      const assetType = String(st.ov?.settings?.symbolInfo?.[currentActiveSymbol || ""]?.category ?? "").toLowerCase();
+      const isUsdtPair =
+        assetType === "crypto" &&
+        (normActive.endsWith("USDT") || normActive.endsWith("USDTSPOT") || normActive.endsWith("USDTPERP"));
+
+      if (activeEvents.length > 0 && currentActiveSymbol) {
+        triggerTickAudio();
+        const d = new Date(now);
+        const timeStr = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
+
+        for (let i = 0; i < activeEvents.length; i++) {
+          const raw = activeEvents[i];
+          const price = Number(raw?.price);
+          if (!Number.isFinite(price) || price <= 0) continue;
+          const quantity = Number(raw?.quantity ?? raw?.volume);
+          const bucket = Math.floor(now / 100) * 100;
+          const prevBucket = newHistoryPoints[newHistoryPoints.length - 1];
+          if (prevBucket?.receivedAt === bucket) {
+            prevBucket.price = price;
+            prevBucket.count += 1;
+          } else {
+            newHistoryPoints.push({ price, receivedAt: bucket, count: 1 });
           }
 
-          // Stream directly into Canvas Bar Sink for 60fps charting
-          const selectedMarket = getState().mkt;
-          // Keep PIA quotes/tape, but never extend reference OHLC with broker ticks.
-          const activeMkt = selectedMarket?.historySource === 'TradingView' ? null : selectedMarket;
-          if (activeMkt?.symbol === currentActiveSymbol && activeMkt?.tf === getState().tf && !activeMkt.bars.length) {
-            // Only start from a live tick when history genuinely succeeded with 0 candles (not on transient 503).
+          const id = `${normActive}-${now}-${i}-${Math.random().toString(36).slice(2, 6)}`;
+          if (isUsdtPair) {
+            if (Number.isFinite(quantity) && quantity > 0 && typeof raw?.is_buyer_maker === "boolean") {
+              newTapeEntries.unshift({
+                kind: "trade",
+                id,
+                side: raw.is_buyer_maker ? "SELL" : "BUY",
+                size: quantity,
+                price,
+                time: timeStr,
+              });
+            }
+          } else if (assetType) {
+            const bid = raw?.bid == null ? null : Number(raw.bid);
+            const ask = raw?.ask == null ? null : Number(raw.ask);
+            newTapeEntries.unshift({
+              kind: "quote",
+              id,
+              price,
+              time: timeStr,
+              bid: bid !== null && Number.isFinite(bid) && bid > 0 ? bid : null,
+              ask: ask !== null && Number.isFinite(ask) && ask > 0 ? ask : null,
+            });
+          }
+
+          if (activeMkt?.symbol === currentActiveSymbol && activeMkt?.tf === st.tf && !activeMkt.bars.length) {
             if (activeMkt.historyLoaded === true && !activeMkt.historyError) {
-              const sourceTimeMs = Number(tick.trade_time_ms ?? tick.timestamp_ms);
+              const sourceTimeMs = Number(raw?.trade_time_ms ?? raw?.timestamp_ms);
               if (Number.isFinite(sourceTimeMs) && sourceTimeMs > 0 && sourceTimeMs <= now + 5_000) {
                 const intervalSec = tfToSeconds(activeMkt.tf);
                 const firstBar: Bar = {
@@ -767,29 +1033,29 @@ export function connectSocket() {
                   high: price,
                   low: price,
                   close: price,
-                  volume: typeof tick.is_buyer_maker === "boolean" && Number.isFinite(quantity) && quantity > 0 ? quantity : 0,
+                  volume:
+                    typeof raw?.is_buyer_maker === "boolean" && Number.isFinite(quantity) && quantity > 0 ? quantity : 0,
                 };
-                setState({ mkt: { ...activeMkt, bars: [firstBar], ticker: { ...activeMkt.ticker, lastPrice: String(price) } } });
+                activeMkt = { ...activeMkt, bars: [firstBar], ticker: { ...activeMkt.ticker, lastPrice: String(price) } };
+                bootstrapMkt = activeMkt;
               }
             }
-          } else if (activeMkt?.bars?.length && activeMkt.symbol === currentActiveSymbol && activeMkt.tf === getState().tf) {
+          } else if (activeMkt?.bars?.length && activeMkt.symbol === currentActiveSymbol && activeMkt.tf === st.tf) {
             const bars = activeMkt.bars;
             const lastBar = bars[bars.length - 1];
             const intervalSec = tfToSeconds(activeMkt.tf);
-            const tradeVolume = typeof tick.is_buyer_maker === "boolean" && Number.isFinite(quantity) && quantity > 0 ? quantity : 0;
+            const tradeVolume =
+              typeof raw?.is_buyer_maker === "boolean" && Number.isFinite(quantity) && quantity > 0 ? quantity : 0;
 
-            const sourceTimeMs = tick.trade_time_ms ?? tick.timestamp_ms ?? now;
+            const sourceTimeMs = raw?.trade_time_ms ?? raw?.timestamp_ms ?? now;
             let tickSec = Math.floor(Number(sourceTimeMs) / 1000);
             if (!Number.isFinite(tickSec) || tickSec <= 0) {
               tickSec = Math.floor(now / 1000);
             }
 
             const barStartSec = Math.floor(Math.max(tickSec, lastBar.time) / intervalSec) * intervalSec;
-
             let updatedBar: Bar;
-
             if (barStartSec === lastBar.time) {
-              // Current candle: update high, low, close, volume in-place
               updatedBar = {
                 ...lastBar,
                 symbol: currentActiveSymbol,
@@ -801,7 +1067,6 @@ export function connectSocket() {
               };
               bars[bars.length - 1] = updatedBar;
             } else if (barStartSec > lastBar.time) {
-              // Time advanced to next bucket: create new candle!
               updatedBar = {
                 symbol: currentActiveSymbol,
                 tf: activeMkt.tf,
@@ -815,7 +1080,6 @@ export function connectSocket() {
               bars.push(updatedBar);
               if (bars.length > 500) bars.shift();
             } else {
-              // Out of order: safely update last bar
               updatedBar = {
                 ...lastBar,
                 symbol: currentActiveSymbol,
@@ -827,28 +1091,76 @@ export function connectSocket() {
               };
               bars[bars.length - 1] = updatedBar;
             }
-
-            // Immediately send to Lightweight Charts bar sink
             pushBar(updatedBar);
           }
         }
-        if (now - lastStateFlush >= 80) flushTicks();
-        else if (!flushTimer) flushTimer = setTimeout(flushTicks, 80 - (now - lastStateFlush));
       }
+
+      if (
+        !statusChanged &&
+        tickCount === 0 &&
+        !nextBook &&
+        newTapeEntries.length === 0 &&
+        newHistoryPoints.length === 0 &&
+        !bootstrapMkt
+      ) {
+        return;
+      }
+
+      setState((prev) => {
+        const patch: Partial<typeof prev> = {};
+        if (statusChanged || tickCount > 0 || nextBook) {
+          patch.socket = {
+            ...prev.socket,
+            connected: statusChanged ? nextConnected : prev.socket.connected,
+            error: statusChanged ? nextSocketError : prev.socket.error,
+            lastMsg: tickCount > 0 || nextBook ? now : prev.socket.lastMsg,
+            msgs: tickCount > 0 || nextBook ? prev.socket.msgs + 1 : prev.socket.msgs,
+          };
+        }
+        if (tickCount > 0) {
+          patch.ticks = { ...prev.ticks, ...tickPatch };
+        }
+        if (nextBook) {
+          patch.book = nextBook;
+        }
+        if (bootstrapMkt && prev.symbol === bootstrapMkt.symbol && prev.tf === bootstrapMkt.tf) {
+          patch.mkt = bootstrapMkt;
+        }
+        if (newTapeEntries.length > 0 && prev.symbol === currentActiveSymbol) {
+          patch.tape = [...newTapeEntries.slice(0, 30), ...prev.tape].slice(0, 30);
+        }
+        if (newHistoryPoints.length > 0 && prev.symbol === currentActiveSymbol) {
+          const tickHistory = prev.tickHistory.filter((point) => point.receivedAt >= now - 30_000);
+          for (const point of newHistoryPoints) {
+            const previous = tickHistory[tickHistory.length - 1];
+            if (previous?.receivedAt === point.receivedAt) {
+              tickHistory[tickHistory.length - 1] = { ...point, count: (previous.count ?? 1) + point.count };
+            } else {
+              tickHistory.push(point);
+            }
+          }
+          patch.tickHistory = tickHistory.slice(-320);
+        }
+        return patch;
+      });
     } catch (e) {
-      console.warn("Error processing native realtime event:", e);
+      console.warn("Error processing native realtime batch:", e);
     }
   });
 
-  const detach = attachRealtime([statusReady, eventReady],
-    () => invoke("pia_start_realtime", { initialSymbols }),
-    (error) => {
+  void invoke("pia_start_realtime", { initialSymbols })
+    .then(() => {
+      if (lastWatchlistSymbols.length > 0) {
+        syncWatchlistRealtime(lastWatchlistSymbols, true);
+      }
+    })
+    .catch((error) => {
       console.error("Failed to attach native Rust realtime streamer:", error);
       setState((st) => ({ socket: { ...st.socket, connected: false, error: String(error) } }));
     });
 
   return () => {
-    if (flushTimer) clearTimeout(flushTimer);
-    detach();
+    unsubscribe();
   };
 }

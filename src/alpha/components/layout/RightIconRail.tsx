@@ -103,10 +103,10 @@ export const RightIconRail: React.FC = () => {
               height: 30,
               padding: 0,
               color: isSelected ? THEME_TOKENS.colors.accent : THEME_TOKENS.colors.textSecondary,
-              backgroundColor: isSelected ? 'rgba(59, 130, 246, 0.15)' : 'transparent',
+              backgroundColor: isSelected ? THEME_TOKENS.colors.accentBg : 'transparent',
               borderRadius: 5,
-              border: isSelected ? '1px solid rgba(59, 130, 246, 0.3)' : '1px solid transparent',
-              boxShadow: isSelected ? 'inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 10px rgba(59, 130, 246, 0.15)' : 'none'
+              border: isSelected ? `1px solid ${THEME_TOKENS.colors.accentBorder}` : '1px solid transparent',
+              boxShadow: isSelected ? `inset 0 1px 0 rgba(255, 255, 255, 0.08)` : 'none'
             }}
           >
             {item.icon}

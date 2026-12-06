@@ -12,6 +12,9 @@ import {
 import { getState, setState, useStore, type AuthProfile } from "../lib/store";
 import { viewNavigation } from "../lib/view-navigation";
 import { Alerts, CommandBar, FKeys, StatusLine } from "./TopBar";
+import { UpdateBanner } from "./UpdateBanner";
+import { resolveActiveQuote, subscribeDiscordRpcPrefs, syncDiscordPresence } from "../lib/discord-rpc";
+import { dailyChange } from "../lib/daily-change";
 import { MonitorView } from "./Monitor";
 import { LogView, NewsView, TradesView } from "./Views";
 const AlphaWorkspace = lazy(() => import("./AlphaWorkspace").then((module) => ({ default: module.AlphaWorkspace })));
@@ -20,7 +23,6 @@ import { VesselsWorkspace } from "./VesselsWorkspace";
 const SettingsView = lazy(() => import("./SettingsView").then((module) => ({ default: module.SettingsView })));
 import { Modals } from "./Modals";
 import { Tip } from "./Tip";
-import { WorkspaceContext } from "./WorkspaceContext";
 import { every } from "../lib/polling";
 
 const PrivateAnalyticsPreview = lazy(() => import("./PrivateAnalyticsPreview"));
@@ -41,6 +43,9 @@ export default function Terminal() {
     return () => { active = false; window.removeEventListener('orca:open-ai-settings', openAiSettings); };
   }, []);
   const view = useStore((s) => s.view);
+  const symbol = useStore((s) => s.symbol);
+  const tf = useStore((s) => s.tf);
+  const socketConnected = useStore((s) => s.socket.connected);
   const ready = useStore((s) => !!s.ov);
   const auth = useStore((s) => s.auth);
   const inspectorOpen = useStore((s) => s.inspectorOpen);
@@ -108,12 +113,27 @@ export default function Terminal() {
       }
       await loadOverview().catch(() => {});
       if (cancelled) return;
+      let lastMonitorSync = Date.now();
+      let lastMarketSync = Date.now();
       stop = [
         connectSocket(),
-        every(10_000, loadOverview),
-        every(5_000, loadMonitor),
-        every(10_000, loadMarket),
-        every(3_000, loadOrderbook),
+        every(300_000, loadOverview),
+        every(5_000, async () => {
+          const now = Date.now();
+          if (getState().socket.connected && now - lastMonitorSync < 30_000) return;
+          lastMonitorSync = now;
+          await loadMonitor();
+        }),
+        every(10_000, async () => {
+          const now = Date.now();
+          const st = getState();
+          const hasBars = Boolean(st.mkt?.bars?.length);
+          const isRef = st.mkt?.historySource === "TradingView";
+          if (st.socket.connected && hasBars && !isRef && now - lastMarketSync < 60_000) return;
+          lastMarketSync = now;
+          await loadMarket();
+        }, () => getState().view === "mon"),
+        every(3_000, loadOrderbook, () => getState().view === "mon"),
         every(60_000, loadNews),
       ];
       void Promise.allSettled([loadMonitor(), loadMarket(), loadOrderbook(), loadNews()]);
@@ -147,11 +167,48 @@ export default function Terminal() {
     };
   }, []);
 
+  const prevViewRef = useRef(view);
+  useEffect(() => {
+    const prev = prevViewRef.current;
+    prevViewRef.current = view;
+    if (ready && view === "mon" && prev !== "mon") {
+      void loadOrderbook();
+      void loadMarket();
+    }
+  }, [ready, view]);
+
+  useEffect(() => {
+    const sync = () => {
+      const current = getState();
+      const quote = resolveActiveQuote(current.symbol, current.ticks, current.mon?.rows, dailyChange);
+      void syncDiscordPresence({
+        view: current.view,
+        symbol: current.symbol,
+        tf: current.tf,
+        price: quote.price,
+        pct24h: quote.pct24h,
+        live: current.socket.connected,
+      });
+    };
+    sync();
+    const unsub = subscribeDiscordRpcPrefs(sync);
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      const currentView = getState().view;
+      if (currentView === "mon" || currentView === "eval" || currentView === "research") {
+        sync();
+      }
+    }, 15_000);
+    return () => {
+      unsub();
+      clearInterval(timer);
+    };
+  }, [view, symbol, tf, socketConnected]);
+
   return (
     <>
       <CommandBar submitAnalytics={analyticsEnabled ? submitAnalytics : undefined} />
-      <FKeys />
-      <WorkspaceContext researchEnabled={researchEnabled} />
+      <FKeys researchEnabled={researchEnabled} />
       <Alerts />
       {!auth.checked ? <div className="empty" style={{ paddingTop: "80px" }}>CHECKING SIGN-IN…</div> : !auth.user ? (
         <div className="empty" style={{ paddingTop: "80px" }}>
@@ -174,6 +231,7 @@ export default function Terminal() {
           INITIALIZING ORCA ENTERPRISE ENGINE TERMINAL…
         </div>
       )}
+      <UpdateBanner />
       <StatusLine />
       <Modals />
       {auth.user && (inspectorOpen || inspectorLoaded) && <Suspense fallback={<div role="status">Loading instrument inspector…</div>}><InstrumentInspector /></Suspense>}

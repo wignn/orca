@@ -89,7 +89,7 @@ function withOverlays(style: StyleSpecification, isLight: boolean): StyleSpecifi
     ...style,
     sources: {
       ...style.sources,
-      macro_countries: { type: "geojson", data: enrichCountriesGeoJson(rawCountries as any, "inflation") },
+      macro_countries: { type: "geojson", data: empty },
       coverage: { type: "geojson", data: empty },
       vessels: { type: "geojson", data: empty },
       flights: { type: "geojson", data: empty },
@@ -479,15 +479,24 @@ export function VesselChart({
     };
   }, [theme]);
 
-  // Update Macro Countries GeoJSON with dynamic choropleth colors
+  // Update Macro Countries GeoJSON with dynamic choropleth colors only when layer is visible
+  const macroLoadedRef = useRef(false);
   useEffect(() => {
     const map = mapRef.current;
     const source = map?.getSource<GeoJSONSource>("macro_countries");
     if (!map || !source) return;
+    if (!layers.macro) {
+      if (macroLoadedRef.current) {
+        source.setData(empty);
+        macroLoadedRef.current = false;
+      }
+      return;
+    }
 
     const enriched = enrichCountriesGeoJson(rawCountries as any, macroMetric, liveMacroOverrides);
     source.setData(enriched);
-  }, [macroMetric, liveMacroOverrides, styleRevision]);
+    macroLoadedRef.current = true;
+  }, [layers.macro, macroMetric, liveMacroOverrides, styleRevision]);
 
   // Update Coverage area polygon
   useEffect(() => {
@@ -510,11 +519,19 @@ export function VesselChart({
     }
   }, [coverage, coverageKey, styleRevision]);
 
-  // Update Vessels GeoJSON with Distinct Colors
+  // Update Vessels GeoJSON with Distinct Colors only when vessels layer is visible
+  const vesselsLoadedRef = useRef(false);
   useEffect(() => {
     const map = mapRef.current;
     const source = map?.getSource<GeoJSONSource>("vessels");
     if (!map || !source) return;
+    if (!layers.vessels) {
+      if (vesselsLoadedRef.current) {
+        source.setData(empty);
+        vesselsLoadedRef.current = false;
+      }
+      return;
+    }
 
     source.setData({
       type: "FeatureCollection",
@@ -536,7 +553,8 @@ export function VesselChart({
         };
       }),
     });
-  }, [vessels, styleRevision, selectedVesselMmsi, isStale, theme]);
+    vesselsLoadedRef.current = true;
+  }, [layers.vessels, vessels, styleRevision, selectedVesselMmsi, isStale, theme]);
 
   // Update Flights GeoJSON
   useEffect(() => {

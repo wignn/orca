@@ -379,8 +379,8 @@ export const WatchlistPanel: React.FC = () => {
                 padding: '6px 8px',
                 alignItems: 'center',
                 cursor: 'pointer',
-                backgroundColor: isSelected ? 'rgba(59, 130, 246, 0.08)' : 'transparent',
-                borderLeft: isSelected ? '2px solid #3b82f6' : '2px solid transparent',
+                backgroundColor: isSelected ? THEME_TOKENS.colors.accentBg : 'transparent',
+                borderLeft: isSelected ? `2px solid ${THEME_TOKENS.colors.accent}` : '2px solid transparent',
                 borderBottom: `1px solid ${THEME_TOKENS.colors.borderSubtle}`,
                 fontFamily: THEME_TOKENS.typography?.fontMono,
                 fontVariantNumeric: 'tabular-nums',
@@ -413,18 +413,8 @@ export const WatchlistPanel: React.FC = () => {
                 </span>
                 {market && (
                   <span
-                    style={{
-                      flexShrink: 0,
-                      fontSize: 9,
-                      fontWeight: 700,
-                      lineHeight: 1.25,
-                      padding: '0 4px',
-                      borderRadius: 2,
-                      letterSpacing: '0.03em',
-                      color: market === 'PERP' ? THEME_TOKENS.colors.gold : THEME_TOKENS.colors.accent,
-                      backgroundColor: market === 'PERP' ? THEME_TOKENS.colors.goldBg : 'rgba(59, 130, 246, 0.12)',
-                      border: `1px solid ${market === 'PERP' ? THEME_TOKENS.colors.gold : THEME_TOKENS.colors.accent}`
-                    }}
+                    className={`mkt-badge ${market === 'PERP' ? 'perp' : 'spot'}`}
+                    style={{ marginLeft: 'auto' }}
                   >
                     {market}
                   </span>

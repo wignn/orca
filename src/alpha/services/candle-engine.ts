@@ -364,8 +364,18 @@ export class CandleEngine {
         return { bars: [], hasMore: false }
       }
 
-      // Prepend to active bars
-      this.activeBars = [...uniqueOlderBars, ...this.activeBars]
+      // Prepend to active bars with bounded sliding window to keep RAM steady on deep scroll
+      const MAX_HISTORY_BARS = 5000
+      const combined = [...uniqueOlderBars, ...this.activeBars]
+      if (combined.length >= MAX_HISTORY_BARS) {
+        const excess = combined.length - MAX_HISTORY_BARS
+        this.activeBars = excess > 0 ? combined.slice(excess) : combined
+        return {
+          bars: excess >= uniqueOlderBars.length ? [] : uniqueOlderBars.slice(excess),
+          hasMore: false
+        }
+      }
+      this.activeBars = combined
 
       return {
         bars: uniqueOlderBars,

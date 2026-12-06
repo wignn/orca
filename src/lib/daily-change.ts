@@ -1,12 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { getMarketSessionParams } from "../alpha/utils/market-session";
+import { lruGet, lruSet } from "./lru";
 
 const DAY_MS = 86_400_000;
 const TTL_MS = 15 * 60_000;
 const RETRY_MS = 5 * 60_000;
 const MAX_CONCURRENT = 2;
 const MAX_QUEUE = 80;
+const MAX_CACHE_SYMBOLS = 500;
 const cache = new Map<string, { close: number | null; closes: number[]; fetchedAt: number }>();
 const pending = new Map<string, Promise<void>>();
 const listeners = new Set<() => void>();
@@ -146,7 +148,7 @@ async function fetchClose(symbol: string): Promise<void> {
   try {
     const isTauri = typeof window !== "undefined" && Boolean((window as any).__TAURI_INTERNALS__);
     if (!isTauri) {
-      cache.set(clean, { close: null, closes: [], fetchedAt: Date.now() - TTL_MS + RETRY_MS });
+      lruSet(cache, clean, { close: null, closes: [], fetchedAt: Date.now() - TTL_MS + RETRY_MS }, MAX_CACHE_SYMBOLS);
       return;
     }
 
@@ -177,10 +179,10 @@ async function fetchClose(symbol: string): Promise<void> {
     }
 
     const closes = parsed.slice(-24).map((r) => r.close);
-    cache.set(clean, { close: baselineClose, closes, fetchedAt: Date.now() });
+    lruSet(cache, clean, { close: baselineClose, closes, fetchedAt: Date.now() }, MAX_CACHE_SYMBOLS);
   } catch {
     const prev = cache.get(clean);
-    cache.set(clean, { close: prev?.close ?? null, closes: prev?.closes ?? [], fetchedAt: Date.now() - TTL_MS + RETRY_MS });
+    lruSet(cache, clean, { close: prev?.close ?? null, closes: prev?.closes ?? [], fetchedAt: Date.now() - TTL_MS + RETRY_MS }, MAX_CACHE_SYMBOLS);
   } finally {
     notify();
   }
@@ -214,12 +216,12 @@ export function request(symbols: string[]) {
 
 export function getDayClose(symbol: string): number | null {
   const clean = symbol.trim().toUpperCase();
-  return cache.get(clean)?.close ?? null;
+  return lruGet(cache, clean)?.close ?? null;
 }
 
 export function getSparkCloses(symbol: string): number[] | null {
   const clean = symbol.trim().toUpperCase();
-  const closes = cache.get(clean)?.closes;
+  const closes = lruGet(cache, clean)?.closes;
   return closes && closes.length > 1 ? closes : null;
 }
 
@@ -227,14 +229,14 @@ export function setDayClose(symbol: string, close: number): void {
   const clean = symbol.trim().toUpperCase();
   if (Number.isFinite(close) && close > 0) {
     const prev = cache.get(clean);
-    cache.set(clean, { close, closes: prev?.closes ?? [], fetchedAt: Date.now() });
+    lruSet(cache, clean, { close, closes: prev?.closes ?? [], fetchedAt: Date.now() }, MAX_CACHE_SYMBOLS);
     notify();
   }
 }
 
 export function dailyChange(symbol: string, price: unknown): number | null {
   const clean = symbol.trim().toUpperCase();
-  const entry = cache.get(clean);
+  const entry = lruGet(cache, clean);
   const close = entry?.close;
   const current = Number(price);
 

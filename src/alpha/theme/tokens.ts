@@ -6,35 +6,38 @@
 import type { DeepPartial, Styles } from 'klinecharts'
 
 export const THEME_COLORS_DARK = {
-  bgApp: '#0b0e14',
-  bgSurface: '#11151f',
-  bgSurfaceHover: '#181e2b',
-  bgActive: '#1e2638',
-  borderSubtle: 'rgba(255, 255, 255, 0.07)',
-  borderMedium: 'rgba(255, 255, 255, 0.12)',
-  borderFocus: '#3b82f6',
-  textPrimary: '#d8dce6',
-  textSecondary: '#838896',
-  textMuted: '#525766',
-  textBright: '#f4f6fc',
-  bullish: '#10b981',
-  bullishBg: 'rgba(16, 185, 129, 0.12)',
-  bearish: '#f43f5e',
-  bearishBg: 'rgba(244, 63, 94, 0.12)',
-  accent: '#3b82f6',
-  accentHover: '#2563eb',
-  gold: '#f59e0b',
-  goldBg: 'rgba(245, 158, 11, 0.12)'
+  bgApp: '#08090b',
+  bgSurface: '#101215',
+  bgSurfaceHover: '#1b1e22',
+  bgActive: '#25201a',
+  borderSubtle: 'rgba(255, 255, 255, 0.08)',
+  borderMedium: '#34383e',
+  borderFocus: '#ff9e32',
+  textPrimary: '#e4e5e2',
+  textSecondary: '#a2a5a9',
+  textMuted: '#767a80',
+  textBright: '#f4f4f0',
+  bullish: '#53d391',
+  bullishBg: 'rgba(83, 211, 145, 0.14)',
+  bearish: '#f26d6d',
+  bearishBg: 'rgba(242, 109, 109, 0.14)',
+  accent: '#ff9e32',
+  accentHover: '#e88b20',
+  accentBg: 'rgba(255, 158, 50, 0.14)',
+  accentBorder: 'rgba(255, 158, 50, 0.34)',
+  onAccent: '#08090b',
+  gold: '#ff9e32',
+  goldBg: 'rgba(255, 158, 50, 0.14)'
 } as const
 
 export const THEME_COLORS_LIGHT = {
   bgApp: '#f4f1ea',
   bgSurface: '#fdfcfa',
-  bgSurfaceHover: '#efeae0',
-  bgActive: '#e5ddd0',
+  bgSurfaceHover: '#eae5dc',
+  bgActive: '#f4e8d6',
   borderSubtle: '#e2dcd1',
   borderMedium: '#cdc5b8',
-  borderFocus: '#1d5fa8',
+  borderFocus: '#9e4708',
   textPrimary: '#1c1917',
   textSecondary: '#524d47',
   textMuted: '#6e675f',
@@ -43,8 +46,11 @@ export const THEME_COLORS_LIGHT = {
   bullishBg: 'rgba(14, 117, 79, 0.11)',
   bearish: '#bf2633',
   bearishBg: 'rgba(191, 38, 51, 0.11)',
-  accent: '#1d5fa8',
-  accentHover: '#174c88',
+  accent: '#9e4708',
+  accentHover: '#833a06',
+  accentBg: 'rgba(158, 71, 8, 0.11)',
+  accentBorder: 'rgba(158, 71, 8, 0.3)',
+  onAccent: '#fffdf9',
   gold: '#9e4708',
   goldBg: 'rgba(158, 71, 8, 0.11)'
 } as const
@@ -71,8 +77,11 @@ export const THEME_TOKENS = {
 
     accent: 'var(--accent)',
     accentHover: 'var(--accent-hover)',
-    gold: 'var(--gold, #f59e0b)',
-    goldBg: 'var(--gold-bg, rgba(245, 158, 11, 0.12))',
+    accentBg: 'var(--accent-bg, rgba(255, 158, 50, 0.14))',
+    accentBorder: 'var(--accent-border, rgba(255, 158, 50, 0.34))',
+    onAccent: 'var(--on-accent, #08090b)',
+    gold: 'var(--gold, #ff9e32)',
+    goldBg: 'var(--gold-bg, rgba(255, 158, 50, 0.14))',
 
     impactHigh: 'var(--bearish)',
     impactMedium: '#f59e0b',
@@ -102,14 +111,14 @@ export const THEME_TOKENS = {
  */
 export function getChartThemeStyles(theme: 'dark' | 'light'): DeepPartial<Styles> {
   const isDark = theme === 'dark'
-  const gridColor = isDark ? 'rgba(255, 255, 255, 0.035)' : 'rgba(28, 25, 23, 0.06)'
-  const axisColor = isDark ? 'rgba(255, 255, 255, 0.08)' : '#cdc5b8'
-  const textMuted = isDark ? '#838896' : '#524d47'
-  const bullish = isDark ? '#10b981' : '#0e754f'
-  const bearish = isDark ? '#f43f5e' : '#bf2633'
-  const areaLine = isDark ? '#3b82f6' : '#1d5fa8'
-  const labelBg = isDark ? '#363a45' : '#292524'
-  const labelFg = isDark ? '#ffffff' : '#fdfcfa'
+  const gridColor = isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(28, 25, 23, 0.06)'
+  const axisColor = isDark ? 'rgba(255, 255, 255, 0.09)' : '#cdc5b8'
+  const textMuted = isDark ? '#939699' : '#524d47'
+  const bullish = isDark ? '#53d391' : '#0e754f'
+  const bearish = isDark ? '#f26d6d' : '#bf2633'
+  const areaLine = isDark ? '#ff9e32' : '#9e4708'
+  const labelBg = isDark ? '#1b1e22' : '#292524'
+  const labelFg = isDark ? '#f0f0ec' : '#fdfcfa'
 
   return {
     grid: {
@@ -147,8 +156,8 @@ export function getChartThemeStyles(theme: 'dark' | 'light'): DeepPartial<Styles
         value: 'close',
         smooth: true,
         backgroundColor: [
-          { offset: 0, color: isDark ? 'rgba(59, 130, 246, 0.22)' : 'rgba(29, 95, 168, 0.18)' },
-          { offset: 1, color: isDark ? 'rgba(59, 130, 246, 0.0)' : 'rgba(29, 95, 168, 0.0)' }
+          { offset: 0, color: isDark ? 'rgba(255, 158, 50, 0.22)' : 'rgba(158, 71, 8, 0.18)' },
+          { offset: 1, color: isDark ? 'rgba(255, 158, 50, 0.0)' : 'rgba(158, 71, 8, 0.0)' }
         ]
       },
       priceMark: {

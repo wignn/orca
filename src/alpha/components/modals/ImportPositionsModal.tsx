@@ -293,7 +293,7 @@ const ImportPositionsModalDialog: React.FC<DialogProps> = ({ initialTab, initial
                 fontSize: 10,
                 padding: '2px 7px',
                 borderRadius: 4,
-                backgroundColor: 'rgba(59, 130, 246, 0.15)',
+                backgroundColor: THEME_TOKENS.colors.accentBg,
                 color: THEME_TOKENS.colors.accent,
                 fontWeight: 700
               }}
@@ -564,9 +564,9 @@ const ImportPositionsModalDialog: React.FC<DialogProps> = ({ initialTab, initial
                         padding: '2px 8px',
                         fontSize: 10,
                         fontWeight: 700,
-                        backgroundColor: 'rgba(59, 130, 246, 0.15)',
+                        backgroundColor: THEME_TOKENS.colors.accentBg,
                         color: THEME_TOKENS.colors.accent,
-                        border: `1px solid rgba(59, 130, 246, 0.3)`,
+                        border: `1px solid ${THEME_TOKENS.colors.accentBorder}`,
                         borderRadius: 4,
                         cursor: 'pointer'
                       }}
@@ -769,7 +769,7 @@ const ImportPositionsModalDialog: React.FC<DialogProps> = ({ initialTab, initial
                   cursor: 'pointer',
                   backgroundColor:
                     quickSide === 'buy' ? THEME_TOKENS.colors.bullish : THEME_TOKENS.colors.bearish,
-                  color: '#ffffff',
+                  color: THEME_TOKENS.colors.onAccent,
                   boxShadow: '0 4px 12px rgba(0, 0, 0, 0.3)',
                   transition: 'opacity 0.15s ease',
                   opacity: isSubmittingQuick ? 0.7 : 1
@@ -1047,7 +1047,7 @@ const ImportPositionsModalDialog: React.FC<DialogProps> = ({ initialTab, initial
                   fontSize: 13,
                   cursor: parsedBatch.positions.length > 0 ? 'pointer' : 'not-allowed',
                   backgroundColor: THEME_TOKENS.colors.accent,
-                  color: '#ffffff',
+                  color: THEME_TOKENS.colors.onAccent,
                   boxShadow: '0 4px 12px rgba(0, 0, 0, 0.3)',
                   transition: 'opacity 0.15s ease',
                   opacity: parsedBatch.positions.length === 0 || isImporting ? 0.5 : 1
@@ -1130,7 +1130,7 @@ const ImportPositionsModalDialog: React.FC<DialogProps> = ({ initialTab, initial
                     fontSize: 12,
                     cursor: 'pointer',
                     backgroundColor: THEME_TOKENS.colors.accent,
-                    color: '#ffffff',
+                    color: THEME_TOKENS.colors.onAccent,
                     transition: 'all 0.15s ease'
                   }}
                 >

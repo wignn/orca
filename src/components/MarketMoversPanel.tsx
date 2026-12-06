@@ -11,7 +11,12 @@ const emptyCatalog: Record<string, CatalogEntry> = {};
 const categoryLabels: Record<string, string> = { forex: 'Forex', crypto: 'Crypto', indices: 'Indices', metals: 'Metals', commodity: 'Commodities', commodities: 'Commodities', stocks: 'Stocks', bonds: 'Bonds', funds: 'Funds', unclassified: 'Unclassified' };
 const categoryLabel = (value: string) => categoryLabels[value] ?? value;
 
-export default function MarketMoversPanel() {
+export default function MarketMoversPanel({ active = true }: { active?: boolean }) {
+  if (!active) return null;
+  return <MarketMoversBody />;
+}
+
+function MarketMoversBody() {
   const mon = useStore((state) => state.mon);
   const catalog = useStore((state) => state.ov?.settings?.symbolInfo) ?? emptyCatalog;
   const symbol = useStore((state) => state.symbol);

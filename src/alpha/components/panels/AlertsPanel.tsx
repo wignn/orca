@@ -243,7 +243,7 @@ export const AlertsPanel: React.FC<{ contextSymbol?: string | null; contextPrice
               fontWeight: 600,
               justifyContent: 'center',
               backgroundColor: THEME_TOKENS.colors.accent,
-              color: '#ffffff'
+              color: THEME_TOKENS.colors.onAccent
             }}
           >
             {isSaving ? 'Saving…' : 'Save Alert'}

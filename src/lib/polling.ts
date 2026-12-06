@@ -13,8 +13,8 @@ export function createPollTask(run: () => Promise<unknown>, isVisible: () => boo
   };
 }
 
-export function every(ms: number, run: () => Promise<unknown>) {
-  const task = createPollTask(run, () => !document.hidden);
+export function every(ms: number, run: () => Promise<unknown>, shouldRun?: () => boolean) {
+  const task = createPollTask(run, () => !document.hidden && (shouldRun ? shouldRun() : true));
   const id = setInterval(() => { void task.tick(); }, ms);
   return () => { task.stop(); clearInterval(id); };
 }

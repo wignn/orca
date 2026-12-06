@@ -4,8 +4,10 @@
  * and native Tauri plugins, implementing the full TerminalAPI contract.
  */
 
-import { Channel, invoke } from '@tauri-apps/api/core'
+import { invoke } from '@tauri-apps/api/core'
 import { isUsableHistoryBar, referenceBars, tradingViewHistory } from '../../lib/chart-history'
+import { subscribeNativeRealtime } from '../../lib/native-realtime'
+import { APP_VERSION } from '../../lib/app-version'
 import { tradingViewReference, canonicalInstrument } from '../../lib/instrument-routing'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { openUrl } from '@tauri-apps/plugin-opener'
@@ -69,9 +71,10 @@ export async function createTauriApi(): Promise<TerminalAPI> {
   const dbService: DatabaseService = sharedDbService
   await dbService.initialize()
 
-  const piaProvider = new PiaProvider(credManager)
+  const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__)
+  const piaProvider = new PiaProvider(credManager, { useNativeRealtime: isTauri })
 
-  if (typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__)) {
+  if (isTauri) {
     if (!isCloseHandlerRegistered) {
       isCloseHandlerRegistered = true
       await getCurrentWindow().onCloseRequested(async () => {
@@ -92,7 +95,7 @@ export async function createTauriApi(): Promise<TerminalAPI> {
 
   let currentUpdaterStatus: UpdaterStatus = {
     state: 'idle',
-    currentVersion: '3.0.18'
+    currentVersion: APP_VERSION
   }
   const updaterListeners = new Set<(status: UpdaterStatus) => void>()
   let updaterCheckPromise: Promise<UpdaterStatus> | null = null
@@ -106,26 +109,41 @@ export async function createTauriApi(): Promise<TerminalAPI> {
     })
   }
 
-  // High-performance typed IPC channel for native market ticks
-  if (typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__)) {
+  // Zero-ExecuteScript shared native realtime feed (single Rust WebSocket + fetch IPC batcher)
+  let unsubNativeRealtime: (() => void) | null = null
+  if (isTauri) {
     try {
-      const tickChannel = new Channel<{
-        s: string
-        p: number
-        t: number
-        v: number
-        d: number
-      }>((tick) => {
-        piaProvider.pushNativeTick(tick)
+      let lastConnKey = ''
+      unsubNativeRealtime = subscribeNativeRealtime((batch) => {
+        const st = batch.status
+        if (st && (st.connected !== undefined || st.status || st.error)) {
+          const nextKey = `${Boolean(st.connected)}|${st.status ?? ''}|${st.error ?? ''}`
+          if (nextKey !== lastConnKey) {
+            lastConnKey = nextKey
+            if (st.connected) {
+              piaProvider.setNativeConnectionState({ status: 'connected', lastHeartbeat: Date.now() })
+            } else if (st.error) {
+              piaProvider.setNativeConnectionState({ status: 'error', error: String(st.error) })
+            } else if (st.status === 'CONNECTING') {
+              piaProvider.setNativeConnectionState({ status: 'connecting' })
+            } else {
+              piaProvider.setNativeConnectionState({ status: 'disconnected' })
+            }
+          }
+        }
+        for (const tick of batch.ticks) {
+          piaProvider.pushNativeTick(tick)
+        }
+        for (const ev of batch.otherEvents) {
+          piaProvider.ingestNativeEvent(ev)
+        }
       })
-
-      invoke('subscribe_market_ticks', { channel: tickChannel }).catch((e) => {
-        console.warn('[tauri-bridge] subscribe_market_ticks warning:', e)
-      })
+      invoke('pia_start_realtime', { initialSymbols: [] }).catch(() => {})
     } catch (e) {
-      console.warn('[tauri-bridge] Failed to initialize native tick channel:', e)
+      console.warn('[tauri-bridge] Failed to initialize native realtime subscriber:', e)
     }
   }
+  void unsubNativeRealtime
 
   const api: TerminalAPI = {
     market: {
@@ -184,13 +202,22 @@ export async function createTauriApi(): Promise<TerminalAPI> {
       getSmartAlerts: () => piaProvider.getSmartAlerts(),
       reconnect: () => Promise.resolve(piaProvider.reconnectRealtime('user-bridge')),
       subscribePrice: (symbol: string) => {
-        if (typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__)) {
-          invoke('pia_subscribe_symbols', { symbols: [symbol] }).catch(() => {})
+        const clean = symbol?.trim().toUpperCase()
+        const prevCount = piaProvider.getSubscriptionCount(clean)
+        const ok = piaProvider.subscribePrice(clean)
+        if (isTauri && clean && prevCount === 0) {
+          invoke('pia_subscribe_symbols', { symbols: [clean], scope: 'alpha_ref', active: false }).catch(() => {})
         }
-        return Promise.resolve(piaProvider.subscribePrice(symbol))
+        return Promise.resolve(ok)
       },
-      unsubscribePrice: (symbol: string) =>
-        Promise.resolve(piaProvider.unsubscribePrice(symbol)),
+      unsubscribePrice: (symbol: string) => {
+        const clean = symbol?.trim().toUpperCase()
+        const ok = piaProvider.unsubscribePrice(clean)
+        if (isTauri && clean && piaProvider.getSubscriptionCount(clean) === 0) {
+          invoke('pia_unsubscribe_symbols', { symbols: [clean], scope: 'alpha_ref' }).catch(() => {})
+        }
+        return Promise.resolve(ok)
+      },
       onPriceUpdate: (callback: (quote: PriceQuote) => void) =>
         piaProvider.on(IPC_CHANNELS.MARKET_ON_PRICE_UPDATE, callback),
       onConnectionState: (callback: (state: ConnectionState) => void) =>
@@ -546,7 +573,7 @@ export async function createTauriApi(): Promise<TerminalAPI> {
           if (res.state === 'available') {
             currentUpdaterStatus = {
               state: 'available',
-              currentVersion: res.currentVersion || '3.0.18',
+              currentVersion: res.currentVersion || APP_VERSION,
               availableVersion: res.availableVersion,
               progressPercent: 0
             }
@@ -564,12 +591,12 @@ export async function createTauriApi(): Promise<TerminalAPI> {
           } else if (res.state === 'up-to-date') {
             currentUpdaterStatus = {
               state: 'not-available',
-              currentVersion: res.currentVersion || '3.0.18'
+              currentVersion: res.currentVersion || APP_VERSION
             }
           } else {
             currentUpdaterStatus = {
               state: 'error',
-              currentVersion: '3.0.18',
+              currentVersion: APP_VERSION,
               error: res.error
             }
           }

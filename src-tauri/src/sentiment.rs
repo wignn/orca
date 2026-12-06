@@ -1,9 +1,10 @@
 use serde_json::{json, Value};
-use std::{sync::OnceLock, time::Duration};
+use std::time::Duration;
 
-const URL: &str = "https://feargreedchart.com/api/?action=all";
-const MAX_BODY: usize = 256 * 1024;
+const ALTERNATIVE_ME_URL: &str = "https://api.alternative.me/fng/?limit=1";
+#[cfg(test)]
 const HTML_ERROR: &str = "Market source returned HTML instead of index data.";
+#[cfg(test)]
 const FORMAT_ERROR: &str = "Market source returned invalid index data.";
 const SOURCE_ERROR: &str = "Market data source unavailable.";
 
@@ -18,6 +19,7 @@ fn check_market_response(status: reqwest::StatusCode, content_type: Option<&str>
     Ok(())
 }
 
+#[cfg(test)]
 fn parse_market(body: &[u8]) -> Result<Value, &'static str> {
     let trimmed = body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body);
     if trimmed.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'<') {
@@ -29,6 +31,137 @@ fn parse_market(body: &[u8]) -> Result<Value, &'static str> {
         .filter(|score| score.is_finite() && (0.0..=100.0).contains(score))
         .ok_or(FORMAT_ERROR)?;
     Ok(json!({ "score": score, "ts": data["ts"], "components": data["score"]["components"] }))
+}
+
+fn pretty_component_name(raw: &str) -> String {
+    raw.trim()
+        .split(|c: char| c == '_' || c == '-' || c.is_whitespace())
+        .filter(|part| !part.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => {
+                    let mut s = first.to_uppercase().to_string();
+                    s.push_str(&chars.as_str().to_lowercase());
+                    s
+                }
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn parse_timestamp_secs(val: &Value) -> Option<i64> {
+    if let Some(n) = val
+        .as_i64()
+        .or_else(|| val.as_f64().filter(|f| f.is_finite()).map(|f| f as i64))
+    {
+        return (n > 0).then_some(if n >= 100_000_000_000 { n / 1000 } else { n });
+    }
+    let s = val.as_str()?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(n) = s.parse::<i64>() {
+        return (n > 0).then_some(if n >= 100_000_000_000 { n / 1000 } else { n });
+    }
+    chrono::DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|dt| dt.timestamp())
+        .filter(|ts| *ts > 0)
+}
+
+fn parse_pia_fear_greed(data: &Value) -> Option<Value> {
+    if data.get("error").is_some_and(|v| !v.is_null()) {
+        return None;
+    }
+    let score = data
+        .get("score")
+        .and_then(|v| v.as_f64())
+        .filter(|s| s.is_finite() && (0.0..=100.0).contains(s))?;
+    let ts = data
+        .get("updated_at")
+        .or_else(|| data.get("date"))
+        .or_else(|| data.get("ts"))
+        .and_then(parse_timestamp_secs);
+
+    let mut components: Vec<Value> = Vec::new();
+    if let Some(arr) = data.get("components").and_then(|c| c.as_array()) {
+        for item in arr {
+            let Some(name) = item.get("name").and_then(|n| n.as_str()).map(pretty_component_name) else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let Some(val) = item
+                .get("score")
+                .or_else(|| item.get("val"))
+                .and_then(|v| v.as_f64())
+                .filter(|v| v.is_finite() && (0.0..=100.0).contains(v))
+            else {
+                continue;
+            };
+            let desc = item
+                .get("description")
+                .or_else(|| item.get("desc"))
+                .and_then(|d| d.as_str())
+                .map(str::trim)
+                .filter(|d| !d.is_empty());
+            if let Some(desc) = desc {
+                components.push(json!({ "name": name, "val": val, "desc": desc }));
+            } else {
+                components.push(json!({ "name": name, "val": val }));
+            }
+        }
+    } else if let Some(obj) = data.get("components").and_then(|c| c.as_object()) {
+        for (k, v) in obj {
+            let name = pretty_component_name(k);
+            if name.is_empty() {
+                continue;
+            }
+            if let Some(val) = v.as_f64().filter(|n| n.is_finite() && (0.0..=100.0).contains(n)) {
+                components.push(json!({ "name": name, "val": val }));
+            }
+        }
+    }
+
+    Some(json!({
+        "score": score,
+        "ts": ts,
+        "components": components
+    }))
+}
+
+fn parse_alternative_me(data: &Value) -> Option<Value> {
+    let item = data.get("data")?.as_array()?.first()?;
+    let score = item
+        .get("value")
+        .and_then(|v| {
+            v.as_f64()
+                .or_else(|| v.as_str()?.trim().parse::<f64>().ok())
+        })
+        .filter(|s| s.is_finite() && (0.0..=100.0).contains(s))?;
+    let ts = item.get("timestamp").and_then(parse_timestamp_secs)?;
+    let classification = item
+        .get("value_classification")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Market Sentiment");
+
+    Some(json!({
+        "score": score,
+        "ts": ts,
+        "components": [
+            {
+                "name": "Crypto Sentiment",
+                "val": score,
+                "desc": format!("Alternative.me — {classification}")
+            }
+        ]
+    }))
 }
 
 pub(crate) async fn fetch_feargreed_via_service(action: &str) -> Result<Value, String> {
@@ -54,64 +187,68 @@ pub(crate) async fn fetch_feargreed_via_service(action: &str) -> Result<Value, S
 
 #[tauri::command]
 pub(crate) async fn get_market_fear_greed() -> Result<Value, String> {
-    if let Ok(val) = fetch_feargreed_via_service("all").await {
-        if let Some(score) = val.get("score").and_then(|s| s.get("score")).and_then(|v| v.as_f64()) {
-            if (0.0..=100.0).contains(&score) {
-                return Ok(json!({
-                    "score": score,
-                    "ts": val["ts"],
-                    "components": val["score"]["components"]
-                }));
+    let mut pia_fallback: Option<Value> = None;
+
+    if let Ok(client) = crate::get_pia_client() {
+        if let Ok(val) = client
+            .request::<Value>(reqwest::Method::GET, "/api/v1/fear-greed/components", None, None)
+            .await
+        {
+            if let Some(parsed) = parse_pia_fear_greed(&val) {
+                let has_components = parsed
+                    .get("components")
+                    .and_then(|c| c.as_array())
+                    .is_some_and(|arr| !arr.is_empty());
+                let is_placeholder =
+                    parsed.get("score").and_then(|s| s.as_f64()) == Some(50.0) && !has_components;
+                if !is_placeholder {
+                    return Ok(parsed);
+                }
+                pia_fallback = Some(parsed);
+            }
+        }
+
+        if let Ok(val) = client.get_fear_greed().await {
+            if let Some(parsed) = parse_pia_fear_greed(&val) {
+                let has_components = parsed
+                    .get("components")
+                    .and_then(|c| c.as_array())
+                    .is_some_and(|arr| !arr.is_empty());
+                let is_placeholder =
+                    parsed.get("score").and_then(|s| s.as_f64()) == Some(50.0) && !has_components;
+                if !is_placeholder {
+                    return Ok(parsed);
+                }
+                if pia_fallback.is_none() {
+                    pia_fallback = Some(parsed);
+                }
             }
         }
     }
 
-    static CLIENT: OnceLock<Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
-    let client = CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(12))
-                .build()
-        })
-        .as_ref()
-        .map_err(|_| SOURCE_ERROR)?;
-    let mut response = client
-        .get(URL)
-        .header(reqwest::header::ACCEPT, "application/json")
-        .send()
-        .await
-        .map_err(|_| SOURCE_ERROR)?;
-    if !response.status().is_success() {
-        return Err(SOURCE_ERROR.into());
-    }
-    if response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|header| header.to_str().ok())
-        .is_some_and(|header| {
-            header
-                .split(';')
-                .next()
-                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/html"))
-        })
-    {
-        return Err(HTML_ERROR.into());
-    }
-    if response
-        .content_length()
-        .is_some_and(|length| length > MAX_BODY as u64)
-    {
-        return Err(FORMAT_ERROR.into());
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| SOURCE_ERROR)? {
-        if chunk.len() > MAX_BODY - body.len() {
-            return Err(FORMAT_ERROR.into());
+    if let Ok(client) = crate::shared_http_client() {
+        if let Ok(response) = client
+            .get(ALTERNATIVE_ME_URL)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+        {
+            if response.status().is_success() {
+                if let Ok(json_val) = response.json::<Value>().await {
+                    if let Some(parsed) = parse_alternative_me(&json_val) {
+                        return Ok(parsed);
+                    }
+                }
+            }
         }
-        body.extend_from_slice(&chunk);
     }
-    parse_market(&body).map_err(str::to_owned)
+
+    if let Some(fallback) = pia_fallback {
+        return Ok(fallback);
+    }
+
+    Err(SOURCE_ERROR.into())
 }
 
 #[cfg(test)]
@@ -154,5 +291,68 @@ mod tests {
         assert!(parse_market(br#"{"score":{"score":103}}"#).is_err());
         assert!(parse_market(br#"{"score":{"score":"35"}}"#).is_err());
         assert!(parse_market(b"garbage").is_err());
+    }
+
+    #[test]
+    fn parses_pia_components_and_latest_formats_and_rejects_errors() {
+        let components_payload = json!({
+            "scope": "global",
+            "score": 62.5,
+            "label": "greed",
+            "updated_at": "2026-12-06T01:00:00Z",
+            "components": [
+                { "name": "momentum", "score": 71.0, "description": "Short-term momentum" },
+                { "name": "safe_haven", "score": 48.0, "description": "Treasury spread" },
+                { "name": "news_risk", "score": null, "description": "Missing component" }
+            ]
+        });
+        let parsed = parse_pia_fear_greed(&components_payload).expect("valid pia components");
+        assert_eq!(parsed["score"], 62.5);
+        assert!(parsed["ts"].as_i64().unwrap() > 1_700_000_000);
+        let items = parsed["components"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["name"], "Momentum");
+        assert_eq!(items[0]["val"], 71.0);
+        assert_eq!(items[0]["desc"], "Short-term momentum");
+        assert_eq!(items[1]["name"], "Safe Haven");
+
+        let latest_payload = json!({
+            "score": 44.0,
+            "date": "2026-12-06T00:00:00Z",
+            "components": { "momentum": 52.0, "volatility": 36.0 }
+        });
+        let latest = parse_pia_fear_greed(&latest_payload).expect("valid pia latest");
+        assert_eq!(latest["score"], 44.0);
+        assert_eq!(latest["components"].as_array().unwrap().len(), 2);
+
+        let err_payload = json!({ "error": "internal server error" });
+        assert!(parse_pia_fear_greed(&err_payload).is_none());
+    }
+
+    #[test]
+    fn parses_alternative_me_payload_and_rejects_invalid_scores() {
+        let valid = json!({
+            "name": "Fear and Greed Index",
+            "data": [{
+                "value": "12",
+                "value_classification": "Extreme Fear",
+                "timestamp": "1796515200"
+            }]
+        });
+        let parsed = parse_alternative_me(&valid).expect("valid alternative.me payload");
+        assert_eq!(parsed["score"], 12.0);
+        assert_eq!(parsed["ts"], 1796515200);
+        assert_eq!(parsed["components"][0]["name"], "Crypto Sentiment");
+        assert_eq!(parsed["components"][0]["val"], 12.0);
+        assert_eq!(parsed["components"][0]["desc"], "Alternative.me — Extreme Fear");
+
+        let invalid = json!({
+            "data": [{
+                "value": "150",
+                "value_classification": "Invalid",
+                "timestamp": "1796515200"
+            }]
+        });
+        assert!(parse_alternative_me(&invalid).is_none());
     }
 }

@@ -182,7 +182,10 @@ export type GetCalendarInput = z.infer<typeof GetCalendarSchema>
 
 export const GetNewsSchema = z.object({
   category: z.string().optional(),
-  limit: z.number().int().min(1).max(100).optional().default(20)
+  q: z.string().optional(),
+  source: z.string().optional(),
+  offset: z.number().int().min(0).optional(),
+  limit: z.number().int().min(1).max(200).optional().default(100)
 })
 export type GetNewsInput = z.infer<typeof GetNewsSchema>
 

@@ -34,7 +34,7 @@ function parseYouTubeInput(input: string): { type: "channel" | "video"; target: 
   return { type: "video", target: clean };
 }
 
-export function LiveTVPanel() {
+export function LiveTVPanel({ active = true }: { active?: boolean }) {
   const [channelId, setChannelId] = useState<string>(() => {
     return localStorage.getItem("orca_tv_channel") || "sky";
   });
@@ -44,6 +44,7 @@ export function LiveTVPanel() {
   const [showInput, setShowInput] = useState(false);
   const [inputVal, setInputVal] = useState(customUrl);
   const [isMuted, setIsMuted] = useState(true);
+  const [isStreaming, setIsStreaming] = useState(false);
 
   const selectChannel = (id: string) => {
     if (id === "custom") {
@@ -52,6 +53,7 @@ export function LiveTVPanel() {
       setChannelId(id);
       localStorage.setItem("orca_tv_channel", id);
       setShowInput(false);
+      setIsStreaming(true);
     }
   };
 
@@ -62,7 +64,14 @@ export function LiveTVPanel() {
     localStorage.setItem("orca_tv_channel", "custom");
     localStorage.setItem("orca_tv_custom_url", inputVal.trim());
     setShowInput(false);
+    setIsStreaming(true);
   };
+
+  const activePresetName =
+    channelId === "custom"
+      ? "CUSTOM STREAM"
+      : (PRESETS.find((p) => p.id === channelId) || PRESETS[0]).name;
+  const mountIframe = isStreaming && (active || !isMuted);
 
   let embedUrl = "";
   if (channelId === "custom") {
@@ -115,13 +124,30 @@ export function LiveTVPanel() {
           >
             {isMuted ? "🔇" : "🔊"}
           </button>
+          {isStreaming && (
+            <button
+              type="button"
+              className="kbtn"
+              onClick={() => setIsStreaming(false)}
+              title="Stop Stream & Release Bandwidth"
+              style={{ padding: "0 5px", fontSize: "10px" }}
+            >
+              ■ STOP
+            </button>
+          )}
         </div>
 
         <div className="ph-r tv-header-right">
-          <span className="live">
-            <span className="pulse" />
-            LIVE
-          </span>
+          {isStreaming ? (
+            <span className="live">
+              <span className="pulse" />
+              LIVE
+            </span>
+          ) : (
+            <span className="muted" style={{ fontSize: "10px" }}>
+              STANDBY
+            </span>
+          )}
         </div>
       </div>
 
@@ -148,14 +174,28 @@ export function LiveTVPanel() {
 
       {/* Main Video Body */}
       <div className="tv-player-wrap">
-        <iframe
-          key={embedUrl}
-          src={embedUrl}
-          className="tv-player-frame"
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-          allowFullScreen
-          title="Live Financial TV"
-        />
+        {mountIframe ? (
+          <iframe
+            key={embedUrl}
+            src={embedUrl}
+            className="tv-player-frame"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+            allowFullScreen
+            title="Live Financial TV"
+          />
+        ) : (
+          <div className="tv-standby">
+            <span className="tag amb">{activePresetName}</span>
+            <p className="muted">On-demand broadcast · idle to save CPU/RAM</p>
+            <button
+              type="button"
+              className="kbtn amber"
+              onClick={() => setIsStreaming(true)}
+            >
+              ▶ LOAD STREAM
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

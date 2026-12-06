@@ -5,6 +5,8 @@ import { ensureTauriApi } from "../alpha/services/tauri-bridge";
 import { getState, subscribe } from "../lib/store";
 import { selectSymbol } from "../lib/data";
 import { linkSymbols } from "../lib/linked-symbol";
+import { dailyChange } from "../lib/daily-change";
+import { registerAlphaQuoteReader, setAlphaPresenceContext } from "../lib/discord-rpc";
 import { useMarketStore } from "../alpha/stores/useMarketStore";
 import { useTabStore } from "../alpha/stores/useTabStore";
 
@@ -47,6 +49,37 @@ export function AlphaWorkspace({ children }: { children?: React.ReactNode }): Re
       },
       subscribe: (listener) => useMarketStore.subscribe(listener),
     }, (symbol) => getState().ov?.settings?.symbols?.includes(symbol) === true);
+  }, [ready]);
+
+  useEffect(() => {
+    if (!ready) return;
+    registerAlphaQuoteReader(() => {
+      const st = useMarketStore.getState();
+      const sym = st.symbol;
+      const quote = sym ? st.prices[sym] : undefined;
+      const price = quote?.price;
+      const pct24h = quote?.change24hPercent ?? (sym && price ? dailyChange(sym, price) : null);
+      return {
+        price,
+        pct24h,
+        live: st.connectionState.status === "connected",
+      };
+    });
+    const initial = useMarketStore.getState();
+    setAlphaPresenceContext(initial.symbol, initial.timeframe);
+    let prevSym = initial.symbol;
+    let prevTf = initial.timeframe;
+    const unsub = useMarketStore.subscribe((state) => {
+      if (state.symbol !== prevSym || state.timeframe !== prevTf) {
+        prevSym = state.symbol;
+        prevTf = state.timeframe;
+        setAlphaPresenceContext(state.symbol, state.timeframe);
+      }
+    });
+    return () => {
+      unsub();
+      registerAlphaQuoteReader(null);
+    };
   }, [ready]);
 
   if (!ready) {

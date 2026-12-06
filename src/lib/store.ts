@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import type { NewsHeadline } from "./news-reader";
 
 export type Tick = {
   last?: string;
@@ -54,7 +55,18 @@ export type State = {
   mkt: any | null;
   decisions: any[];
   latest: Record<string, any>;
-  news: { forecasts: any[]; headlines: any[] };
+  news: {
+    forecasts: any[];
+    headlines: NewsHeadline[];
+    total: number | null;
+    hasMore: boolean;
+    loading: boolean;
+    loadingMore: boolean;
+    query: string;
+    source: string;
+    sources: string[];
+    error: string | null;
+  };
   symbol: string | null;
   newsScope: "all" | "symbol";
   inspectorOpen: boolean;
@@ -65,7 +77,7 @@ export type State = {
   tape: TapeEntry[];
   book: Book | null;
   socket: { connected: boolean; lastMsg: number; latencyMs: number | null; msgs: number; error?: string | null };
-  modal: { kind: "decision" | "state" | "keys" | "help" | "tf" | "universe" | "strategy"; data?: any } | null;
+  modal: { kind: "decision" | "state" | "keys" | "help" | "tf" | "universe" | "strategy" | "news-reader"; data?: any } | null;
   cmdHint: string | null;
   rev: { trades: number; events: number; eval: number };
   credentials: { baseUrl: string; wsUrl: string; apiKey?: string; jwtToken?: string };
@@ -81,7 +93,18 @@ let state: State = {
   mkt: null,
   decisions: [],
   latest: {},
-  news: { forecasts: [], headlines: [] },
+  news: {
+    forecasts: [],
+    headlines: [],
+    total: null,
+    hasMore: false,
+    loading: false,
+    loadingMore: false,
+    query: "",
+    source: "",
+    sources: [],
+    error: null,
+  },
   symbol: null,
   newsScope: "all",
   inspectorOpen: false,

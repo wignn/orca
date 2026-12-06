@@ -2,11 +2,19 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { AnalyticsSubmit } from "../lib/private-analytics-dev";
 import { post } from "../lib/api";
 import { loadOverview, selectSymbol, selectTf } from "../lib/data";
-import { getState, setState, useStore } from "../lib/store";
+import { getState, setState, useStore, type State } from "../lib/store";
 import { age, short } from "../lib/format";
 import { viewNavigation } from "../lib/view-navigation";
 import { playTerminalSound, getAudioConfig, setAudioConfig } from "../lib/audio";
-import { setThemePreference } from "../lib/theme";
+import { Sun, Moon } from "lucide-react";
+import { setThemePreference, toggleTheme, useTheme } from "../lib/theme";
+import { APP_VERSION } from "../lib/app-version";
+import {
+  downloadAndInstallUpdate,
+  getUpdaterState,
+  subscribeUpdater,
+  type AppUpdaterState,
+} from "../lib/updater";
 
 
 export function useNow(ms = 1000) {
@@ -125,7 +133,7 @@ export function CommandBar({ submitAnalytics }: { submitAnalytics?: AnalyticsSub
     }
     const sym = findSymbol(raw, syms);
     const tfm = ({ "1M": "1", "5M": "5", "15M": "15", "1H": "60", "4H": "240" } as Record<string, string>)[raw];
-    const views: Partial<Record<string, (typeof viewNavigation)[number]["id"]>> = {
+    const views: Partial<Record<string, State["view"]>> = {
       EVAL: "eval",
       HEAT: "heatmap",
       MAP: "macromaps",
@@ -204,8 +212,11 @@ export function CommandBar({ submitAnalytics }: { submitAnalytics?: AnalyticsSub
   );
 }
 
-export function FKeys() {
+export function FKeys({ researchEnabled = false }: { researchEnabled?: boolean }) {
   const view = useStore((s) => s.view);
+  const auth = useStore((s) => s.auth);
+  const symbol = useStore((s) => s.symbol);
+  const inspectorOpen = useStore((s) => s.inspectorOpen);
 
   return (
     <div className="fkeys">
@@ -224,7 +235,40 @@ export function FKeys() {
         </button>
       ))}
       <div className="fk-spacer" />
-      <div className="venue">MARKET DATA</div>
+      {auth.user && symbol ? (
+        <div className="fk-context" aria-label="Linked workspace context">
+          <span className="fk-link-pill" title="Exact instrument synced across Monitor, Alpha, and News">
+            <b>LINK A</b> {symbol}
+          </span>
+          <button
+            type="button"
+            className={inspectorOpen ? "kbtn mini on" : "kbtn mini"}
+            aria-expanded={inspectorOpen}
+            aria-controls="instrument-inspector"
+            onClick={() => {
+              playTerminalSound("click");
+              setState({ inspectorOpen: !inspectorOpen });
+            }}
+          >
+            INSPECTOR
+          </button>
+          {researchEnabled && (
+            <button
+              type="button"
+              className={view === "research" ? "kbtn mini on" : "kbtn mini"}
+              aria-pressed={view === "research"}
+              onClick={() => {
+                playTerminalSound("click");
+                setState({ view: "research" });
+              }}
+            >
+              RESEARCH
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="venue">MARKET DATA</div>
+      )}
     </div>
   );
 }
@@ -245,6 +289,10 @@ export function StatusLine() {
   const socket = useStore((s) => s.socket);
   const creds = useStore((s) => s.credentials);
   const [audioEnabled, setAudioEnabled] = useState(() => getAudioConfig().enabled);
+  const [updater, setUpdater] = useState<AppUpdaterState>(() => getUpdaterState());
+  const theme = useTheme();
+
+  useEffect(() => subscribeUpdater(setUpdater), []);
 
   useEffect(() => {
     const onUpdate = (e: any) => {
@@ -269,7 +317,21 @@ export function StatusLine() {
       <div>
         LATENCY: <b>{socket.latencyMs == null ? "—" : `${socket.latencyMs} ms`}</b>
       </div>
-      <div style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 12 }}>
+      <div style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 10 }}>
+        <button
+          type="button"
+          className="kbtn mini"
+          style={{ padding: "0 6px", display: "inline-flex", alignItems: "center", gap: 4, cursor: "pointer", fontSize: "10px" }}
+          onClick={() => {
+            toggleTheme();
+            playTerminalSound("click");
+          }}
+          title={theme.resolved === "light" ? "Switch to Dark Mode" : "Switch to Light Mode"}
+          aria-label={theme.resolved === "light" ? "Switch to Dark Mode" : "Switch to Light Mode"}
+        >
+          {theme.resolved === "light" ? <Sun size={10} aria-hidden="true" /> : <Moon size={10} aria-hidden="true" />}
+          {theme.resolved === "light" ? "LIGHT" : "DARK"}
+        </button>
         <button
           type="button"
           className={`kbtn mini ${audioEnabled ? "on" : ""}`}
@@ -284,7 +346,26 @@ export function StatusLine() {
         >
           {audioEnabled ? "AUDIO ON" : "AUDIO MUTED"}
         </button>
-        <span>VERSION: <b>v2.0.1-ENTERPRISE</b></span>
+        {(updater.status === "available" ||
+          updater.status === "downloading" ||
+          updater.status === "downloaded" ||
+          updater.status === "installing") && (
+          <button
+            type="button"
+            className="kbtn mini amber"
+            disabled={updater.status === "downloading" || updater.status === "installing"}
+            style={{ padding: "0 6px", fontSize: "10px", cursor: "pointer" }}
+            onClick={() => void downloadAndInstallUpdate()}
+            title="Download and install signed ORCA Enterprise update"
+          >
+            {updater.status === "downloading"
+              ? `UPDATING ${updater.progressPercent ?? 0}%`
+              : updater.status === "installing"
+                ? "INSTALLING…"
+                : `UPDATE v${updater.availableVersion ?? "NEW"}`}
+          </button>
+        )}
+        <span>VERSION: <b>v{APP_VERSION}-ENTERPRISE</b></span>
       </div>
     </footer>
   );

@@ -1,0 +1,227 @@
+name: Release ORCA Enterprise
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'website/**'
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump level
+        type: choice
+        default: patch
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+      prerelease:
+        description: Mark GitHub Release as prerelease
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-orca-enterprise
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      should_release: ${{ steps.bump.outputs.should_release }}
+      version: ${{ steps.bump.outputs.version }}
+      tag: ${{ steps.bump.outputs.tag }}
+      bump_type: ${{ steps.bump.outputs.bump_type }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify release secrets
+        shell: bash
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN != '' }}
+        run: |
+          if [ "$HAS_SIGNING_KEY" != "true" ]; then
+            echo "::error::Missing TAURI_SIGNING_PRIVATE_KEY secret in repository settings."
+            exit 1
+          fi
+          if [ "$HAS_RELEASE_TOKEN" != "true" ]; then
+            echo "::error::Missing RELEASE_REPO_TOKEN secret (Fine-Grained PAT with Contents Read/Write on wignn/orca-enterprise-releases)."
+            exit 1
+          fi
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Compute version and update changelog
+        id: bump
+        shell: bash
+        run: |
+          BUMP_MODE="auto"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            BUMP_MODE="${{ inputs.bump }}"
+          fi
+          bun scripts/release-bump.mjs \
+            --bump "$BUMP_MODE" \
+            --output-json release-meta.json \
+            --notes-out release-notes.md
+          SHOULD_RELEASE=$(jq -r '.shouldRelease' release-meta.json)
+          VERSION=$(jq -r '.nextVersion' release-meta.json)
+          TAG=$(jq -r '.tag' release-meta.json)
+          BUMP_TYPE=$(jq -r '.bumpType' release-meta.json)
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "bump_type=${BUMP_TYPE}" >> "$GITHUB_OUTPUT"
+
+      - name: Commit release metadata and push tag
+        if: steps.bump.outputs.should_release == 'true'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.bump.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock CHANGELOG.md
+          if [ -f Cargo.lock ] && git ls-files --error-unmatch Cargo.lock >/dev/null 2>&1; then
+            git add Cargo.lock
+          fi
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): ${RELEASE_TAG} [skip ci]"
+            git push origin HEAD:main
+          fi
+          if ! git rev-parse -q --verify "refs/tags/${RELEASE_TAG}" >/dev/null; then
+            git tag -a "${RELEASE_TAG}" -m "Release ${RELEASE_TAG}"
+            git push origin "refs/tags/${RELEASE_TAG}"
+          fi
+
+      - name: Upload release notes artifact
+        if: steps.bump.outputs.should_release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+          retention-days: 1
+
+  build-and-publish:
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout tagged release commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Download release notes
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/release-notes
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Python runtime builder
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: 'runtime/requirements.lock.txt'
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install pinned CPU runtime dependencies
+        run: python -m pip install -r runtime/requirements.lock.txt
+
+      - name: Run Kronos runtime unit tests
+        run: python -m unittest discover -s runtime -p "test_*.py" -v
+
+      - name: Bundle Kronos CPU runtime
+        run: python runtime/build.py
+
+      - name: Cache verified model assets
+        uses: actions/cache@v4
+        with:
+          path: .superpowers/kronos-model-cache
+          key: kronos-weights-${{ hashFiles('runtime/model-manifest.json') }}
+
+      - name: Verify bundled CPU inference and offline cache
+        shell: bash
+        run: |
+          RUNTIME="$PWD/src-tauri/resources/kronos-runtime/kronos-worker.exe"
+          python runtime/smoke.py --runtime "$RUNTIME" --cache-dir .superpowers/kronos-model-cache
+          python runtime/smoke.py --runtime "$RUNTIME" --cache-dir .superpowers/kronos-model-cache --offline
+          python runtime/smoke.py --runtime "$RUNTIME" --cache-dir .superpowers/kronos-model-cache --parent-exit
+
+      - name: Build Python market worker sidecar
+        run: bun run build:sidecar
+
+      - name: Build frontend bundle
+        run: bun run build
+
+      - name: TypeScript typecheck
+        run: bun run typecheck
+
+      - name: Frontend unit tests
+        run: bun test
+
+      - name: Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Load release notes
+        id: notes
+        shell: bash
+        run: |
+          DELIM="EOF_ORCA_NOTES_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+          {
+            echo "body<<${DELIM}"
+            cat "${RUNNER_TEMP}/release-notes/release-notes.md"
+            echo ""
+            echo "${DELIM}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build Desktop Application & Create GitHub Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          owner: wignn
+          repo: orca-enterprise-releases
+          tagName: ${{ needs.prepare.outputs.tag }}
+          releaseCommitish: main
+          releaseName: 'ORCA Enterprise ${{ needs.prepare.outputs.tag }}'
+          releaseBody: ${{ steps.notes.outputs.body }}
+          releaseDraft: false
+          prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease == true }}
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
+          uploadUpdaterSignatures: true
+          retryAttempts: 2

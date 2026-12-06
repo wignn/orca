@@ -4,6 +4,8 @@
  * Validates updates against cryptographic public key.
  */
 
+import { APP_VERSION } from '../../lib/app-version'
+
 export interface AppUpdateStatus {
   state: 'idle' | 'checking' | 'available' | 'up-to-date' | 'downloading' | 'downloaded' | 'error'
   currentVersion?: string
@@ -32,7 +34,7 @@ export function formatUpdateMessage(status: AppUpdateStatus): string {
     return `Version ${status.availableVersion} is available. ${status.releaseNotes || ''}`.trim()
   }
   if (status.state === 'up-to-date') {
-    return 'You are using the latest version of ORCA Alpha.'
+    return 'You are using the latest version of ORCA Enterprise.'
   }
   if (status.state === 'downloading') {
     return `Downloading update (${status.progressPercent ?? 0}%)...`
@@ -80,7 +82,7 @@ export async function checkForAppUpdates(options: UpdaterCheckOptions = {}): Pro
     activeUpdateHandle = null
     return {
       state: 'up-to-date',
-      currentVersion: update?.currentVersion || '3.0.18'
+      currentVersion: update?.currentVersion || APP_VERSION
     }
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err)
@@ -126,10 +128,10 @@ export async function downloadUpdatePackage(
     }
 
     if (typeof activeUpdateHandle.download === 'function') {
-      await activeUpdateHandle.download(handleDownloadEvent, { timeout: 60000 })
+      await activeUpdateHandle.download(handleDownloadEvent, { timeout: 300000 })
       return true
     } else if (typeof activeUpdateHandle.downloadAndInstall === 'function') {
-      await activeUpdateHandle.downloadAndInstall(handleDownloadEvent, { timeout: 60000 })
+      await activeUpdateHandle.downloadAndInstall(handleDownloadEvent, { timeout: 300000 })
       return true
     }
 

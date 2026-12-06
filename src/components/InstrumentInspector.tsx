@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { openNewsReader } from '../lib/data';
 import { getState, setState, subscribe, useStore } from '../lib/store';
 import { newsMatchesSymbol } from '../lib/news-context';
 import { alertsForSymbol } from '../lib/instrument-context';
@@ -76,7 +77,7 @@ export default function InstrumentInspector() {
           <div><dt>Orderbook source</dt><dd>{book?.symbol === symbol ? book.venue || 'Source not supplied' : 'No matching snapshot loaded'}</dd></div>
           <div><dt>Orderbook event time</dt><dd>{book?.symbol === symbol ? observationTime(book.sourceTimestampMs) : 'Not supplied'}</dd></div>
         </dl>
-        <section className="inspector-news" aria-label="Related loaded headlines"><h3>Related headlines</h3><p>Text matches in loaded headlines, not exhaustive coverage.</p>{!headlines.some((item) => newsMatchesSymbol(item, symbol)) && <p>No matching headlines loaded.</p>}{headlines.filter((item) => newsMatchesSymbol(item, symbol)).slice(0, 3).map((item, i) => <a key={`${item.id}-${i}`} href={/^https?:\/\//i.test(item.url ?? '') ? item.url : undefined} target="_blank" rel="noreferrer">{item.title}<small>{item.source}</small></a>)}<button type="button" className="kbtn" disabled={!symbol} onClick={() => setState({ newsScope: 'symbol', view: 'news', inspectorOpen: false })}>Open symbol news</button></section>
+        <section className="inspector-news" aria-label="Related loaded headlines"><h3>Related headlines</h3><p>Text matches in loaded headlines, not exhaustive coverage.</p>{!headlines.some((item) => newsMatchesSymbol(item, symbol)) && <p>No matching headlines loaded.</p>}{headlines.filter((item) => newsMatchesSymbol(item, symbol)).slice(0, 3).map((item, i) => <button type="button" key={`${item.id}-${i}`} className="inspector-news-item" onClick={() => openNewsReader(item)}>{item.title}<small>{item.source}</small></button>)}<button type="button" className="kbtn" disabled={!symbol} onClick={() => setState({ newsScope: 'symbol', view: 'news', inspectorOpen: false })}>Open symbol news</button></section>
         {status === 'loading' && <p className="inspector-message" role="status">Initializing local alert storage…</p>}
         {status === 'error' && <div className="inspector-message" role="alert">Local alert storage unavailable. Existing alerts have not been replaced.<button type="button" className="kbtn" onClick={() => setAttempt((n) => n + 1)}>Retry</button></div>}
         {status === 'ready' && <InspectorAlerts key={auth.email ?? auth.name ?? 'local'} symbol={symbol} />}

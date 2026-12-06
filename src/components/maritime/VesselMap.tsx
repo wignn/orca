@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Navigation, Ship, Plane, Compass, Globe, RefreshCw } from "lucide-react";
 import { VesselChart, type Flight, type GeointLayers, type GeointSelection } from "./VesselChart";
@@ -307,6 +307,8 @@ function CountryDetails({
   );
 }
 
+const EMPTY_FLIGHTS: Flight[] = [];
+
 export default function VesselMap() {
   const { resolved: theme } = useTheme();
   const [snapshot, setSnapshot] = useState<{ data: ReturnType<typeof parseSnapshot>; received: number } | null>(null);
@@ -401,7 +403,7 @@ export default function VesselMap() {
 
     const clock = window.setInterval(() => {
       if (!document.hidden) setNow(performance.now());
-    }, 5000);
+    }, 30_000);
 
     return () => {
       active = false;
@@ -412,17 +414,21 @@ export default function VesselMap() {
 
   const data = snapshot?.data;
   const elapsed = snapshot ? Math.max(0, now - snapshot.received) : 0;
-  const age = (v: Vessel) => (data?.generated ?? 0) - v.position_at_ms + elapsed;
-  const stale = (v: Vessel) => age(v) >= (data?.stale ?? 0);
+  const staleBucket = Math.floor(elapsed / 30_000);
+  const bucketElapsed = staleBucket * 30_000;
+  const stale = useCallback(
+    (v: Vessel) => (data?.generated ?? 0) - v.position_at_ms + bucketElapsed >= (data?.stale ?? 0),
+    [data?.generated, data?.stale, bucketElapsed],
+  );
   const filter = query.trim().toLowerCase();
 
   const recentVessels = useMemo(() => {
     return (
       data?.vessels
-        .filter((v) => data.generated - v.position_at_ms + elapsed < data.expires)
+        .filter((v) => data.generated - v.position_at_ms + bucketElapsed < data.expires)
         .sort((a, b) => b.position_at_ms - a.position_at_ms || a.mmsi - b.mmsi) ?? []
     );
-  }, [data, elapsed]);
+  }, [data, bucketElapsed]);
 
   const matches = useMemo(() => {
     return recentVessels.filter((v) => {
@@ -590,7 +596,7 @@ export default function VesselMap() {
       <div className="maritime-grid" style={{ flex: 1, minHeight: 0 }}>
         <VesselChart
           vessels={matches}
-          flights={layers.flights ? flights : []}
+          flights={layers.flights ? flights : EMPTY_FLIGHTS}
           coverage={data?.coverage ?? noCoverage}
           selected={selected}
           layers={layers}

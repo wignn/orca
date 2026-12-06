@@ -1,26 +1,29 @@
 :root {
-  --bg-app: #0b0e14;
-  --bg-surface: #11151f;
-  --bg-surface-hover: #181e2b;
-  --bg-active: #1e2638;
-  --border-subtle: rgba(255, 255, 255, 0.07);
-  --border-medium: rgba(255, 255, 255, 0.12);
-  --border-focus: #3b82f6;
+  --bg-app: #08090b;
+  --bg-surface: #101215;
+  --bg-surface-hover: #1b1e22;
+  --bg-active: #25201a;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-medium: #34383e;
+  --border-focus: #ff9e32;
 
-  --text-primary: #d8dce6;
-  --text-secondary: #838896;
-  --text-muted: #525766;
-  --text-bright: #f4f6fc;
+  --text-primary: #e4e5e2;
+  --text-secondary: #a2a5a9;
+  --text-muted: #767a80;
+  --text-bright: #f4f4f0;
 
-  --bullish: #10b981;
-  --bullish-bg: rgba(16, 185, 129, 0.12);
-  --bearish: #f43f5e;
-  --bearish-bg: rgba(244, 63, 94, 0.12);
+  --bullish: #53d391;
+  --bullish-bg: rgba(83, 211, 145, 0.14);
+  --bearish: #f26d6d;
+  --bearish-bg: rgba(242, 109, 109, 0.14);
 
-  --accent: #3b82f6;
-  --accent-hover: #2563eb;
-  --gold: #f59e0b;
-  --gold-bg: rgba(245, 158, 11, 0.12);
+  --accent: #ff9e32;
+  --accent-hover: #e88b20;
+  --accent-bg: rgba(255, 158, 50, 0.14);
+  --accent-border: rgba(255, 158, 50, 0.34);
+  --on-accent: #08090b;
+  --gold: #ff9e32;
+  --gold-bg: rgba(255, 158, 50, 0.14);
 
   --modal-backdrop: rgba(5, 7, 10, 0.78);
   --modal-shadow: 0 24px 50px -12px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.08);
@@ -32,11 +35,11 @@
 [data-theme='light'] {
   --bg-app: #f4f1ea;
   --bg-surface: #fdfcfa;
-  --bg-surface-hover: #efeae0;
-  --bg-active: #e5ddd0;
+  --bg-surface-hover: #eae5dc;
+  --bg-active: #f4e8d6;
   --border-subtle: #e2dcd1;
   --border-medium: #cdc5b8;
-  --border-focus: #1d5fa8;
+  --border-focus: #9e4708;
 
   --text-primary: #1c1917;
   --text-secondary: #524d47;
@@ -48,8 +51,11 @@
   --bearish: #bf2633;
   --bearish-bg: rgba(191, 38, 51, 0.11);
 
-  --accent: #1d5fa8;
-  --accent-hover: #174c88;
+  --accent: #9e4708;
+  --accent-hover: #833a06;
+  --accent-bg: rgba(158, 71, 8, 0.11);
+  --accent-border: rgba(158, 71, 8, 0.3);
+  --on-accent: #fffdf9;
   --gold: #9e4708;
   --gold-bg: rgba(158, 71, 8, 0.11);
 
@@ -57,11 +63,9 @@
   --modal-shadow: 0 20px 40px -10px rgba(28, 25, 23, 0.18), 0 0 0 1px rgba(28, 25, 23, 0.08);
 }
 
-* {
+.orca-alpha-root,
+.orca-alpha-root * {
   box-sizing: border-box;
-  margin: 0;
-  padding: 0;
-  user-select: none;
 }
 
 .orca-alpha-root {
@@ -74,48 +78,54 @@
   font-size: 13px;
   line-height: 1.4;
   font-feature-settings: 'tnum' 1;
+  user-select: none;
   transition:
     background-color 0.12s ease,
     color 0.12s ease;
 }
 
-input,
-button,
-select,
-textarea {
+.orca-alpha-root :is(input, textarea) {
+  user-select: text;
+}
+
+.orca-alpha-root :is(input, button, select, textarea) {
   font-family: inherit;
   font-size: inherit;
 }
 
-input:focus,
-button:focus {
+.orca-alpha-root :is(input, button):focus {
   outline: none;
 }
 
-/* Custom compact TradingView scrollbar */
-::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
+.orca-alpha-root :is(input, button, select, textarea):focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -1px;
 }
 
-::-webkit-scrollbar-track {
+/* Custom compact Alpha scrollbar scoped to Alpha workspace */
+.orca-alpha-root ::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.orca-alpha-root ::-webkit-scrollbar-track {
   background: transparent;
 }
 
-::-webkit-scrollbar-thumb {
+.orca-alpha-root ::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.14);
   border-radius: 4px;
 }
 
-::-webkit-scrollbar-thumb:hover {
+.orca-alpha-root ::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.24);
 }
 
-[data-theme='light'] ::-webkit-scrollbar-thumb {
+[data-theme='light'] .orca-alpha-root ::-webkit-scrollbar-thumb {
   background: #c8c0b3;
 }
 
-[data-theme='light'] ::-webkit-scrollbar-thumb:hover {
+[data-theme='light'] .orca-alpha-root ::-webkit-scrollbar-thumb:hover {
   background: #a89f91;
 }
 
@@ -146,9 +156,9 @@ button:focus {
 }
 
 .tv-btn.active {
-  background: rgba(59, 130, 246, 0.15);
+  background: var(--accent-bg);
   color: var(--accent);
-  border-color: rgba(59, 130, 246, 0.28);
+  border-color: var(--accent-border);
   font-weight: 600;
   box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.06);
 }
@@ -159,8 +169,8 @@ button:focus {
 }
 
 [data-theme='light'] .tv-btn.active {
-  background: rgba(29, 95, 168, 0.12);
-  border-color: rgba(29, 95, 168, 0.28);
+  background: var(--accent-bg);
+  border-color: var(--accent-border);
   box-shadow: none;
 }
 
@@ -246,7 +256,7 @@ button:focus {
 
 /* Frosted glass utility */
 .glass-panel {
-  background-color: rgba(17, 21, 31, 0.82) !important;
+  background-color: rgba(16, 18, 21, 0.86) !important;
   backdrop-filter: blur(16px) saturate(180%) !important;
   -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
 }

@@ -115,10 +115,17 @@ pub(crate) async fn get_flights_snapshot() -> Result<Value, String> {
     }
 
     // 2. Fetch parallel global ADS-B flight corridors via adsb.lol
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|e| e.to_string())?;
+    static HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    let client = HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)?
+        .clone();
 
     let urls = [
         "https://api.adsb.lol/v2/ladd",                // Global international long-range

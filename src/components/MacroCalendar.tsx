@@ -5,7 +5,7 @@ import './economic-events.css';
 
 type CalendarSnapshot = { events: EconomicEventRow[]; source?: string; timezone?: string; receivedAt: number };
 
-export function MacroCalendarPanel() {
+export function MacroCalendarPanel({ active = true }: { active?: boolean }) {
   const [snapshot, setSnapshot] = useState<CalendarSnapshot>();
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -15,7 +15,7 @@ export function MacroCalendarPanel() {
   const refresh = useRef<() => void>(() => {});
 
   useEffect(() => {
-    let active = true;
+    let activePoll = true;
     let inFlight = false;
     const fetchEvents = async () => {
       if (inFlight) return;
@@ -23,24 +23,30 @@ export function MacroCalendarPanel() {
       setLoading(true);
       try {
         const payload = calendarPayload(await invoke('pia_get_calendar'));
-        if (active) {
+        if (activePoll) {
           setSnapshot({ ...payload, receivedAt: Date.now() });
           setError(null);
         }
       } catch (reason) {
-        if (active) setError(reason instanceof Error ? reason.message : String(reason));
+        if (activePoll) setError(reason instanceof Error ? reason.message : String(reason));
       } finally {
         inFlight = false;
-        if (active) setLoading(false);
+        if (activePoll) setLoading(false);
       }
     };
     refresh.current = () => { void fetchEvents(); };
     void fetchEvents();
     // Retain the existing five-minute calendar refresh, not another feed.
-    const refreshTimer = setInterval(() => { void fetchEvents(); }, 5 * 60_000);
-    const clock = setInterval(() => setNow(Date.now()), 30_000);
-    return () => { active = false; refresh.current = () => {}; clearInterval(refreshTimer); clearInterval(clock); };
+    const refreshTimer = setInterval(() => { if (!document.hidden) void fetchEvents(); }, 5 * 60_000);
+    return () => { activePoll = false; refresh.current = () => {}; clearInterval(refreshTimer); };
   }, []);
+
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const clock = setInterval(() => { if (!document.hidden) setNow(Date.now()); }, 30_000);
+    return () => clearInterval(clock);
+  }, [active]);
 
   const events = snapshot?.events ?? [];
   const countries = [...new Set(events.flatMap((event) => event.country ? [event.country] : []))].sort();

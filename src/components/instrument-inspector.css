@@ -28,8 +28,23 @@
 .inspector-news { padding: 12px; border-top: 1px solid var(--line); }
 .inspector-news h3 { font-size: 12px; margin: 0; }
 .inspector-news p { margin: 4px 0 10px; }
-.inspector-news a { display: block; padding: 7px 0; border-top: 1px solid var(--line); text-decoration: none; }
-.inspector-news a small { display: block; color: var(--text-2); }
+.inspector-news a,
+.inspector-news .inspector-news-item {
+  display: block;
+  width: 100%;
+  padding: 7px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.inspector-news .inspector-news-item:hover { color: var(--amber); }
+.inspector-news a small,
+.inspector-news .inspector-news-item small { display: block; color: var(--text-2); }
 .inspector-news .kbtn { margin-top: 8px; }
 .inspector-message, .inspector-alert-summary, .inspector-trigger { padding: 10px 12px; border-top: 1px solid var(--line); }
 .inspector-alert-summary { color: var(--amber); }
