@@ -4,6 +4,12 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.0.2] - 2026-12-10
+
+### Changed
+
+- **updater:** compare app version with package metadata (`59ba7cc`)
+
 ## [3.0.1] - 2026-12-10
 
 ### Changed
