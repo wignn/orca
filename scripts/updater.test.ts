@@ -19,8 +19,9 @@ afterEach(() => {
 });
 
 describe("app-version single source of truth", () => {
-  test("exports bumped major version 3.0.0 matching package.json", () => {
-    expect(APP_VERSION).toBe("3.0.0");
+  test("exports the package.json version as the app version", () => {
+    const packageJson = require("../package.json") as { version: string };
+    expect(APP_VERSION).toBe(packageJson.version);
   });
 });
 
