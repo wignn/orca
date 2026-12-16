@@ -22,6 +22,7 @@ pub mod sentiment;
 pub mod tls;
 pub mod treasury;
 pub mod us_liquidity;
+pub mod ytdlp;
 
 pub use auth::AuthProfile;
 pub use db::Database;

@@ -27,6 +27,7 @@ egui = "0.37"
 eframe = "0.37"
 egui-charts = { git = "https://github.com/userFRM/egui-charts", branch = "main" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+sha2 = "0.10"
 
 [profile.dev.package."*"]
 debug = false

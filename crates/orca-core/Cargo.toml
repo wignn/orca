@@ -14,6 +14,7 @@ uuid = { workspace = true }
 url = { workspace = true }
 time = { workspace = true }
 rustls = { workspace = true }
+sha2 = { workspace = true }
 rusqlite = { workspace = true }
 directories = { workspace = true }
 open = { workspace = true }
