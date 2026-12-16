@@ -1,5 +1,6 @@
 mod app;
 mod charts;
+mod media;
 mod shell;
 mod theme;
 mod views;

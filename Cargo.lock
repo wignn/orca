@@ -3334,6 +3334,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui-charts",
+ "open",
  "orca-core",
  "serde_json",
  "tokio",

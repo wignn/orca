@@ -10,5 +10,6 @@ egui = { workspace = true }
 eframe = { workspace = true }
 egui-charts = { workspace = true }
 chrono = { workspace = true }
+open = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
