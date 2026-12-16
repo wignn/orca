@@ -1,5 +1,7 @@
 //! `egui-charts` wrapper widget and PIA data adapter for ORCA Enterprise.
 
+use std::num::NonZeroU64;
+
 use chrono::{DateTime, TimeDelta, Utc};
 use egui_charts::{
     Chart, ChartBuilder,
@@ -90,7 +92,8 @@ impl OrcaChartPanel {
     /// Merges a live [`MarketTick`] into the latest forming bar if it falls in the active
     /// bucket, or opens a new candle bucket when time advances past the active bar.
     pub fn apply_tick(&mut self, tick: &MarketTick) {
-        if !tick.s.trim().is_empty() && !tick.s.trim().eq_ignore_ascii_case(&self.symbol) {
+        let tick_sym = tick.s.trim();
+        if tick_sym.is_empty() || !tick_sym.eq_ignore_ascii_case(&self.symbol) {
             return;
         }
         if !tick.p.is_finite() || tick.p <= 0.0 || tick.t <= 0 {
@@ -194,24 +197,27 @@ impl OrcaChartPanel {
     }
 }
 
-/// Maps ORCA resolution strings (`"1"`, `"5"`, `"15"`, `"60"`, `"240"`, `"1H"`, `"1D"`, etc.)
+const THREE_MIN_SECS: NonZeroU64 = NonZeroU64::new(180).expect("180 is non-zero");
+const TWO_HOUR_SECS: NonZeroU64 = NonZeroU64::new(7_200).expect("7200 is non-zero");
+
+/// Maps ORCA resolution strings (`"1"`, `"3m"`, `"5"`, `"15"`, `"60"`, `"2h"`, `"240"`, `"1D"`, `"1W"`, etc.)
 /// to [`egui_charts::model::Timeframe`].
 pub fn parse_timeframe(raw: &str) -> Timeframe {
     let trimmed = raw.trim();
-    let normalized = match trimmed.to_ascii_lowercase().as_str() {
-        "1m" => "1",
-        "3m" => "3",
-        "5m" => "5",
-        "15m" => "15",
-        "30m" => "30",
-        "1h" | "60m" => "60",
-        "2h" => "120",
-        "4h" => "240",
-        "1d" => "1D",
-        "1w" => "1W",
-        _ => trimmed,
-    };
-    Timeframe::from_resolution(normalized).unwrap_or(Timeframe::Min5)
+    match trimmed.to_ascii_lowercase().as_str() {
+        "1" | "1m" | "1min" => Timeframe::Min1,
+        "3" | "3m" | "3min" => Timeframe::Custom(THREE_MIN_SECS),
+        "5" | "5m" | "5min" => Timeframe::Min5,
+        "15" | "15m" | "15min" => Timeframe::Min15,
+        "30" | "30m" | "30min" => Timeframe::Min30,
+        "60" | "60m" | "1h" => Timeframe::Hour1,
+        "120" | "120m" | "2h" => Timeframe::Custom(TWO_HOUR_SECS),
+        "240" | "240m" | "4h" => Timeframe::Hour4,
+        "d" | "1d" => Timeframe::Day1,
+        "w" | "1w" => Timeframe::Week1,
+        "m" | "1month" => Timeframe::Month1,
+        _ => Timeframe::from_resolution(trimmed).unwrap_or(Timeframe::Min5),
+    }
 }
 
 /// Maps [`OrcaTheme`] tokens onto a self-contained [`egui_charts::theme::Theme`].
@@ -535,5 +541,55 @@ mod tests {
         assert!(panel.is_sample_data());
         assert_eq!(panel.bars().len(), 120);
         assert!(panel.bars().windows(2).all(|w| w[0].time < w[1].time));
+    }
+
+    #[test]
+    fn apply_tick_ignores_empty_whitespace_and_mismatched_symbols() {
+        let theme = OrcaTheme::default();
+        let mut panel = OrcaChartPanel::new("BTCUSDT_PERP", "5", &theme);
+        panel.set_bars(&[json!({
+            "time": 1_700_000_100,
+            "open": 95_000.0,
+            "high": 95_100.0,
+            "low": 94_900.0,
+            "close": 95_050.0,
+            "volume": 10.0
+        })]);
+        let before = panel.bars().to_vec();
+
+        for bad_sym in ["", "   ", "ETHUSDT_PERP"] {
+            panel.apply_tick(&MarketTick {
+                s: bad_sym.to_string(),
+                p: 99_999.0,
+                t: 1_700_000_200_000,
+                v: 5.0,
+                d: 1,
+                ..Default::default()
+            });
+            assert_eq!(
+                panel.bars(),
+                before.as_slice(),
+                "tick with symbol {bad_sym:?} must not mutate chart bars"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_timeframe_maps_custom_and_shorthand_resolutions() {
+        assert_eq!(parse_timeframe("1"), Timeframe::Min1);
+        assert_eq!(parse_timeframe("3m"), Timeframe::Custom(THREE_MIN_SECS));
+        assert_eq!(parse_timeframe("3"), Timeframe::Custom(THREE_MIN_SECS));
+        assert_eq!(parse_timeframe("5m"), Timeframe::Min5);
+        assert_eq!(parse_timeframe("15"), Timeframe::Min15);
+        assert_eq!(parse_timeframe("60"), Timeframe::Hour1);
+        assert_eq!(parse_timeframe("2h"), Timeframe::Custom(TWO_HOUR_SECS));
+        assert_eq!(parse_timeframe("120"), Timeframe::Custom(TWO_HOUR_SECS));
+        assert_eq!(parse_timeframe("240"), Timeframe::Hour4);
+        assert_eq!(parse_timeframe("d"), Timeframe::Day1);
+        assert_eq!(parse_timeframe("D"), Timeframe::Day1);
+        assert_eq!(parse_timeframe("1d"), Timeframe::Day1);
+        assert_eq!(parse_timeframe("w"), Timeframe::Week1);
+        assert_eq!(parse_timeframe("W"), Timeframe::Week1);
+        assert_eq!(parse_timeframe("1w"), Timeframe::Week1);
     }
 }

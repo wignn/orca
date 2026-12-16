@@ -1161,6 +1161,7 @@ pub(crate) mod tests {
 
     #[test]
     fn pia_client_cache_invalidates_when_credentials_epoch_bumps() {
+        let _lock = crate::auth::credentials_epoch_test_lock();
         let first = get_pia_client_with_overrides(
             Some("test-token-123"),
             Some("https://api-engine.wign.dev"),

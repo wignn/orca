@@ -140,7 +140,12 @@ fn strip_symbol_separators(sym: &str) -> String {
 
 fn round_digits(val: f64, digits: i32) -> f64 {
     let factor = 10_f64.powi(digits);
-    (val * factor).round() / factor
+    let scaled = val * factor;
+    if factor.is_finite() && scaled.is_finite() {
+        scaled.round() / factor
+    } else {
+        val
+    }
 }
 
 fn parse_finite_str_f64(raw: &str, context: &str) -> Result<f64, String> {
@@ -858,4 +863,18 @@ pub async fn fetch_fear_greed() -> Result<FearGreedReading, String> {
     let url = "https://api.alternative.me/fng/?limit=1";
     let body = fetch_text(url, "application/json", "AlternativeMe").await?;
     parse_fear_greed(&body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::round_digits;
+
+    #[test]
+    fn round_digits_guards_overflow_near_f64_max() {
+        assert_eq!(round_digits(1.23456, 2), 1.23);
+        assert_eq!(round_digits(f64::MAX, 4), f64::MAX);
+        assert_eq!(round_digits(1e307, 4), 1e307);
+        assert_eq!(round_digits(-1e307, 4), -1e307);
+        assert!(round_digits(f64::NAN, 4).is_nan());
+    }
 }

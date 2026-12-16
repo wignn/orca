@@ -1,7 +1,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -63,6 +63,15 @@ pub fn invalidate_cached_credentials() {
         *guard = None;
     }
     CREDENTIALS_EPOCH.fetch_add(1, Ordering::Release);
+}
+
+#[cfg(test)]
+pub(crate) fn credentials_epoch_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+    match TEST_LOCK.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
 }
 
 /// Returns a process-wide shared `reqwest::Client` configured with rustls.
@@ -137,25 +146,60 @@ pub fn clear_credentials() -> Result<(), String> {
     }
 }
 
+async fn wait_for_cancel(cancel: &AtomicBool) {
+    while !cancel.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn run_cancellable<T, F>(cancel: &AtomicBool, fut: F) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, String>>,
+{
+    if cancel.load(Ordering::SeqCst) {
+        return Err("Google sign-in cancelled".into());
+    }
+    tokio::select! {
+        biased;
+        _ = wait_for_cancel(cancel) => Err("Google sign-in cancelled".into()),
+        res = fut => res,
+    }
+}
+
 /// Performs the desktop Google OAuth loopback flow and stores the resulting session credentials.
 pub async fn google_login() -> Result<AuthProfile, String> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    google_login_with_cancel(&cancel).await
+}
+
+/// Performs the desktop Google OAuth loopback flow and aborts promptly when `cancel` is signalled.
+pub async fn google_login_with_cancel(cancel: &Arc<AtomicBool>) -> Result<AuthProfile, String> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err("Google sign-in cancelled".into());
+    }
+
     let nonce = format!(
         "{:032x}{:032x}",
         uuid::Uuid::new_v4().as_u128(),
         uuid::Uuid::new_v4().as_u128()
     );
     let http = shared_http_client()?;
-    let start = http
-        .post(format!("{DEFAULT_BASE_URL}/api/v1/auth/oauth/google/desktop-url"))
-        .json(&serde_json::json!({ "nonce": nonce }))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+    let start = run_cancellable(cancel, async {
+        http.post(format!("{DEFAULT_BASE_URL}/api/v1/auth/oauth/google/desktop-url"))
+            .json(&serde_json::json!({ "nonce": nonce }))
+            .send()
+            .await
+            .map_err(|e| e.to_string())
+    })
+    .await?;
     if !start.status().is_success() {
         return Err(format!("Google login unavailable ({})", start.status()));
     }
 
-    let start: serde_json::Value = start.json().await.map_err(|e| e.to_string())?;
+    let start: serde_json::Value = run_cancellable(cancel, async {
+        start.json().await.map_err(|e| e.to_string())
+    })
+    .await?;
     let state = start["state"]
         .as_str()
         .ok_or("Missing OAuth state")?
@@ -180,15 +224,21 @@ pub async fn google_login() -> Result<AuthProfile, String> {
         pairs.append_pair("redirect_uri", OAUTH_REDIRECT_URI);
     }
 
+    if cancel.load(Ordering::SeqCst) {
+        return Err("Google sign-in cancelled".into());
+    }
     open::that(browser_url.as_str()).map_err(|e| e.to_string())?;
 
     let expected_state = state.clone();
-    let code = tokio::task::spawn_blocking(move || wait_for_oauth_callback(listener, &expected_state))
-        .await
-        .map_err(|e| e.to_string())??;
+    let cancel_flag = Arc::clone(cancel);
+    let code = tokio::task::spawn_blocking(move || {
+        wait_for_oauth_callback(listener, &expected_state, &cancel_flag)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
-    let finish = http
-        .post(format!(
+    let finish = run_cancellable(cancel, async {
+        http.post(format!(
             "{DEFAULT_BASE_URL}/api/v1/auth/oauth/google/desktop-callback"
         ))
         .json(&serde_json::json!({
@@ -199,12 +249,17 @@ pub async fn google_login() -> Result<AuthProfile, String> {
         }))
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())
+    })
+    .await?;
     if !finish.status().is_success() {
         return Err(format!("Google login failed ({})", finish.status()));
     }
 
-    let response: serde_json::Value = finish.json().await.map_err(|e| e.to_string())?;
+    let response: serde_json::Value = run_cancellable(cancel, async {
+        finish.json().await.map_err(|e| e.to_string())
+    })
+    .await?;
     let token = response["session_token"]
         .as_str()
         .or_else(|| response["desktop_credential"].as_str())
@@ -222,6 +277,9 @@ pub async fn google_login() -> Result<AuthProfile, String> {
         avatar_url: response["user"]["avatar_url"].as_str().map(str::to_owned),
     };
 
+    if cancel.load(Ordering::SeqCst) {
+        return Err("Google sign-in cancelled".into());
+    }
     let serialized = serde_json::to_string(&credentials).map_err(|e| e.to_string())?;
     keyring::Entry::new(CREDENTIAL_SERVICE, CREDENTIAL_ACCOUNT)
         .map_err(|e| e.to_string())?
@@ -236,9 +294,16 @@ pub async fn google_login() -> Result<AuthProfile, String> {
     })
 }
 
-fn wait_for_oauth_callback(listener: TcpListener, expected_state: &str) -> Result<String, String> {
+pub(crate) fn wait_for_oauth_callback(
+    listener: TcpListener,
+    expected_state: &str,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
     let deadline = Instant::now() + OAUTH_DEADLINE;
     loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("Google sign-in cancelled".into());
+        }
         if Instant::now() >= deadline {
             return Err("Google sign-in timed out".into());
         }
@@ -266,7 +331,7 @@ fn wait_for_oauth_callback(listener: TcpListener, expected_state: &str) -> Resul
                 return Ok(code);
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(50));
             }
             Err(e) => return Err(e.to_string()),
         }
@@ -496,10 +561,48 @@ pub(crate) mod tests {
 
     #[test]
     fn invalidate_cached_credentials_bumps_epoch() {
+        let _lock = credentials_epoch_test_lock();
         let before = credentials_epoch();
         invalidate_cached_credentials();
         let after = credentials_epoch();
-        assert!(after > before);
+        assert_eq!(after, before + 1);
+    }
+
+    #[test]
+    fn wait_for_oauth_callback_cancels_promptly_when_flag_is_set() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral loopback port");
+        listener
+            .set_nonblocking(true)
+            .expect("listener must be nonblocking");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = Arc::clone(&cancel);
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            cancel_bg.store(true, Ordering::SeqCst);
+        });
+
+        let started = Instant::now();
+        let result = wait_for_oauth_callback(listener, "state-cancel-test", &cancel);
+        let elapsed = started.elapsed();
+        let _ = handle.join();
+
+        let err = result.expect_err("cancelled OAuth wait should return Err");
+        assert!(err.contains("cancelled"), "unexpected error: {err}");
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "OAuth wait took {elapsed:?}, expected < 500ms"
+        );
+    }
+
+    #[tokio::test]
+    async fn google_login_with_cancel_aborts_immediately_when_cancelled() {
+        let cancel = Arc::new(AtomicBool::new(true));
+        let started = Instant::now();
+        let err = google_login_with_cancel(&cancel)
+            .await
+            .expect_err("pre-cancelled google_login_with_cancel should return Err");
+        assert!(err.contains("cancelled"), "unexpected error: {err}");
+        assert!(started.elapsed() < Duration::from_millis(200));
     }
 
     #[test]

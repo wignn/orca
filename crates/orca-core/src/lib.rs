@@ -1,4 +1,7 @@
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub mod ai_credentials;
 pub mod auth;
@@ -57,6 +60,36 @@ fn push_event(events: &Mutex<Vec<CoreEvent>>, repaint: &(dyn Fn() + Send + Sync)
     repaint();
 }
 
+/// Cloneable handle for pushing [`CoreEvent`] items without owning [`CoreServices`] or its Tokio runtime.
+#[derive(Clone)]
+pub struct EventSink {
+    events: Arc<Mutex<Vec<CoreEvent>>>,
+    repaint: RepaintHook,
+}
+
+impl EventSink {
+    fn new(repaint: RepaintHook) -> Self {
+        Self {
+            events: Arc::new(Mutex::new(Vec::new())),
+            repaint,
+        }
+    }
+
+    /// Enqueues a [`CoreEvent`] and notifies the UI repaint hook.
+    pub fn emit(&self, event: CoreEvent) {
+        push_event(&self.events, &*self.repaint, event);
+    }
+
+    /// Drains all queued [`CoreEvent`] items in FIFO order.
+    pub fn drain(&self) -> Vec<CoreEvent> {
+        let mut guard = match self.events.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        std::mem::take(&mut *guard)
+    }
+}
+
 fn map_realtime_event(event: &pia::RealtimeEvent) -> Option<CoreEvent> {
     match event {
         pia::RealtimeEvent::Connected => Some(CoreEvent::RealtimeConnected(true)),
@@ -73,15 +106,16 @@ fn map_realtime_event(event: &pia::RealtimeEvent) -> Option<CoreEvent> {
 /// Unified pure-Rust backend services facade shared by UI shells.
 pub struct CoreServices {
     paths: AppPaths,
-    runtime: tokio::runtime::Runtime,
+    runtime: Mutex<Option<tokio::runtime::Runtime>>,
+    runtime_handle: tokio::runtime::Handle,
+    cancel: Arc<AtomicBool>,
     db: Arc<Database>,
     pia: Arc<PiaService>,
     ticks: Arc<TickHub>,
     fallback: Arc<MarketFallback>,
     treasury: Arc<treasury::TreasuryFeed>,
     discord: Arc<discord_rpc::DiscordRpc>,
-    events: Arc<Mutex<Vec<CoreEvent>>>,
-    repaint: RepaintHook,
+    events: EventSink,
 }
 
 impl CoreServices {
@@ -95,16 +129,17 @@ impl CoreServices {
             .thread_name("orca-core-rt")
             .build()
             .map_err(|e| format!("failed to build tokio runtime: {e}"))?;
+        let runtime_handle = runtime.handle().clone();
 
         let ticks = Arc::new(TickHub::new(Arc::clone(&repaint)));
         let pia = Arc::new(PiaService::new(Arc::clone(&ticks)));
-        let events = Arc::new(Mutex::new(Vec::new()));
+        let events = EventSink::new(repaint);
+        let cancel = Arc::new(AtomicBool::new(false));
 
-        let listener_events = Arc::clone(&events);
-        let listener_repaint = Arc::clone(&repaint);
+        let listener_sink = events.clone();
         pia.add_listener(Arc::new(move |realtime_event| {
             if let Some(core_event) = map_realtime_event(realtime_event) {
-                push_event(&listener_events, &*listener_repaint, core_event);
+                listener_sink.emit(core_event);
             }
         }));
 
@@ -114,7 +149,9 @@ impl CoreServices {
 
         Ok(Self {
             paths,
-            runtime,
+            runtime: Mutex::new(Some(runtime)),
+            runtime_handle,
+            cancel,
             db,
             pia,
             ticks,
@@ -122,7 +159,6 @@ impl CoreServices {
             treasury,
             discord,
             events,
-            repaint,
         })
     }
 
@@ -130,8 +166,69 @@ impl CoreServices {
         &self.paths
     }
 
-    pub fn runtime(&self) -> &tokio::runtime::Runtime {
-        &self.runtime
+    pub fn runtime_handle(&self) -> tokio::runtime::Handle {
+        self.runtime_handle.clone()
+    }
+
+    pub fn event_sink(&self) -> EventSink {
+        self.events.clone()
+    }
+
+    pub fn cancel_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancel)
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    /// Spawns an asynchronous task on the core runtime if it has not been shut down.
+    pub fn spawn<F>(&self, future: F) -> Option<tokio::task::JoinHandle<F::Output>>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        if self.is_cancelled() {
+            return None;
+        }
+        let guard = match self.runtime.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.as_ref().map(|rt| rt.spawn(future))
+    }
+
+    /// Spawns a blocking task on the core runtime if it has not been shut down.
+    pub fn spawn_blocking<F, R>(&self, func: F) -> Option<tokio::task::JoinHandle<R>>
+    where
+        F: FnOnce() -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        if self.is_cancelled() {
+            return None;
+        }
+        let guard = match self.runtime.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.as_ref().map(|rt| rt.spawn_blocking(func))
+    }
+
+    /// Runs a future to completion on the core runtime if it has not been shut down.
+    pub fn block_on<F: Future>(&self, future: F) -> Result<F::Output, String> {
+        if self.is_cancelled() {
+            return Err("CoreServices is shut down".into());
+        }
+        {
+            let guard = match self.runtime.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if guard.is_none() {
+                return Err("CoreServices runtime is shut down".into());
+            }
+        }
+        Ok(self.runtime_handle.block_on(future))
     }
 
     pub fn db(&self) -> &Arc<Database> {
@@ -160,23 +257,35 @@ impl CoreServices {
 
     /// Drains all queued [`CoreEvent`] items in FIFO order.
     pub fn drain_events(&self) -> Vec<CoreEvent> {
-        let mut guard = match self.events.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        std::mem::take(&mut *guard)
+        self.events.drain()
     }
 
     /// Enqueues a [`CoreEvent`] and notifies the UI repaint hook.
     pub fn emit(&self, event: CoreEvent) {
-        push_event(&self.events, &*self.repaint, event);
+        self.events.emit(event);
     }
 
-    /// Signals all background services (realtime WS, Treasury feed, Discord RPC) to stop cleanly.
+    /// Signals cancellation to background tasks, stops all services, and tears down the runtime cleanly.
     pub fn shutdown(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
         self.pia.shutdown();
         self.treasury.shutdown();
         self.discord.shutdown();
+
+        let runtime = {
+            let mut guard = match self.runtime.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.take()
+        };
+        if let Some(rt) = runtime {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                rt.shutdown_background();
+            } else {
+                rt.shutdown_timeout(Duration::from_millis(500));
+            }
+        }
     }
 }
 
@@ -246,8 +355,8 @@ mod tests {
         // Database is initialized with migrations and MarketFallback responds on runtime.
         assert!(services.db().schema_version().unwrap() >= 5);
         let ping = services
-            .runtime()
             .block_on(services.fallback().request("ping", serde_json::json!({})))
+            .expect("core runtime should be active")
             .expect("fallback ping should succeed");
         assert_eq!(ping["status"], "ready");
 
@@ -279,6 +388,76 @@ mod tests {
 
         services.shutdown();
         services.shutdown();
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn core_services_shutdown_cancels_spawned_tasks_and_drops_cleanly_without_deadlock() {
+        let tmp = std::env::temp_dir().join(format!("orca-core-test-{}", uuid::Uuid::new_v4()));
+        let paths = paths::AppPaths::from_data_dir(tmp.clone());
+        let services =
+            Arc::new(CoreServices::new(paths, Arc::new(|| {})).expect("CoreServices::new"));
+
+        let sink = services.event_sink();
+        let cancel = services.cancel_flag();
+        let weak = Arc::downgrade(&services);
+        let task_started = Arc::new(AtomicBool::new(false));
+        let task_started_bg = Arc::clone(&task_started);
+
+        let blocking_sink = sink.clone();
+        let blocking_cancel = Arc::clone(&cancel);
+        services
+            .spawn_blocking(move || {
+                task_started_bg.store(true, Ordering::SeqCst);
+                while !blocking_cancel.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                blocking_sink.emit(CoreEvent::Error("blocking task cancelled".into()));
+            })
+            .expect("blocking task should spawn");
+
+        let async_cancel = Arc::clone(&cancel);
+        let async_weak = weak.clone();
+        services
+            .spawn(async move {
+                while !async_cancel.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                // Confirm Weak does not keep strong CoreServices alive inside runtime tasks.
+                let _ = async_weak.strong_count();
+            })
+            .expect("async task should spawn");
+
+        assert_eq!(Arc::strong_count(&services), 1);
+
+        let wait_start = std::time::Instant::now();
+        while !task_started.load(Ordering::SeqCst) {
+            assert!(
+                wait_start.elapsed() < Duration::from_secs(2),
+                "blocking task did not start in time"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let shutdown_started = std::time::Instant::now();
+        services.shutdown();
+        let shutdown_elapsed = shutdown_started.elapsed();
+        assert!(
+            shutdown_elapsed < Duration::from_millis(500),
+            "shutdown took {shutdown_elapsed:?}, expected < 500ms"
+        );
+        assert!(services.is_cancelled());
+        assert!(services.spawn(async {}).is_none());
+        assert!(services.spawn_blocking(|| {}).is_none());
+
+        let events = sink.drain();
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            CoreEvent::Error(msg) if msg == "blocking task cancelled"
+        )));
+
+        drop(services);
+        assert_eq!(weak.strong_count(), 0);
         let _ = std::fs::remove_dir_all(tmp);
     }
 }

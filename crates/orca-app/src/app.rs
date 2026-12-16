@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -8,7 +9,7 @@ use orca_core::{
     auth::{self, AuthProfile},
     market_ipc::MarketTick,
     paths::AppPaths,
-    private_analytics, CoreEvent, CoreServices, RepaintHook,
+    private_analytics, CoreEvent, CoreServices, PiaService, RepaintHook,
 };
 
 use crate::charts::OrcaChartPanel;
@@ -125,10 +126,16 @@ impl OrcaApp {
     }
 
     fn spawn_auth_check(&self) {
-        let core = Arc::clone(&self.core);
-        self.core.runtime().spawn_blocking(move || {
+        let events = self.core.event_sink();
+        let cancel = self.core.cancel_flag();
+        self.core.spawn_blocking(move || {
+            if cancel.load(Ordering::SeqCst) {
+                return;
+            }
             let profile = auth::auth_status();
-            core.emit(CoreEvent::AuthChanged(profile));
+            if !cancel.load(Ordering::SeqCst) {
+                events.emit(CoreEvent::AuthChanged(profile));
+            }
         });
     }
 
@@ -139,30 +146,55 @@ impl OrcaApp {
         self.auth_busy = true;
         self.auth_error = None;
         self.push_log("INFO", "Launching Google OAuth desktop sign-in...");
-        let core = Arc::clone(&self.core);
-        self.core.runtime().spawn(async move {
-            match auth::google_login().await {
-                Ok(profile) => core.emit(CoreEvent::AuthChanged(Some(profile))),
-                Err(err) => core.emit(CoreEvent::Error(format!("Google sign-in failed: {err}"))),
-            }
-        });
+        let events = self.core.event_sink();
+        let cancel = self.core.cancel_flag();
+        if self
+            .core
+            .spawn(async move {
+                match auth::google_login_with_cancel(&cancel).await {
+                    Ok(profile) => events.emit(CoreEvent::AuthChanged(Some(profile))),
+                    Err(err) => {
+                        if !cancel.load(Ordering::SeqCst) {
+                            events.emit(CoreEvent::Error(format!("Google sign-in failed: {err}")));
+                        }
+                    }
+                }
+            })
+            .is_none()
+        {
+            self.auth_busy = false;
+        }
     }
 
     fn trigger_sign_out(&mut self) {
+        self.trigger_sign_out_with(auth::clear_credentials);
+    }
+
+    fn trigger_sign_out_with<F>(&mut self, clear_credentials: F)
+    where
+        F: FnOnce() -> Result<(), String> + Send + 'static,
+    {
         if self.auth_busy {
             return;
         }
         self.auth_busy = true;
         self.auth_error = None;
         self.push_log("INFO", "Clearing session credentials...");
-        let core = Arc::clone(&self.core);
-        self.core.runtime().spawn_blocking(move || {
-            core.pia().shutdown();
-            match auth::clear_credentials() {
-                Ok(()) => core.emit(CoreEvent::AuthChanged(None)),
-                Err(err) => core.emit(CoreEvent::Error(format!("Sign-out failed: {err}"))),
-            }
-        });
+        let pia = Arc::clone(self.core.pia());
+        let events = self.core.event_sink();
+        if self
+            .core
+            .spawn_blocking(move || match clear_credentials() {
+                Ok(()) => {
+                    pia.shutdown();
+                    events.emit(CoreEvent::AuthChanged(None));
+                }
+                Err(err) => events.emit(CoreEvent::Error(format!("Sign-out failed: {err}"))),
+            })
+            .is_none()
+        {
+            self.auth_busy = false;
+        }
     }
 
     fn start_realtime_and_catalog(&mut self) {
@@ -179,13 +211,24 @@ impl OrcaApp {
         }
 
         self.push_log("INFO", "Starting PIA realtime WebSocket and loading symbols...");
-        let core = Arc::clone(&self.core);
-        self.core.runtime().spawn(async move {
-            if let Err(err) = core.pia().start_realtime(initial_symbols).await {
-                core.emit(CoreEvent::Error(format!("PIA realtime start failed: {err}")));
+        let pia = Arc::clone(self.core.pia());
+        let ticks = Arc::clone(self.core.ticks());
+        let events = self.core.event_sink();
+        let cancel = self.core.cancel_flag();
+        self.core.spawn(async move {
+            if cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Err(err) = pia.start_realtime(initial_symbols).await {
+                if !cancel.load(Ordering::SeqCst) {
+                    events.emit(CoreEvent::Error(format!("PIA realtime start failed: {err}")));
+                }
             }
 
-            if let Ok(prices) = core.pia().get_prices().await {
+            if cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Ok(prices) = pia.get_prices().await {
                 if let Some(items) = prices.get("items").and_then(|v| v.as_array()) {
                     let snapshot_ticks: Vec<MarketTick> = items
                         .iter()
@@ -194,15 +237,24 @@ impl OrcaApp {
                         })
                         .collect();
                     if !snapshot_ticks.is_empty() {
-                        core.ticks().push_snapshot(snapshot_ticks);
+                        ticks.push_snapshot(snapshot_ticks);
                     }
                 }
             }
 
-            match load_all_symbols(&core).await {
-                Ok(syms) if !syms.is_empty() => core.emit(CoreEvent::SymbolsLoaded(syms)),
+            if cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            match load_all_symbols(&pia).await {
+                Ok(syms) if !syms.is_empty() => events.emit(CoreEvent::SymbolsLoaded(syms)),
                 Ok(_) => {}
-                Err(err) => core.emit(CoreEvent::Error(format!("Symbol catalog load failed: {err}"))),
+                Err(err) => {
+                    if !cancel.load(Ordering::SeqCst) {
+                        events.emit(CoreEvent::Error(format!(
+                            "Symbol catalog load failed: {err}"
+                        )));
+                    }
+                }
             }
         });
     }
@@ -322,7 +374,10 @@ impl OrcaApp {
         let drained_ticks = self.core.ticks().drain();
         if !drained_ticks.is_empty() {
             for tick in drained_ticks {
-                if tick.s.eq_ignore_ascii_case(&self.active_symbol) {
+                if !self.chart_panel.is_sample_data()
+                    && !tick.s.trim().is_empty()
+                    && tick.s.trim().eq_ignore_ascii_case(&self.active_symbol)
+                {
                     self.chart_panel.apply_tick(&tick);
                 }
                 self.ticks.insert(tick.s.clone(), tick);
@@ -427,10 +482,14 @@ impl OrcaApp {
         let symbol = self.active_symbol.clone();
         let tf = self.active_tf.clone();
         self.last_candles_summary = Some(format!("{symbol} ({tf}) · Loading…"));
-        let core = Arc::clone(&self.core);
-        self.core.runtime().spawn(async move {
-            match core
-                .pia()
+        let pia = Arc::clone(self.core.pia());
+        let events = self.core.event_sink();
+        let cancel = self.core.cancel_flag();
+        self.core.spawn(async move {
+            if cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            match pia
                 .get_candles_with_fallback(&symbol, &tf, Some(300), None)
                 .await
             {
@@ -443,7 +502,7 @@ impl OrcaApp {
                         .and_then(|v| v.as_str())
                         .unwrap_or("PIA")
                         .to_string();
-                    core.emit(CoreEvent::CandlesLoaded {
+                    events.emit(CoreEvent::CandlesLoaded {
                         symbol,
                         timeframe: tf,
                         bars: rows,
@@ -451,9 +510,11 @@ impl OrcaApp {
                     });
                 }
                 Err(err) => {
-                    core.emit(CoreEvent::Error(format!(
-                        "Candle load failed for {symbol} ({tf}): {err}"
-                    )));
+                    if !cancel.load(Ordering::SeqCst) {
+                        events.emit(CoreEvent::Error(format!(
+                            "Candle load failed for {symbol} ({tf}): {err}"
+                        )));
+                    }
                 }
             }
         });
@@ -471,12 +532,9 @@ impl OrcaApp {
         self.fetch_active_candles();
 
         if self.auth.is_some() {
-            let core = Arc::clone(&self.core);
-            self.core.runtime().spawn(async move {
-                let _ = core
-                    .pia()
-                    .subscribe_symbols(vec![clean], None, Some(true))
-                    .await;
+            let pia = Arc::clone(self.core.pia());
+            self.core.spawn(async move {
+                let _ = pia.subscribe_symbols(vec![clean], None, Some(true)).await;
             });
         }
     }
@@ -496,7 +554,7 @@ impl OrcaApp {
             "tf": self.active_tf,
         })
         .to_string();
-        self.core.runtime().spawn_blocking(move || {
+        self.core.spawn_blocking(move || {
             let _ = db.set_setting(LAST_CHART_KEY, &payload);
         });
     }
@@ -504,7 +562,7 @@ impl OrcaApp {
     fn persist_theme_async(&self) {
         let db = Arc::clone(self.core.db());
         let theme = self.theme.clone();
-        self.core.runtime().spawn_blocking(move || {
+        self.core.spawn_blocking(move || {
             let _ = theme.save_to_db(&db);
         });
     }
@@ -1492,12 +1550,12 @@ fn load_last_chart_from_db(core: &CoreServices) -> (String, String) {
     (sym, tf)
 }
 
-async fn load_all_symbols(core: &CoreServices) -> Result<Vec<String>, String> {
+async fn load_all_symbols(pia: &PiaService) -> Result<Vec<String>, String> {
     let mut symbols = Vec::new();
     let mut offset = 0_u32;
     let page_size = 500_u32;
     loop {
-        let page = core.pia().get_symbols(Some(page_size), Some(offset)).await?;
+        let page = pia.get_symbols(Some(page_size), Some(offset)).await?;
         let Some(items) = page.get("items").and_then(|v| v.as_array()) else {
             break;
         };
@@ -1688,6 +1746,110 @@ mod tests {
         assert_eq!(last.high, 95_325.0);
         assert_eq!(last.close, 95_325.0);
         assert_eq!(last.volume, 15.0);
+
+        app.core.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn drain_backend_does_not_splice_live_ticks_onto_sample_bars() {
+        let (mut app, dir, _ctx) = test_app();
+        assert!(app.chart_panel.is_sample_data());
+        let before_bars = app.chart_panel.bars().to_vec();
+        let active_symbol = app.active_symbol.clone();
+        let future_ts_ms = Utc::now().timestamp_millis() + 60_000;
+
+        app.core.ticks().push(MarketTick {
+            s: active_symbol.clone(),
+            p: 199_999.5,
+            t: future_ts_ms,
+            v: 42.0,
+            d: 1,
+            ..Default::default()
+        });
+        app.drain_backend();
+
+        assert!(app.chart_panel.is_sample_data());
+        assert_eq!(app.tick_msg_count, 1);
+        assert_eq!(
+            app.ticks.get(&active_symbol).map(|t| t.p),
+            Some(199_999.5)
+        );
+        assert_eq!(app.chart_panel.bars(), before_bars.as_slice());
+
+        app.core.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn trigger_sign_out_failure_keeps_realtime_running_and_preserves_auth_state() {
+        let (mut app, dir, _ctx) = test_app();
+        app.auth = Some(AuthProfile {
+            name: Some("Tester".to_string()),
+            email: Some("tester@example.com".to_string()),
+            avatar_url: None,
+        });
+        app.auth_checked = true;
+        app.realtime_started = true;
+        app.ws_connected = true;
+        app.core
+            .block_on(app.core.pia().start_realtime(vec!["BTCUSDT_PERP".to_string()]))
+            .expect("core runtime should be active")
+            .expect("start_realtime");
+        assert!(app.core.pia().is_realtime_running());
+
+        app.trigger_sign_out_with(|| Err("keyring locked".to_string()));
+        assert!(app.auth_busy);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while app.auth_busy {
+            assert!(Instant::now() < deadline, "sign-out task timed out");
+            std::thread::sleep(Duration::from_millis(5));
+            app.drain_backend();
+        }
+
+        assert!(app.auth.is_some());
+        assert!(app.realtime_started);
+        assert!(app.core.pia().is_realtime_running());
+        assert_eq!(
+            app.runtime_error.as_deref(),
+            Some("Sign-out failed: keyring locked")
+        );
+
+        app.core.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn trigger_sign_out_success_stops_realtime_and_clears_auth_state() {
+        let (mut app, dir, _ctx) = test_app();
+        app.auth = Some(AuthProfile {
+            name: Some("Tester".to_string()),
+            email: Some("tester@example.com".to_string()),
+            avatar_url: None,
+        });
+        app.auth_checked = true;
+        app.realtime_started = true;
+        app.ws_connected = true;
+        app.core
+            .block_on(app.core.pia().start_realtime(vec!["BTCUSDT_PERP".to_string()]))
+            .expect("core runtime should be active")
+            .expect("start_realtime");
+        assert!(app.core.pia().is_realtime_running());
+
+        app.trigger_sign_out_with(|| Ok(()));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while app.auth_busy {
+            assert!(Instant::now() < deadline, "sign-out task timed out");
+            std::thread::sleep(Duration::from_millis(5));
+            app.drain_backend();
+        }
+
+        assert!(app.auth.is_none());
+        assert!(!app.realtime_started);
+        assert!(!app.ws_connected);
+        assert!(!app.core.pia().is_realtime_running());
+        assert!(app.chart_panel.is_sample_data());
 
         app.core.shutdown();
         let _ = std::fs::remove_dir_all(dir);
