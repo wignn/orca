@@ -1,0 +1,527 @@
+use egui::{Color32, CornerRadius, Stroke, Visuals};
+use orca_core::Database;
+
+pub const THEME_STORAGE_KEY: &str = "orca_theme";
+pub const LEGACY_THEME_STORAGE_KEY: &str = "pia-theme";
+pub const DARK_SURFACE_STORAGE_KEY: &str = "orca_pitch_black";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemePreference {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+impl ThemePreference {
+    pub fn parse(raw: Option<&str>, legacy: Option<&str>) -> Self {
+        match raw.map(str::trim) {
+            Some("dark") => return Self::Dark,
+            Some("light") => return Self::Light,
+            Some("system") => return Self::System,
+            _ => {}
+        }
+        match legacy.map(str::trim) {
+            Some("light") => Self::Light,
+            Some("dark") => Self::Dark,
+            _ => Self::Dark,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+            Self::System => "system",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "DARK",
+            Self::Light => "LIGHT",
+            Self::System => "SYSTEM",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DarkSurface {
+    #[default]
+    Obsidian,
+    PitchBlack,
+}
+
+impl DarkSurface {
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(str::trim) {
+            Some("1" | "true" | "pitch-black" | "pitch_black") => Self::PitchBlack,
+            _ => Self::Obsidian,
+        }
+    }
+
+    pub const fn as_storage_str(self) -> &'static str {
+        match self {
+            Self::Obsidian => "0",
+            Self::PitchBlack => "1",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Obsidian => "OBSIDIAN",
+            Self::PitchBlack => "PITCH-BLACK",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolvedTheme {
+    Dark,
+    Light,
+}
+
+/// Bloomberg Black-Glass palette tokens ported from `src/globals.css`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemeTokens {
+    pub bg: Color32,
+    pub panel: Color32,
+    pub bar: Color32,
+    pub bar_2: Color32,
+    pub line: Color32,
+    pub line_2: Color32,
+    pub amber: Color32,
+    pub amber_dim: Color32,
+    pub on_amber: Color32,
+    pub code_bg: Color32,
+    pub text: Color32,
+    pub text_2: Color32,
+    pub muted: Color32,
+    pub up: Color32,
+    pub down: Color32,
+    pub warn: Color32,
+    pub warn_bg: Color32,
+    pub crit_bg: Color32,
+    pub sel: Color32,
+    pub log_bg: Color32,
+}
+
+impl ThemeTokens {
+    pub const OBSIDIAN: Self = Self {
+        bg: Color32::from_rgb(0x08, 0x09, 0x0b),
+        panel: Color32::from_rgb(0x10, 0x12, 0x15),
+        bar: Color32::from_rgb(0x1b, 0x1e, 0x22),
+        bar_2: Color32::from_rgb(0x15, 0x17, 0x1a),
+        line: Color32::from_rgb(0x34, 0x38, 0x3e),
+        line_2: Color32::from_rgb(0x25, 0x29, 0x2e),
+        amber: Color32::from_rgb(0xff, 0x9e, 0x32),
+        amber_dim: Color32::from_rgb(0xd8, 0xa0, 0x6a),
+        on_amber: Color32::from_rgb(0x08, 0x09, 0x0b),
+        code_bg: Color32::from_rgb(0x35, 0x27, 0x19),
+        text: Color32::from_rgb(0xf0, 0xf0, 0xec),
+        text_2: Color32::from_rgb(0xc8, 0xc9, 0xc7),
+        muted: Color32::from_rgb(0x93, 0x96, 0x99),
+        up: Color32::from_rgb(0x53, 0xd3, 0x91),
+        down: Color32::from_rgb(0xf2, 0x6d, 0x6d),
+        warn: Color32::from_rgb(0xf4, 0xc1, 0x6b),
+        warn_bg: Color32::from_rgb(0x2a, 0x21, 0x16),
+        crit_bg: Color32::from_rgb(0x29, 0x1a, 0x1c),
+        sel: Color32::from_rgb(0x35, 0x28, 0x1b),
+        log_bg: Color32::from_rgb(0x05, 0x06, 0x08),
+    };
+
+    pub const PITCH_BLACK: Self = Self {
+        bg: Color32::from_rgb(0x00, 0x00, 0x00),
+        panel: Color32::from_rgb(0x05, 0x06, 0x08),
+        ..Self::OBSIDIAN
+    };
+
+    pub const LIGHT: Self = Self {
+        bg: Color32::from_rgb(0xf4, 0xf1, 0xea),
+        panel: Color32::from_rgb(0xfd, 0xfc, 0xfa),
+        bar: Color32::from_rgb(0xea, 0xe5, 0xdc),
+        bar_2: Color32::from_rgb(0xf0, 0xec, 0xe3),
+        line: Color32::from_rgb(0xcd, 0xc5, 0xb8),
+        line_2: Color32::from_rgb(0xe2, 0xdc, 0xd1),
+        amber: Color32::from_rgb(0x9e, 0x47, 0x08),
+        amber_dim: Color32::from_rgb(0x7a, 0x3e, 0x10),
+        on_amber: Color32::from_rgb(0xff, 0xfd, 0xf9),
+        code_bg: Color32::from_rgb(0xf3, 0xe4, 0xcd),
+        text: Color32::from_rgb(0x1c, 0x19, 0x17),
+        text_2: Color32::from_rgb(0x44, 0x40, 0x3c),
+        muted: Color32::from_rgb(0x5e, 0x58, 0x51),
+        up: Color32::from_rgb(0x0e, 0x75, 0x4f),
+        down: Color32::from_rgb(0xbf, 0x26, 0x33),
+        warn: Color32::from_rgb(0x8f, 0x51, 0x06),
+        warn_bg: Color32::from_rgb(0xfb, 0xf2, 0xdd),
+        crit_bg: Color32::from_rgb(0xfb, 0xea, 0xea),
+        sel: Color32::from_rgb(0xf4, 0xe8, 0xd6),
+        log_bg: Color32::from_rgb(0xfa, 0xf8, 0xf3),
+    };
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrcaTheme {
+    preference: ThemePreference,
+    dark_surface: DarkSurface,
+    system_dark: bool,
+    tokens: ThemeTokens,
+}
+
+impl Default for OrcaTheme {
+    fn default() -> Self {
+        Self::new(ThemePreference::Dark, DarkSurface::Obsidian)
+    }
+}
+
+impl OrcaTheme {
+    pub fn new(preference: ThemePreference, dark_surface: DarkSurface) -> Self {
+        let mut theme = Self {
+            preference,
+            dark_surface,
+            system_dark: true,
+            tokens: ThemeTokens::OBSIDIAN,
+        };
+        theme.recompute_tokens();
+        theme
+    }
+
+    pub fn load_from_db(db: &Database) -> Self {
+        let raw_pref = db
+            .get_setting(THEME_STORAGE_KEY)
+            .ok()
+            .flatten()
+            .map(|v| decode_setting_string(&v));
+        let raw_legacy = db
+            .get_setting(LEGACY_THEME_STORAGE_KEY)
+            .ok()
+            .flatten()
+            .map(|v| decode_setting_string(&v));
+        let raw_surface = db
+            .get_setting(DARK_SURFACE_STORAGE_KEY)
+            .ok()
+            .flatten()
+            .map(|v| decode_setting_string(&v));
+
+        let preference = ThemePreference::parse(raw_pref.as_deref(), raw_legacy.as_deref());
+        let dark_surface = DarkSurface::parse(raw_surface.as_deref());
+        Self::new(preference, dark_surface)
+    }
+
+    pub fn save_to_db(&self, db: &Database) -> Result<(), String> {
+        let pref_json = serde_json::to_string(self.preference.as_str())
+            .map_err(|e| format!("failed to serialize theme preference: {e}"))?;
+        let surface_json = serde_json::to_string(self.dark_surface.as_storage_str())
+            .map_err(|e| format!("failed to serialize dark surface: {e}"))?;
+        db.set_setting(THEME_STORAGE_KEY, &pref_json)?;
+        db.set_setting(DARK_SURFACE_STORAGE_KEY, &surface_json)?;
+        Ok(())
+    }
+
+    pub const fn preference(&self) -> ThemePreference {
+        self.preference
+    }
+
+    pub const fn dark_surface(&self) -> DarkSurface {
+        self.dark_surface
+    }
+
+    pub const fn resolved(&self) -> ResolvedTheme {
+        match self.preference {
+            ThemePreference::Dark => ResolvedTheme::Dark,
+            ThemePreference::Light => ResolvedTheme::Light,
+            ThemePreference::System => {
+                if self.system_dark {
+                    ResolvedTheme::Dark
+                } else {
+                    ResolvedTheme::Light
+                }
+            }
+        }
+    }
+
+    pub const fn tokens(&self) -> &ThemeTokens {
+        &self.tokens
+    }
+
+    pub const fn bg(&self) -> Color32 {
+        self.tokens.bg
+    }
+
+    pub const fn panel(&self) -> Color32 {
+        self.tokens.panel
+    }
+
+    pub const fn bar(&self) -> Color32 {
+        self.tokens.bar
+    }
+
+    pub const fn bar_2(&self) -> Color32 {
+        self.tokens.bar_2
+    }
+
+    pub const fn line(&self) -> Color32 {
+        self.tokens.line
+    }
+
+    pub const fn line_2(&self) -> Color32 {
+        self.tokens.line_2
+    }
+
+    pub const fn amber(&self) -> Color32 {
+        self.tokens.amber
+    }
+
+    pub const fn amber_dim(&self) -> Color32 {
+        self.tokens.amber_dim
+    }
+
+    pub const fn on_amber(&self) -> Color32 {
+        self.tokens.on_amber
+    }
+
+    pub const fn code_bg(&self) -> Color32 {
+        self.tokens.code_bg
+    }
+
+    pub const fn text(&self) -> Color32 {
+        self.tokens.text
+    }
+
+    pub const fn text_2(&self) -> Color32 {
+        self.tokens.text_2
+    }
+
+    pub const fn muted(&self) -> Color32 {
+        self.tokens.muted
+    }
+
+    pub const fn up(&self) -> Color32 {
+        self.tokens.up
+    }
+
+    pub const fn down(&self) -> Color32 {
+        self.tokens.down
+    }
+
+    pub const fn warn(&self) -> Color32 {
+        self.tokens.warn
+    }
+
+    pub const fn warn_bg(&self) -> Color32 {
+        self.tokens.warn_bg
+    }
+
+    pub const fn crit_bg(&self) -> Color32 {
+        self.tokens.crit_bg
+    }
+
+    pub const fn sel(&self) -> Color32 {
+        self.tokens.sel
+    }
+
+    pub const fn log_bg(&self) -> Color32 {
+        self.tokens.log_bg
+    }
+
+    pub fn set_preference(&mut self, preference: ThemePreference) {
+        self.preference = preference;
+        self.recompute_tokens();
+    }
+
+    pub fn set_dark_surface(&mut self, dark_surface: DarkSurface) {
+        self.dark_surface = dark_surface;
+        self.recompute_tokens();
+    }
+
+    pub fn toggle_light_dark(&mut self) {
+        let next = match self.resolved() {
+            ResolvedTheme::Dark => ThemePreference::Light,
+            ResolvedTheme::Light => ThemePreference::Dark,
+        };
+        self.set_preference(next);
+    }
+
+    pub fn sync_system_theme(&mut self, system_theme: Option<egui::Theme>) -> bool {
+        let next_system_dark = !matches!(system_theme, Some(egui::Theme::Light));
+        if next_system_dark == self.system_dark {
+            return false;
+        }
+        let prev = self.resolved();
+        self.system_dark = next_system_dark;
+        self.recompute_tokens();
+        prev != self.resolved()
+    }
+
+    fn recompute_tokens(&mut self) {
+        self.tokens = match self.resolved() {
+            ResolvedTheme::Light => ThemeTokens::LIGHT,
+            ResolvedTheme::Dark => match self.dark_surface {
+                DarkSurface::Obsidian => ThemeTokens::OBSIDIAN,
+                DarkSurface::PitchBlack => ThemeTokens::PITCH_BLACK,
+            },
+        };
+    }
+
+    pub fn to_visuals(&self) -> Visuals {
+        visuals_for_tokens(self.resolved() == ResolvedTheme::Dark, &self.tokens)
+    }
+
+    pub fn apply_to_egui(&self, ctx: &egui::Context) {
+        let dark_tokens = match self.dark_surface {
+            DarkSurface::Obsidian => ThemeTokens::OBSIDIAN,
+            DarkSurface::PitchBlack => ThemeTokens::PITCH_BLACK,
+        };
+        ctx.set_visuals_of(egui::Theme::Dark, visuals_for_tokens(true, &dark_tokens));
+        ctx.set_visuals_of(
+            egui::Theme::Light,
+            visuals_for_tokens(false, &ThemeTokens::LIGHT),
+        );
+        ctx.set_theme(match self.preference {
+            ThemePreference::Dark => egui::ThemePreference::Dark,
+            ThemePreference::Light => egui::ThemePreference::Light,
+            ThemePreference::System => egui::ThemePreference::System,
+        });
+        ctx.set_visuals(self.to_visuals());
+    }
+}
+
+fn decode_setting_string(raw: &str) -> String {
+    if let Ok(s) = serde_json::from_str::<String>(raw) {
+        return s;
+    }
+    if let Ok(b) = serde_json::from_str::<bool>(raw) {
+        return if b { "1" } else { "0" }.to_string();
+    }
+    raw.trim().trim_matches('"').to_string()
+}
+
+fn visuals_for_tokens(dark_mode: bool, tokens: &ThemeTokens) -> Visuals {
+    let mut visuals = if dark_mode {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    };
+
+    visuals.dark_mode = dark_mode;
+    visuals.panel_fill = tokens.bg;
+    visuals.window_fill = tokens.panel;
+    visuals.extreme_bg_color = tokens.panel;
+    visuals.text_edit_bg_color = Some(tokens.panel);
+    visuals.faint_bg_color = tokens.bar_2;
+    visuals.code_bg_color = tokens.code_bg;
+    visuals.hyperlink_color = tokens.amber;
+    visuals.warn_fg_color = tokens.warn;
+    visuals.error_fg_color = tokens.down;
+    visuals.window_corner_radius = CornerRadius::same(3);
+    visuals.menu_corner_radius = CornerRadius::same(3);
+    visuals.window_stroke = Stroke::new(1.0, tokens.line);
+    visuals.selection.bg_fill = tokens.sel;
+    visuals.selection.stroke = Stroke::new(1.0, tokens.amber);
+    visuals.text_cursor.stroke = Stroke::new(1.5, tokens.amber);
+
+    visuals.widgets.noninteractive.weak_bg_fill = tokens.panel;
+    visuals.widgets.noninteractive.bg_fill = tokens.panel;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, tokens.line);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, tokens.text);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(3);
+
+    visuals.widgets.inactive.weak_bg_fill = tokens.bar;
+    visuals.widgets.inactive.bg_fill = tokens.bar_2;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, tokens.line);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, tokens.text_2);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(3);
+
+    visuals.widgets.hovered.weak_bg_fill = tokens.bar;
+    visuals.widgets.hovered.bg_fill = tokens.bar;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, tokens.muted);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, tokens.text);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(3);
+
+    visuals.widgets.active.weak_bg_fill = tokens.sel;
+    visuals.widgets.active.bg_fill = tokens.sel;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, tokens.amber);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.5, tokens.amber);
+    visuals.widgets.active.corner_radius = CornerRadius::same(3);
+
+    visuals.widgets.open.weak_bg_fill = tokens.bar;
+    visuals.widgets.open.bg_fill = tokens.panel;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, tokens.line);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0, tokens.text);
+    visuals.widgets.open.corner_radius = CornerRadius::same(3);
+
+    visuals
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Color32;
+    use orca_core::AppPaths;
+
+    #[test]
+    fn default_theme_is_obsidian_dark_and_pitch_black_switches_bg() {
+        let mut theme = OrcaTheme::default();
+        assert_eq!(theme.preference(), ThemePreference::Dark);
+        assert_eq!(theme.dark_surface(), DarkSurface::Obsidian);
+        assert_eq!(theme.bg(), Color32::from_rgb(0x08, 0x09, 0x0b));
+        assert_eq!(theme.panel(), Color32::from_rgb(0x10, 0x12, 0x15));
+        assert_eq!(theme.amber(), Color32::from_rgb(0xff, 0x9e, 0x32));
+
+        theme.set_dark_surface(DarkSurface::PitchBlack);
+        assert_eq!(theme.dark_surface(), DarkSurface::PitchBlack);
+        assert_eq!(theme.bg(), Color32::from_rgb(0x00, 0x00, 0x00));
+        assert_eq!(theme.panel(), Color32::from_rgb(0x05, 0x06, 0x08));
+    }
+
+    #[test]
+    fn light_and_system_themes_resolve_exact_tokens() {
+        let mut theme = OrcaTheme::default();
+        theme.set_preference(ThemePreference::Light);
+        assert_eq!(theme.resolved(), ResolvedTheme::Light);
+        assert_eq!(theme.bg(), Color32::from_rgb(0xf4, 0xf1, 0xea));
+        assert_eq!(theme.panel(), Color32::from_rgb(0xfd, 0xfc, 0xfa));
+        assert_eq!(theme.amber(), Color32::from_rgb(0x9e, 0x47, 0x08));
+
+        theme.set_preference(ThemePreference::System);
+        assert!(!theme.sync_system_theme(Some(egui::Theme::Dark)));
+        assert_eq!(theme.resolved(), ResolvedTheme::Dark);
+        assert!(theme.sync_system_theme(Some(egui::Theme::Light)));
+        assert_eq!(theme.resolved(), ResolvedTheme::Light);
+        assert_eq!(theme.bg(), Color32::from_rgb(0xf4, 0xf1, 0xea));
+    }
+
+    #[test]
+    fn theme_preferences_persist_to_and_restore_from_db() {
+        let dir = std::env::temp_dir().join(format!(
+            "orca-theme-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let paths = AppPaths::from_data_dir(dir.clone());
+        let db = Database::open_isolated(&paths).expect("open temp db");
+
+        let default_loaded = OrcaTheme::load_from_db(&db);
+        assert_eq!(default_loaded.preference(), ThemePreference::Dark);
+        assert_eq!(default_loaded.dark_surface(), DarkSurface::Obsidian);
+
+        let mut updated = OrcaTheme::default();
+        updated.set_preference(ThemePreference::Light);
+        updated.set_dark_surface(DarkSurface::PitchBlack);
+        updated.save_to_db(&db).expect("save theme to db");
+
+        let restored = OrcaTheme::load_from_db(&db);
+        assert_eq!(restored.preference(), ThemePreference::Light);
+        assert_eq!(restored.dark_surface(), DarkSurface::PitchBlack);
+        assert_eq!(restored.bg(), Color32::from_rgb(0xf4, 0xf1, 0xea));
+
+        restored.save_to_db(&db).ok();
+        let ctx = egui::Context::default();
+        restored.apply_to_egui(&ctx);
+        assert_eq!(ctx.theme(), egui::Theme::Light);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
