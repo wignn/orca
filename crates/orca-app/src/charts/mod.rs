@@ -1,18 +1,25 @@
 //! `egui-charts` wrapper widget and PIA data adapter for ORCA Enterprise.
 
+#[allow(dead_code)] // Wired into OrcaApp / MonitorState in Task 7.
+pub mod datafeed;
+
 use std::num::NonZeroU64;
+use std::sync::Arc;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use egui_charts::{
     Chart, ChartBuilder,
     config::ChartConfig,
+    data::Datafeed,
     model::{Bar, BarClock, ChartType, Timeframe},
+    studies::{EMA, Indicator, IndicatorFactory, InputValue, Volume, palette},
     theme::Theme,
     widget::SeriesId,
 };
 use orca_core::market_ipc::MarketTick;
 use serde_json::{Value, json};
 
+use self::datafeed::OrcaDatafeed;
 use crate::theme::{OrcaTheme, ResolvedTheme};
 
 /// Interactive candlestick chart widget wrapping [`egui_charts::Chart`] with
@@ -22,12 +29,17 @@ pub struct OrcaChartPanel {
     chart: Chart,
     symbol: String,
     timeframe: String,
+    theme: OrcaTheme,
     using_sample_data: bool,
 }
 
 impl OrcaChartPanel {
-    /// Creates a new [`OrcaChartPanel`] styled to `theme` for `symbol` and `timeframe`.
-    pub fn new(symbol: &str, timeframe: &str, theme: &OrcaTheme) -> Self {
+    fn build_chart(
+        symbol: &str,
+        timeframe: &str,
+        theme: &OrcaTheme,
+        feed: Option<Arc<dyn Datafeed>>,
+    ) -> Chart {
         let chart_theme = to_egui_charts_theme(theme);
         let parsed_tf = parse_timeframe(timeframe);
         let mut config = ChartConfig::default();
@@ -40,20 +52,90 @@ impl OrcaChartPanel {
         config.show_countdown = true;
         let config = config.with_theme(&chart_theme);
 
-        let chart = ChartBuilder::new()
+        let mut builder = ChartBuilder::new()
             .with_symbol(symbol)
             .with_timeframe(parsed_tf)
             .with_theme(chart_theme)
             .with_chart_type(ChartType::Candles)
             .with_visible_candles(100)
-            .with_config(config)
-            .build();
+            .with_config(config);
 
+        if let Some(datafeed) = feed {
+            builder = builder.with_feed(datafeed).with_initial_bars(300);
+        }
+
+        builder.build()
+    }
+
+    /// Creates a new [`OrcaChartPanel`] styled to `theme` for `symbol` and `timeframe`.
+    pub fn new(symbol: &str, timeframe: &str, theme: &OrcaTheme) -> Self {
+        let chart = Self::build_chart(symbol, timeframe, theme, None);
         Self {
             chart,
             symbol: symbol.to_string(),
             timeframe: timeframe.to_string(),
+            theme: theme.clone(),
             using_sample_data: false,
+        }
+    }
+
+    /// Creates a new [`OrcaChartPanel`] connected to an async [`OrcaDatafeed`].
+    #[allow(dead_code)] // Wired into OrcaApp / MonitorState in Task 7.
+    pub fn new_with_feed(
+        symbol: &str,
+        timeframe: &str,
+        theme: &OrcaTheme,
+        feed: Arc<OrcaDatafeed>,
+    ) -> Self {
+        let chart = Self::build_chart(symbol, timeframe, theme, Some(feed));
+        Self {
+            chart,
+            symbol: symbol.to_string(),
+            timeframe: timeframe.to_string(),
+            theme: theme.clone(),
+            using_sample_data: false,
+        }
+    }
+
+    /// Attaches an async [`OrcaDatafeed`] to this chart panel for live/paginated history.
+    #[allow(dead_code)] // Wired into OrcaApp / MonitorState in Task 7.
+    pub fn attach_feed(&mut self, feed: Arc<OrcaDatafeed>) {
+        self.chart.set_feed(feed);
+        self.chart.set_feed_paused(false);
+        self.using_sample_data = false;
+    }
+
+    /// Returns `true` when this chart panel is backed by a [`Datafeed`].
+    pub fn has_feed(&self) -> bool {
+        self.chart.feed().is_some()
+    }
+
+    /// Attaches the default F1 Monitor studies: Volume histogram, EMA(20) amber, and EMA(50) cyan.
+    #[allow(dead_code)] // Wired into OrcaApp / MonitorState in Task 7.
+    pub fn enable_default_monitor_studies(&mut self) {
+        self.chart.config_mut().show_volume = true;
+        let factory = IndicatorFactory::new();
+
+        if !self.chart.indicators().any(|(_, s)| s.is_volume()) {
+            let chart_theme = to_egui_charts_theme(&self.theme);
+            let mut volume = factory
+                .create("Volume")
+                .unwrap_or_else(|| Box::new(Volume::default()));
+            volume.set_colors(vec![
+                chart_theme.chart.volume_up(),
+                chart_theme.chart.volume_down(),
+            ]);
+            self.chart.add_indicator(volume);
+        }
+
+        if !has_ema_period(&self.chart, 20) {
+            let ema20 = build_ema_indicator(&factory, 20, self.theme.amber());
+            self.chart.add_indicator(ema20);
+        }
+
+        if !has_ema_period(&self.chart, 50) {
+            let ema50 = build_ema_indicator(&factory, 50, palette::CYAN);
+            self.chart.add_indicator(ema50);
         }
     }
 
@@ -66,6 +148,9 @@ impl OrcaChartPanel {
         if self.timeframe != timeframe {
             self.timeframe = timeframe.to_string();
             self.chart.set_timeframe(parse_timeframe(timeframe));
+        }
+        if self.has_feed() {
+            self.using_sample_data = false;
         }
     }
 
@@ -81,6 +166,9 @@ impl OrcaChartPanel {
 
     /// Loads deterministic offline sample bars for quick smoke rendering when signed out or offline.
     pub fn load_sample_bars(&mut self) {
+        if self.has_feed() {
+            self.chart.set_feed_paused(true);
+        }
         let rows = sample_candle_rows(&self.symbol, &self.timeframe, 120);
         let mut parsed: Vec<Bar> = rows.iter().filter_map(parse_candle_row).collect();
         parsed.sort_by_key(|bar| bar.time);
@@ -154,8 +242,44 @@ impl OrcaChartPanel {
     /// Applies ORCA's Bloomberg Black-Glass palette onto this chart instance without mutating
     /// global `egui` context styles or fonts.
     pub fn set_theme(&mut self, theme: &OrcaTheme) {
-        self.chart
-            .set_theme_override(Some(to_egui_charts_theme(theme)));
+        self.theme = theme.clone();
+        let chart_theme = to_egui_charts_theme(theme);
+        let volume_colors = [
+            chart_theme.chart.volume_up(),
+            chart_theme.chart.volume_down(),
+        ];
+        self.chart.set_theme_override(Some(chart_theme));
+
+        let ema20_id = self
+            .chart
+            .indicators()
+            .find(|(_, s)| is_ema_period(*s, 20))
+            .map(|(id, _)| id);
+        if let Some(id) = ema20_id {
+            if let Some(ema20) = self.chart.indicator_mut(id) {
+                if ema20.colors().first() != Some(&theme.amber()) {
+                    ema20.set_colors(vec![theme.amber()]);
+                }
+            }
+        }
+
+        let vol_id = self
+            .chart
+            .indicators()
+            .find(|(_, s)| s.is_volume())
+            .map(|(id, _)| id);
+        if let Some(id) = vol_id {
+            if let Some(vol) = self.chart.indicator_mut(id) {
+                let mut updated = vol.colors();
+                if updated.len() >= 2
+                    && (updated[0] != volume_colors[0] || updated[1] != volume_colors[1])
+                {
+                    updated[0] = volume_colors[0];
+                    updated[1] = volume_colors[1];
+                    vol.set_colors(updated);
+                }
+            }
+        }
     }
 
     /// Renders the interactive `egui-charts` widget in `ui` and drains pending chart events.
@@ -197,8 +321,37 @@ impl OrcaChartPanel {
     }
 }
 
-const THREE_MIN_SECS: NonZeroU64 = NonZeroU64::new(180).expect("180 is non-zero");
-const TWO_HOUR_SECS: NonZeroU64 = NonZeroU64::new(7_200).expect("7200 is non-zero");
+pub(crate) const THREE_MIN_SECS: NonZeroU64 = NonZeroU64::new(180).expect("180 is non-zero");
+pub(crate) const TWO_HOUR_SECS: NonZeroU64 = NonZeroU64::new(7_200).expect("7200 is non-zero");
+
+#[allow(dead_code)] // Wired into OrcaApp / MonitorState in Task 7.
+fn build_ema_indicator(
+    factory: &IndicatorFactory,
+    period: usize,
+    color: egui::Color32,
+) -> Box<dyn Indicator> {
+    let mut ema = factory
+        .create("EMA")
+        .unwrap_or_else(|| Box::new(EMA::new(period)));
+    let _ = ema.set_input("period", InputValue::Length(period));
+    ema.set_colors(vec![color]);
+    ema
+}
+
+#[allow(dead_code)] // Wired into OrcaApp / MonitorState in Task 7.
+fn has_ema_period(chart: &Chart, period: usize) -> bool {
+    chart
+        .indicators()
+        .any(|(_, study)| is_ema_period(study, period))
+}
+
+fn is_ema_period(study: &dyn Indicator, period: usize) -> bool {
+    study.name() == "EMA"
+        && study
+            .inputs()
+            .iter()
+            .any(|input| input.id == "period" && input.value == InputValue::Length(period))
+}
 
 /// Maps ORCA resolution strings (`"1"`, `"3m"`, `"5"`, `"15"`, `"60"`, `"2h"`, `"240"`, `"1D"`, `"1W"`, etc.)
 /// to [`egui_charts::model::Timeframe`].
@@ -270,33 +423,40 @@ fn json_f64(row: &Value, key: &str) -> Option<f64> {
         .filter(|v| v.is_finite())
 }
 
-fn json_timestamp(row: &Value) -> Option<DateTime<Utc>> {
-    for key in ["time", "timestamp", "ts", "t"] {
-        let Some(field) = row.get(key) else {
-            continue;
+pub(crate) fn json_value_timestamp(field: &Value) -> Option<DateTime<Utc>> {
+    if let Some(num) = field
+        .as_f64()
+        .or_else(|| field.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+        .filter(|v| v.is_finite() && *v > 0.0)
+    {
+        let ms = if num < 1e11 {
+            (num * 1000.0).round() as i64
+        } else {
+            num.round() as i64
         };
-        if let Some(num) = field
-            .as_f64()
-            .or_else(|| field.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
-            .filter(|v| v.is_finite() && *v > 0.0)
-        {
-            let ms = if num < 1e11 {
-                (num * 1000.0).round() as i64
-            } else {
-                num.round() as i64
-            };
-            return DateTime::from_timestamp_millis(ms);
-        }
-        if let Some(text) = field.as_str() {
-            if let Ok(dt) = DateTime::parse_from_rfc3339(text.trim()) {
-                return Some(dt.with_timezone(&Utc));
-            }
+        return DateTime::from_timestamp_millis(ms);
+    }
+    if let Some(text) = field.as_str() {
+        if let Ok(dt) = DateTime::parse_from_rfc3339(text.trim()) {
+            return Some(dt.with_timezone(&Utc));
         }
     }
     None
 }
 
-fn parse_candle_row(row: &Value) -> Option<Bar> {
+fn json_timestamp(row: &Value) -> Option<DateTime<Utc>> {
+    for key in ["time", "timestamp", "ts", "t"] {
+        let Some(field) = row.get(key) else {
+            continue;
+        };
+        if let Some(dt) = json_value_timestamp(field) {
+            return Some(dt);
+        }
+    }
+    None
+}
+
+pub(crate) fn parse_candle_row(row: &Value) -> Option<Bar> {
     let time = json_timestamp(row)?;
     let open = json_f64(row, "open").filter(|v| *v > 0.0)?;
     let high = json_f64(row, "high").filter(|v| *v > 0.0)?;
@@ -304,7 +464,10 @@ fn parse_candle_row(row: &Value) -> Option<Bar> {
     let close = json_f64(row, "close").filter(|v| *v > 0.0)?;
     let high = high.max(open).max(close);
     let low = low.min(open).min(close);
-    let volume = json_f64(row, "volume").unwrap_or(0.0).max(0.0);
+    let volume = json_f64(row, "volume")
+        .or_else(|| json_f64(row, "tick_count"))
+        .unwrap_or(0.0)
+        .max(0.0);
 
     Some(Bar::new(time, open, high, low, close, volume))
 }
@@ -591,5 +754,86 @@ mod tests {
         assert_eq!(parse_timeframe("w"), Timeframe::Week1);
         assert_eq!(parse_timeframe("W"), Timeframe::Week1);
         assert_eq!(parse_timeframe("1w"), Timeframe::Week1);
+    }
+
+    #[test]
+    fn monitor_quick_chart_attaches_ema20_and_ema50_indicators() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        let pia = Arc::new(orca_core::PiaService::default());
+        let feed = Arc::new(OrcaDatafeed::new(rt.handle().clone(), pia, Arc::new(|| {})));
+        let mut theme = OrcaTheme::default();
+
+        let mut panel = OrcaChartPanel::new_with_feed("BTCUSDT_PERP", "5", &theme, feed);
+        assert!(panel.has_feed());
+        assert!(!panel.is_sample_data());
+
+        panel.enable_default_monitor_studies();
+        // Calling twice must be idempotent without duplicating EMA or Volume studies.
+        panel.enable_default_monitor_studies();
+
+        assert!(panel.chart().config().show_volume);
+        assert_eq!(
+            panel
+                .chart()
+                .indicators()
+                .filter(|(_, s)| s.is_volume())
+                .count(),
+            1
+        );
+
+        let emas: Vec<_> = panel
+            .chart()
+            .indicators()
+            .filter(|(_, s)| s.name() == "EMA")
+            .collect();
+        assert_eq!(emas.len(), 2, "expected EMA20 and EMA50 overlays");
+        assert!(emas.iter().all(|(_, s)| s.is_overlay()));
+        assert!(emas.iter().any(|(_, s)| {
+            s.line_names().first().map(String::as_str) == Some("EMA(20)")
+                && s.colors().first() == Some(&theme.amber())
+        }));
+        assert!(emas.iter().any(|(_, s)| {
+            s.line_names().first().map(String::as_str) == Some("EMA(50)")
+                && s.colors().first() == Some(&palette::CYAN)
+        }));
+
+        panel.set_symbol_and_timeframe("ETHUSDT_PERP", "15");
+        assert_eq!(panel.symbol(), "ETHUSDT_PERP");
+        assert_eq!(panel.timeframe(), "15");
+        assert_eq!(panel.chart().symbol(), "ETHUSDT_PERP");
+        assert_eq!(panel.chart().timeframe(), Some(Timeframe::Min15));
+
+        theme.set_preference(ThemePreference::Light);
+        panel.set_theme(&theme);
+        assert_eq!(panel.chart().config().background_color, theme.bg());
+        assert!(panel.chart().indicators().any(|(_, s)| {
+            is_ema_period(s, 20) && s.colors().first() == Some(&theme.amber())
+        }));
+
+        // Verify attaching a feed to a sample-mode panel and rendering with studies succeeds.
+        let pia2 = Arc::new(orca_core::PiaService::default());
+        let feed2 = Arc::new(OrcaDatafeed::new(rt.handle().clone(), pia2, Arc::new(|| {})));
+        let mut offline_panel = OrcaChartPanel::new("XAUUSD", "15", &theme);
+        offline_panel.load_sample_bars();
+        offline_panel.enable_default_monitor_studies();
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 480.0),
+            )),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            offline_panel.show(ui);
+        })
+        .drop_without_applying_deltas();
+        assert!(!offline_panel.has_feed());
+        offline_panel.attach_feed(feed2);
+        assert!(offline_panel.has_feed());
+        assert!(!offline_panel.is_sample_data());
     }
 }

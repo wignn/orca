@@ -3336,6 +3336,7 @@ dependencies = [
  "egui-charts",
  "orca-core",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
