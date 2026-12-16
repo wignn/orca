@@ -1,3 +1,4 @@
+pub mod feeds;
 pub mod models;
 pub mod orderbook;
 pub mod watchlist;
@@ -5,6 +6,32 @@ pub mod watchlist;
 use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke};
 
 use crate::theme::OrcaTheme;
+
+pub(crate) fn render_filter_chip(
+    ui: &mut egui::Ui,
+    theme: &OrcaTheme,
+    label: &str,
+    active: bool,
+) -> egui::Response {
+    let btn = egui::Button::new(
+        RichText::new(label)
+            .size(10.0)
+            .strong()
+            .monospace()
+            .color(if active {
+                theme.on_amber()
+            } else {
+                theme.text_2()
+            }),
+    )
+    .fill(if active { theme.amber() } else { theme.bar() })
+    .stroke(Stroke::new(
+        1.0,
+        if active { theme.amber() } else { theme.line() },
+    ))
+    .corner_radius(CornerRadius::same(2));
+    ui.add(btn)
+}
 
 pub(crate) fn render_section_header(
     ui: &mut egui::Ui,

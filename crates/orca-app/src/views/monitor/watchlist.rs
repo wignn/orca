@@ -9,7 +9,7 @@ use super::models::{
     compute_market_movers, group_cross_assets, loaded_market_categories, row_from_tick,
     split_symbol_label, WatchlistRow,
 };
-use super::render_section_header;
+use super::{render_filter_chip, render_section_header};
 use crate::shell::{format_price, PRIORITY_SYMBOLS};
 use crate::theme::OrcaTheme;
 
@@ -72,32 +72,6 @@ fn draw_sparkline(ui: &mut egui::Ui, points: &[(f32, f32)], color: Color32, widt
         })
         .collect();
     ui.painter().add(egui::Shape::line(screen_pts, Stroke::new(1.25, color)));
-}
-
-fn render_tab_chip(
-    ui: &mut egui::Ui,
-    theme: &OrcaTheme,
-    label: &str,
-    active: bool,
-) -> egui::Response {
-    let btn = egui::Button::new(
-        RichText::new(label)
-            .size(10.0)
-            .strong()
-            .monospace()
-            .color(if active {
-                theme.on_amber()
-            } else {
-                theme.text_2()
-            }),
-    )
-    .fill(if active { theme.amber() } else { theme.bar() })
-    .stroke(Stroke::new(
-        1.0,
-        if active { theme.amber() } else { theme.line() },
-    ))
-    .corner_radius(CornerRadius::same(2));
-    ui.add(btn)
 }
 
 fn format_pct(pct: Option<f64>) -> String {
@@ -276,12 +250,12 @@ pub fn render_watchlist_panel(
 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if render_tab_chip(ui, theme, "WATCHLIST", *tab == WatchlistTab::Watchlist)
+                if render_filter_chip(ui, theme, "WATCHLIST", *tab == WatchlistTab::Watchlist)
                     .clicked()
                 {
                     *tab = WatchlistTab::Watchlist;
                 }
-                if render_tab_chip(ui, theme, "CROSS-ASSET", *tab == WatchlistTab::CrossAsset)
+                if render_filter_chip(ui, theme, "CROSS-ASSET", *tab == WatchlistTab::CrossAsset)
                     .clicked()
                 {
                     *tab = WatchlistTab::CrossAsset;
@@ -495,12 +469,13 @@ pub fn render_market_movers_panel(
 
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                if render_tab_chip(ui, theme, "ALL", selected_category == "ALL").clicked() {
+                if render_filter_chip(ui, theme, "ALL", selected_category == "ALL").clicked() {
                     *selected_category = "ALL".to_string();
                 }
                 for cat in &categories {
                     let is_active = selected_category.eq_ignore_ascii_case(cat);
-                    if render_tab_chip(ui, theme, &cat.to_ascii_uppercase(), is_active).clicked() {
+                    if render_filter_chip(ui, theme, &cat.to_ascii_uppercase(), is_active).clicked()
+                    {
                         *selected_category = cat.clone();
                     }
                 }
