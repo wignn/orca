@@ -17,7 +17,7 @@ use egui_charts::{
     data::Datafeed,
     drawings::Drawing,
     model::{Bar, BarClock, ChartType, Marker, PriceLine, Timeframe},
-    studies::{CustomIndicator, EMA, Indicator, IndicatorFactory, InputValue, Volume, palette},
+    studies::{CustomIndicator, EMA, Indicator, IndicatorFactory, InputValue, Volume},
     theme::Theme,
     widget::{ImageExportOptions, SeriesId},
 };
@@ -156,7 +156,7 @@ impl OrcaChartPanel {
         }
 
         if !has_ema_period(&self.chart, 50) {
-            let ema50 = build_ema_indicator(&factory, 50, palette::CYAN);
+            let ema50 = build_ema_indicator(&factory, 50, self.theme.s1());
             self.chart.add_indicator(ema50);
         }
     }
@@ -286,6 +286,19 @@ impl OrcaChartPanel {
             if let Some(ema20) = self.chart.indicator_mut(id) {
                 if ema20.colors().first() != Some(&theme.amber()) {
                     ema20.set_colors(vec![theme.amber()]);
+                }
+            }
+        }
+
+        let ema50_id = self
+            .chart
+            .indicators()
+            .find(|(_, s)| is_ema_period(*s, 50))
+            .map(|(id, _)| id);
+        if let Some(id) = ema50_id {
+            if let Some(ema50) = self.chart.indicator_mut(id) {
+                if ema50.colors().first() != Some(&theme.s1()) {
+                    ema50.set_colors(vec![theme.s1()]);
                 }
             }
         }
@@ -973,7 +986,7 @@ mod tests {
         }));
         assert!(emas.iter().any(|(_, s)| {
             s.line_names().first().map(String::as_str) == Some("EMA(50)")
-                && s.colors().first() == Some(&palette::CYAN)
+                && s.colors().first() == Some(&theme.s1())
         }));
 
         panel.set_symbol_and_timeframe("ETHUSDT_PERP", "15");
@@ -987,6 +1000,9 @@ mod tests {
         assert_eq!(panel.chart().config().background_color, theme.bg());
         assert!(panel.chart().indicators().any(|(_, s)| {
             is_ema_period(s, 20) && s.colors().first() == Some(&theme.amber())
+        }));
+        assert!(panel.chart().indicators().any(|(_, s)| {
+            is_ema_period(s, 50) && s.colors().first() == Some(&theme.s1())
         }));
 
         // Verify attaching a feed to a sample-mode panel and rendering with studies succeeds.

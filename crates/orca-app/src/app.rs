@@ -15,8 +15,7 @@ use orca_core::{
 use crate::charts::{datafeed::OrcaDatafeed, OrcaChartPanel};
 use crate::shell::{
     command_bar_id, format_price, parse_command_with_symbols, render_command_bar, render_fkeys,
-    render_status_line, render_tick_ticker_bar, render_world_clocks, CommandAction, StatusAction,
-    TopBarAction, ViewId, PRIORITY_SYMBOLS,
+    render_status_line, CommandAction, StatusAction, TopBarAction, ViewId, PRIORITY_SYMBOLS,
 };
 use crate::theme::{DarkSurface, OrcaTheme, ThemePreference};
 use crate::views::monitor::{MonitorAction, MonitorState};
@@ -1040,6 +1039,7 @@ impl OrcaApp {
             &self.theme,
             &mut self.chart_panel,
             &self.ticks,
+            &self.symbols,
             &self.active_symbol,
             &self.active_tf,
             self.ws_connected,
@@ -1077,6 +1077,12 @@ impl OrcaApp {
                     );
                     self.set_cmd_hint(msg.clone());
                     self.push_log("INFO", msg);
+                }
+                MonitorAction::OpenUniverse => {
+                    self.show_universe_modal = true;
+                }
+                MonitorAction::OpenHeatmap => {
+                    self.set_active_view(ViewId::Heatmap);
                 }
             }
         }
@@ -1564,14 +1570,6 @@ impl eframe::App for OrcaApp {
         self.drain_backend();
         self.handle_global_shortcuts(&ctx);
 
-        let now = Utc::now();
-        Panel::top("orca_world_clocks")
-            .show_separator_line(true)
-            .frame(Frame::NONE.fill(self.theme.bar_2()))
-            .show(ui, |ui| {
-                render_world_clocks(ui, &self.theme, now);
-            });
-
         let mut pending_topbar_action = None;
         Panel::top("orca_command_bar_panel")
             .show_separator_line(true)
@@ -1614,18 +1612,6 @@ impl eframe::App for OrcaApp {
             self.set_active_view(view);
         }
 
-        let mut clicked_ticker = None;
-        Panel::top("orca_live_ticks_panel")
-            .show_separator_line(true)
-            .frame(Frame::NONE.fill(self.theme.panel()))
-            .show(ui, |ui| {
-                clicked_ticker =
-                    render_tick_ticker_bar(ui, &self.theme, &self.ticks, &self.active_symbol);
-            });
-        if let Some(sym) = clicked_ticker {
-            self.select_symbol(sym);
-        }
-
         self.render_alert_banner(ui);
 
         let mut status_action = None;
@@ -1663,7 +1649,7 @@ impl eframe::App for OrcaApp {
             .frame(
                 Frame::NONE
                     .fill(self.theme.bg())
-                    .inner_margin(Margin::symmetric(10, 8)),
+                    .inner_margin(Margin::symmetric(10, 6)),
             )
             .show(ui, |ui| {
                 self.render_active_view(ui, &ctx);

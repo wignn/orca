@@ -1,15 +1,14 @@
 use std::collections::VecDeque;
 
 use chrono::{DateTime, Utc};
-use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke};
+use egui::{Align, CornerRadius, Frame, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke};
 
 use super::models::{OrderBookLevelView, OrderBookView, TradeTapeEntry, TradeTapeSide};
-use super::render_section_header;
+use super::render_monitor_panel;
 use crate::shell::format_price;
 use crate::theme::OrcaTheme;
 
-const MAX_LADDER_LEVELS: usize = 10;
-const MAX_TAPE_DISPLAY: usize = 24;
+const MAX_TAPE_DISPLAY: usize = 36;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DepthCurvePoints {
@@ -112,103 +111,23 @@ fn format_size(size: f64) -> String {
     }
 }
 
-fn render_ladder_row(
-    ui: &mut egui::Ui,
-    theme: &OrcaTheme,
-    level: &OrderBookLevelView,
-    is_bid: bool,
-    max_level_size: f64,
-    wall_threshold: f64,
-) {
-    let row_height = 17.0;
-    let width = ui.available_width().max(120.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_height), Sense::hover());
-
-    let frac = if max_level_size.is_finite() && max_level_size > 0.0 && level.size.is_finite() {
-        (level.size / max_level_size).clamp(0.0, 1.0) as f32
-    } else {
-        0.0
-    };
-    let bar_w = rect.width() * frac;
-    let base_color = if is_bid { theme.up() } else { theme.down() };
-    let bar_fill = Color32::from_rgba_unmultiplied(
-        base_color.r(),
-        base_color.g(),
-        base_color.b(),
-        if is_wall_level(level, wall_threshold) { 52 } else { 26 },
-    );
-
-    let bar_rect = if is_bid {
-        Rect::from_min_max(
-            Pos2::new(rect.right() - bar_w, rect.top() + 1.0),
-            Pos2::new(rect.right(), rect.bottom() - 1.0),
-        )
-    } else {
-        Rect::from_min_max(
-            Pos2::new(rect.left(), rect.top() + 1.0),
-            Pos2::new(rect.left() + bar_w, rect.bottom() - 1.0),
-        )
-    };
-    ui.painter().rect_filled(bar_rect, CornerRadius::ZERO, bar_fill);
-
-    let wall = is_wall_level(level, wall_threshold);
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(
-                RichText::new(format_price(level.price))
-                    .size(10.5)
-                    .strong()
-                    .monospace()
-                    .color(base_color),
-            );
-            if wall {
-                Frame::NONE
-                    .fill(theme.code_bg())
-                    .corner_radius(CornerRadius::same(2))
-                    .inner_margin(Margin::symmetric(3, 0))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new("WALL")
-                                .size(8.5)
-                                .strong()
-                                .monospace()
-                                .color(theme.amber()),
-                        );
-                    });
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format_size(level.size))
-                        .size(10.5)
-                        .monospace()
-                        .color(theme.text_2()),
-                );
-            });
-        });
-    });
-}
-
-fn draw_depth_chart(ui: &mut egui::Ui, theme: &OrcaTheme, book: &OrderBookView) {
+fn draw_depth_curve_strip(ui: &mut egui::Ui, theme: &OrcaTheme, book: &OrderBookView, height: f32) {
     let curve = build_depth_curve_points(book);
     let width = ui.available_width().max(140.0);
-    let height = 56.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
 
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(2), theme.bar_2());
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(2),
+    painter.rect_filled(rect, CornerRadius::ZERO, theme.bg());
+    painter.line_segment(
+        [Pos2::new(rect.left(), rect.bottom()), Pos2::new(rect.right(), rect.bottom())],
         Stroke::new(1.0, theme.line_2()),
-        egui::StrokeKind::Inside,
     );
 
     if curve.bid_points.is_empty() || curve.ask_points.is_empty() {
         return;
     }
 
-    let pad = 3.0;
+    let pad = 2.0;
     let inner_w = (rect.width() - pad * 2.0).max(1.0);
     let inner_h = (rect.height() - pad * 2.0).max(1.0);
     let to_pos = |(nx, ny): (f32, f32)| -> Pos2 {
@@ -231,11 +150,124 @@ fn draw_depth_chart(ui: &mut egui::Ui, theme: &OrcaTheme, book: &OrderBookView) 
     let ask_screen: Vec<Pos2> = curve.ask_points.iter().copied().map(to_pos).collect();
 
     if bid_screen.len() >= 2 {
-        painter.add(egui::Shape::line(bid_screen, Stroke::new(1.5, theme.up())));
+        painter.add(egui::Shape::line(bid_screen, Stroke::new(1.4, theme.up())));
     }
     if ask_screen.len() >= 2 {
-        painter.add(egui::Shape::line(ask_screen, Stroke::new(1.5, theme.down())));
+        painter.add(egui::Shape::line(ask_screen, Stroke::new(1.4, theme.down())));
     }
+}
+
+fn render_vertical_ask_row(
+    ui: &mut egui::Ui,
+    theme: &OrcaTheme,
+    level: &OrderBookLevelView,
+    max_level_size: f64,
+    wall_threshold: f64,
+    col_w: [f32; 4],
+    row_h: f32,
+) {
+    let total_w = col_w.iter().sum::<f32>();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(total_w, row_h), Sense::hover());
+    ui.painter().line_segment(
+        [Pos2::new(rect.left(), rect.bottom()), Pos2::new(rect.right(), rect.bottom())],
+        Stroke::new(0.8, theme.line_2()),
+    );
+
+    let x0 = rect.left();
+    let x1 = x0 + col_w[0];
+    let x2 = x1 + col_w[1];
+    let x3 = x2 + col_w[2];
+    let x4 = rect.right();
+
+    let cy = rect.center().y;
+    let p = ui.painter();
+    p.text(Pos2::new(x0 + 6.0, cy), egui::Align2::LEFT_CENTER, "—", egui::FontId::monospace(10.0), theme.muted());
+    p.text(Pos2::new(x2 - 6.0, cy), egui::Align2::RIGHT_CENTER, "—", egui::FontId::monospace(10.0), theme.muted());
+
+    // Ask (USD) cell with right-anchored red depth bar
+    let frac = if max_level_size.is_finite() && max_level_size > 0.0 && level.size.is_finite() {
+        (level.size / max_level_size).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    let bar_w = col_w[2] * frac;
+    let bar_rect = Rect::from_min_max(
+        Pos2::new(x3 - bar_w, rect.top() + 1.0),
+        Pos2::new(x3, rect.bottom() - 1.0),
+    );
+    p.rect_filled(bar_rect, CornerRadius::ZERO, theme.down_bg());
+    p.text(
+        Pos2::new(x2 + 6.0, cy),
+        egui::Align2::LEFT_CENTER,
+        format_price(level.price),
+        egui::FontId::monospace(10.0),
+        theme.down(),
+    );
+
+    let wall_prefix = if is_wall_level(level, wall_threshold) { "W " } else { "" };
+    p.text(
+        Pos2::new(x4 - 6.0, cy),
+        egui::Align2::RIGHT_CENTER,
+        format!("{wall_prefix}{}", format_size(level.size)),
+        egui::FontId::monospace(10.0),
+        if is_wall_level(level, wall_threshold) { theme.amber() } else { theme.text() },
+    );
+}
+
+fn render_vertical_bid_row(
+    ui: &mut egui::Ui,
+    theme: &OrcaTheme,
+    level: &OrderBookLevelView,
+    max_level_size: f64,
+    wall_threshold: f64,
+    col_w: [f32; 4],
+    row_h: f32,
+) {
+    let total_w = col_w.iter().sum::<f32>();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(total_w, row_h), Sense::hover());
+    ui.painter().line_segment(
+        [Pos2::new(rect.left(), rect.bottom()), Pos2::new(rect.right(), rect.bottom())],
+        Stroke::new(0.8, theme.line_2()),
+    );
+
+    let x0 = rect.left();
+    let x1 = x0 + col_w[0];
+    let x2 = x1 + col_w[1];
+    let x4 = rect.right();
+
+    let cy = rect.center().y;
+    let p = ui.painter();
+
+    // Bid Size cell with right-anchored green depth bar
+    let frac = if max_level_size.is_finite() && max_level_size > 0.0 && level.size.is_finite() {
+        (level.size / max_level_size).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    let bar_w = col_w[0] * frac;
+    let bar_rect = Rect::from_min_max(
+        Pos2::new(x1 - bar_w, rect.top() + 1.0),
+        Pos2::new(x1, rect.bottom() - 1.0),
+    );
+    p.rect_filled(bar_rect, CornerRadius::ZERO, theme.up_bg());
+    let wall_prefix = if is_wall_level(level, wall_threshold) { "W " } else { "" };
+    p.text(
+        Pos2::new(x0 + 6.0, cy),
+        egui::Align2::LEFT_CENTER,
+        format!("{wall_prefix}{}", format_size(level.size)),
+        egui::FontId::monospace(10.0),
+        if is_wall_level(level, wall_threshold) { theme.amber() } else { theme.text() },
+    );
+
+    p.text(
+        Pos2::new(x2 - 6.0, cy),
+        egui::Align2::RIGHT_CENTER,
+        format_price(level.price),
+        egui::FontId::monospace(10.0),
+        theme.up(),
+    );
+    p.text(Pos2::new(x2 + 6.0, cy), egui::Align2::LEFT_CENTER, "—", egui::FontId::monospace(10.0), theme.muted());
+    p.text(Pos2::new(x4 - 6.0, cy), egui::Align2::RIGHT_CENTER, "—", egui::FontId::monospace(10.0), theme.muted());
 }
 
 pub fn render_orderbook_panel(
@@ -243,105 +275,136 @@ pub fn render_orderbook_panel(
     theme: &OrcaTheme,
     book: Option<&OrderBookView>,
     error: Option<&str>,
+    width: f32,
+    height: f32,
 ) {
-    Frame::NONE
-        .fill(theme.panel())
-        .stroke(Stroke::new(1.0, theme.line()))
-        .corner_radius(CornerRadius::same(3))
-        .inner_margin(Margin::same(8))
-        .show(ui, |ui| {
-            let (title, badge) = match book {
-                Some(b) => (
-                    format!("L2 BOOK · {}", b.symbol),
-                    if b.is_live { "LIVE" } else { "SNAP" },
-                ),
-                None => ("L2 ORDERBOOK".to_string(), "IDLE"),
-            };
-            render_section_header(ui, theme, "BOOK", &title, Some(badge));
-            ui.add_space(6.0);
+    let is_live = book.is_some_and(|b| b.is_live);
+    let code = if is_live { "L2" } else { "BOOK" };
+    let mut dummy = ();
 
+    render_monitor_panel(
+        ui,
+        theme,
+        width,
+        height,
+        code,
+        true,
+        false,
+        24.0,
+        &mut dummy,
+        |ui, _| {
+            ui.label(
+                RichText::new("ORDER BOOK DEPTH")
+                    .size(11.0)
+                    .strong()
+                    .color(theme.text()),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let badge = match book {
+                    Some(b) if b.is_live => {
+                        let venue = b.venue.as_deref().unwrap_or("EXCH");
+                        let unit = b.size_unit.as_deref().unwrap_or("units");
+                        format!("{} · {venue} · {unit}", b.symbol)
+                    }
+                    Some(b) => format!("{} · STALE", b.symbol),
+                    None => "UNAVAILABLE".to_string(),
+                };
+                ui.label(RichText::new(badge).size(9.5).monospace().color(theme.muted()));
+            });
+        },
+        |ui, _, body_h| {
             let Some(book) = book else {
-                ui.label(
-                    RichText::new(error.unwrap_or("Waiting for L2 orderbook snapshot…"))
-                        .size(11.0)
-                        .monospace()
-                        .color(if error.is_some() {
-                            theme.warn()
-                        } else {
-                            theme.muted()
-                        }),
-                );
+                Frame::NONE.inner_margin(Margin::same(10)).show(ui, |ui| {
+                    ui.label(
+                        RichText::new(error.unwrap_or("No fresh exchange order book snapshot."))
+                            .size(10.5)
+                            .monospace()
+                            .color(if error.is_some() { theme.warn() } else { theme.muted() }),
+                    );
+                });
                 return;
             };
 
-            let bps_label = book
-                .spread_bps
-                .filter(|v| v.is_finite())
-                .map(|v| format!("{v:.2} bps"))
-                .unwrap_or_else(|| "—".to_string());
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("SPREAD {} ({bps_label})", format_price(book.spread)))
-                        .size(10.5)
-                        .monospace()
-                        .color(theme.amber()),
+            let depth_h = if body_h < 225.0 { 24.0 } else { 34.0 };
+            draw_depth_curve_strip(ui, theme, book, depth_h);
+
+            let body_w = ui.available_width().max(180.0);
+            let col_w = [
+                body_w * 0.20,
+                body_w * 0.30,
+                body_w * 0.30,
+                body_w * 0.20,
+            ];
+            let hdr_h = 20.0;
+            let (hdr_rect, _) = ui.allocate_exact_size(egui::vec2(body_w, hdr_h), Sense::hover());
+            ui.painter().rect_filled(hdr_rect, CornerRadius::ZERO, theme.bar_2());
+            ui.painter().line_segment(
+                [Pos2::new(hdr_rect.left(), hdr_rect.bottom()), Pos2::new(hdr_rect.right(), hdr_rect.bottom())],
+                Stroke::new(1.0, theme.line()),
+            );
+            let cy = hdr_rect.center().y;
+            let p = ui.painter();
+            let unit = book.size_unit.as_deref().unwrap_or("Sz");
+            p.text(Pos2::new(hdr_rect.left() + 6.0, cy), egui::Align2::LEFT_CENTER, format!("Bid {unit}"), egui::FontId::monospace(9.5), theme.amber_dim());
+            p.text(Pos2::new(hdr_rect.left() + col_w[0] + col_w[1] - 6.0, cy), egui::Align2::RIGHT_CENTER, "Bid (USD)", egui::FontId::monospace(9.5), theme.amber_dim());
+            p.text(Pos2::new(hdr_rect.left() + col_w[0] + col_w[1] + 6.0, cy), egui::Align2::LEFT_CENTER, "Ask (USD)", egui::FontId::monospace(9.5), theme.amber_dim());
+            p.text(Pos2::new(hdr_rect.right() - 6.0, cy), egui::Align2::RIGHT_CENTER, format!("Ask {unit}"), egui::FontId::monospace(9.5), theme.amber_dim());
+
+            let spread_h = 20.0;
+            let ladder_h = (body_h - depth_h - hdr_h - spread_h).max(80.0);
+            let row_h = (ladder_h / 10.0).clamp(13.0, 22.0);
+
+            // Top 5 Asks reversed (best ask closest to center spread row)
+            let asks: Vec<&OrderBookLevelView> = book.asks.iter().take(5).collect();
+            for level in asks.into_iter().rev() {
+                render_vertical_ask_row(
+                    ui,
+                    theme,
+                    level,
+                    book.max_level_size,
+                    book.wall_threshold,
+                    col_w,
+                    row_h,
                 );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("MID {}", format_price(book.mid)))
-                            .size(10.5)
-                            .strong()
-                            .monospace()
-                            .color(theme.text()),
-                    );
-                });
-            });
-            ui.add_space(4.0);
+            }
 
-            ui.columns(2, |cols| {
-                cols[0].vertical(|ui| {
-                    ui.label(
-                        RichText::new("BIDS")
-                            .size(9.5)
-                            .strong()
-                            .monospace()
-                            .color(theme.up()),
-                    );
-                    for level in book.bids.iter().take(MAX_LADDER_LEVELS) {
-                        render_ladder_row(
-                            ui,
-                            theme,
-                            level,
-                            true,
-                            book.max_level_size,
-                            book.wall_threshold,
-                        );
-                    }
-                });
-                cols[1].vertical(|ui| {
-                    ui.label(
-                        RichText::new("ASKS")
-                            .size(9.5)
-                            .strong()
-                            .monospace()
-                            .color(theme.down()),
-                    );
-                    for level in book.asks.iter().take(MAX_LADDER_LEVELS) {
-                        render_ladder_row(
-                            ui,
-                            theme,
-                            level,
-                            false,
-                            book.max_level_size,
-                            book.wall_threshold,
-                        );
-                    }
-                });
-            });
+            // Highlighted SPREAD row matching Monitor.tsx:354-358
+            let (mid_rect, _) = ui.allocate_exact_size(egui::vec2(body_w, spread_h), Sense::hover());
+            ui.painter().rect_filled(mid_rect, CornerRadius::ZERO, theme.bar());
+            ui.painter().line_segment(
+                [mid_rect.left_top(), mid_rect.right_top()],
+                Stroke::new(1.0, theme.line()),
+            );
+            ui.painter().line_segment(
+                [mid_rect.left_bottom(), mid_rect.right_bottom()],
+                Stroke::new(1.0, theme.line()),
+            );
+            let spread_txt = match book.spread_bps.filter(|v| v.is_finite()) {
+                Some(bps) if book.is_live => format!("SPREAD: {bps:.1} bp"),
+                _ => "SPREAD: —".to_string(),
+            };
+            ui.painter().text(
+                mid_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                spread_txt,
+                egui::FontId::monospace(10.0),
+                theme.amber(),
+            );
 
-            ui.add_space(6.0);
-            draw_depth_chart(ui, theme, book);
-        });
+            // Bottom 5 Bids
+            for level in book.bids.iter().take(5) {
+                render_vertical_bid_row(
+                    ui,
+                    theme,
+                    level,
+                    book.max_level_size,
+                    book.wall_threshold,
+                    col_w,
+                    row_h,
+                );
+            }
+        },
+    );
 }
 
 fn format_tape_time(ts_raw: i64) -> String {
@@ -364,112 +427,135 @@ pub fn render_trade_tape_panel(
     entries: &VecDeque<TradeTapeEntry>,
     active_symbol: &str,
     tick_count: u64,
+    width: f32,
+    height: f32,
 ) {
-    Frame::NONE
-        .fill(theme.panel())
-        .stroke(Stroke::new(1.0, theme.line()))
-        .corner_radius(CornerRadius::same(3))
-        .inner_margin(Margin::same(8))
-        .show(ui, |ui| {
-            let right_badge = format!("{tick_count} TICKS");
-            render_section_header(
-                ui,
-                theme,
-                "TAPE",
-                &format!("TRADE TAPE · {active_symbol}"),
-                Some(&right_badge),
-            );
-            ui.add_space(5.0);
+    let trade_mode = entries
+        .front()
+        .is_some_and(|e| matches!(e.side, TradeTapeSide::Buy | TradeTapeSide::Sell));
+    let mut dummy = ();
 
-            let (buys, sells) = entries.iter().fold((0usize, 0usize), |(b, s), e| match e.side {
-                TradeTapeSide::Buy => (b + 1, s),
-                TradeTapeSide::Sell => (b, s + 1),
-                TradeTapeSide::Quote => (b, s),
-            });
-            let total_dir = buys + sells;
-            let buy_ratio = if total_dir > 0 {
-                buys as f32 / total_dir as f32
+    render_monitor_panel(
+        ui,
+        theme,
+        width,
+        height,
+        "TAPE",
+        false,
+        false,
+        24.0,
+        &mut dummy,
+        |ui, _| {
+            let title = if trade_mode {
+                format!("LIVE TRADES · {active_symbol}")
             } else {
-                0.5
+                format!("QUOTE ACTIVITY · {active_symbol}")
             };
-
-            ui.horizontal(|ui| {
+            ui.label(RichText::new(title).size(11.0).strong().color(theme.text_2()));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
-                    RichText::new(format!("TICKPULSE B:{buys} / S:{sells}"))
-                        .size(10.0)
+                    RichText::new(format!("{tick_count}"))
+                        .size(9.5)
                         .monospace()
                         .color(theme.muted()),
                 );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let (bar_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(88.0, 7.0), Sense::hover());
-                    let split_x = bar_rect.left() + bar_rect.width() * buy_ratio;
-                    ui.painter().rect_filled(
-                        Rect::from_min_max(bar_rect.min, Pos2::new(split_x, bar_rect.bottom())),
-                        CornerRadius::ZERO,
-                        theme.up(),
-                    );
-                    ui.painter().rect_filled(
-                        Rect::from_min_max(Pos2::new(split_x, bar_rect.top()), bar_rect.max),
-                        CornerRadius::ZERO,
-                        theme.down(),
-                    );
-                });
             });
-            ui.add_space(4.0);
+        },
+        |ui, _, body_h| {
+            let body_w = ui.available_width().max(180.0);
+            let hdr_h = 20.0;
+            let (hdr_rect, _) = ui.allocate_exact_size(egui::vec2(body_w, hdr_h), Sense::hover());
+            ui.painter().rect_filled(hdr_rect, CornerRadius::ZERO, theme.bar_2());
+            ui.painter().line_segment(
+                [Pos2::new(hdr_rect.left(), hdr_rect.bottom()), Pos2::new(hdr_rect.right(), hdr_rect.bottom())],
+                Stroke::new(1.0, theme.line()),
+            );
 
+            let cy = hdr_rect.center().y;
+            let x_time = hdr_rect.left() + 8.0;
+            let x_c2 = hdr_rect.left() + body_w * 0.28;
+            let x_c3_r = hdr_rect.left() + body_w * 0.68;
+            let x_c4_r = hdr_rect.right() - 8.0;
+
+            let p = ui.painter();
+            p.text(Pos2::new(x_time, cy), egui::Align2::LEFT_CENTER, "TIME", egui::FontId::monospace(9.5), theme.amber_dim());
+            p.text(Pos2::new(x_c2, cy), egui::Align2::LEFT_CENTER, if trade_mode { "SIDE" } else { "BID" }, egui::FontId::monospace(9.5), theme.amber_dim());
+            p.text(Pos2::new(x_c3_r, cy), egui::Align2::RIGHT_CENTER, if trade_mode { "SIZE" } else { "ASK" }, egui::FontId::monospace(9.5), theme.amber_dim());
+            p.text(Pos2::new(x_c4_r, cy), egui::Align2::RIGHT_CENTER, if trade_mode { "PRICE" } else { "SPREAD / LAST" }, egui::FontId::monospace(9.5), theme.amber_dim());
+
+            let scroll_h = (body_h - hdr_h).max(40.0);
             egui::ScrollArea::vertical()
                 .id_salt("monitor_trade_tape_scroll")
-                .max_height(145.0)
+                .max_height(scroll_h)
                 .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     if entries.is_empty() {
-                        ui.label(
-                            RichText::new("Waiting for live trade prints…")
-                                .size(11.0)
-                                .monospace()
-                                .color(theme.muted()),
-                        );
-                        return;
-                    }
-                    for entry in entries.iter().take(MAX_TAPE_DISPLAY) {
-                        let (side_tag, side_color) = match entry.side {
-                            TradeTapeSide::Buy => ("BUY ", theme.up()),
-                            TradeTapeSide::Sell => ("SELL", theme.down()),
-                            TradeTapeSide::Quote => ("QTE ", theme.muted()),
-                        };
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
+                        Frame::NONE.inner_margin(Margin::same(14)).show(ui, |ui| {
                             ui.label(
-                                RichText::new(format_tape_time(entry.timestamp_ms))
-                                    .size(10.0)
+                                RichText::new("Waiting for live trade / quote updates.")
+                                    .size(10.5)
                                     .monospace()
                                     .color(theme.muted()),
                             );
-                            ui.label(
-                                RichText::new(side_tag)
-                                    .size(10.0)
-                                    .strong()
-                                    .monospace()
-                                    .color(side_color),
-                            );
-                            ui.label(
-                                RichText::new(format_price(entry.price))
-                                    .size(10.5)
-                                    .monospace()
-                                    .color(theme.text()),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(
-                                    RichText::new(format_size(entry.size))
-                                        .size(10.0)
-                                        .monospace()
-                                        .color(theme.text_2()),
-                                );
-                            });
                         });
+                        return;
+                    }
+                    for entry in entries.iter().take(MAX_TAPE_DISPLAY) {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(body_w, 19.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [Pos2::new(r.left(), r.bottom()), Pos2::new(r.right(), r.bottom())],
+                            Stroke::new(0.7, theme.line_2()),
+                        );
+                        let rcy = r.center().y;
+                        let rp = ui.painter();
+                        rp.text(
+                            Pos2::new(x_time, rcy),
+                            egui::Align2::LEFT_CENTER,
+                            format_tape_time(entry.timestamp_ms),
+                            egui::FontId::monospace(9.5),
+                            theme.muted(),
+                        );
+
+                        if matches!(entry.side, TradeTapeSide::Buy | TradeTapeSide::Sell) {
+                            let is_buy = entry.side == TradeTapeSide::Buy;
+                            rp.text(
+                                Pos2::new(x_c2, rcy),
+                                egui::Align2::LEFT_CENTER,
+                                if is_buy { "BUY" } else { "SELL" },
+                                egui::FontId::monospace(9.5),
+                                if is_buy { theme.up() } else { theme.down() },
+                            );
+                            rp.text(
+                                Pos2::new(x_c3_r, rcy),
+                                egui::Align2::RIGHT_CENTER,
+                                format_size(entry.size),
+                                egui::FontId::monospace(9.5),
+                                theme.text_2(),
+                            );
+                            rp.text(
+                                Pos2::new(x_c4_r, rcy),
+                                egui::Align2::RIGHT_CENTER,
+                                format_price(entry.price),
+                                egui::FontId::monospace(9.5),
+                                theme.text(),
+                            );
+                        } else {
+                            let bid_txt = entry.bid.map(format_price).unwrap_or_else(|| "—".into());
+                            let ask_txt = entry.ask.map(format_price).unwrap_or_else(|| "—".into());
+                            let last_col = match (entry.bid, entry.ask) {
+                                (Some(b), Some(a)) if a >= b => {
+                                    format!("{} / {}", format_price(a - b), format_price(entry.price))
+                                }
+                                _ => format!("— / {}", format_price(entry.price)),
+                            };
+                            rp.text(Pos2::new(x_c2, rcy), egui::Align2::LEFT_CENTER, bid_txt, egui::FontId::monospace(9.5), theme.text_2());
+                            rp.text(Pos2::new(x_c3_r, rcy), egui::Align2::RIGHT_CENTER, ask_txt, egui::FontId::monospace(9.5), theme.text_2());
+                            rp.text(Pos2::new(x_c4_r, rcy), egui::Align2::RIGHT_CENTER, last_col, egui::FontId::monospace(9.5), theme.text());
+                        }
                     }
                 });
-        });
+        },
+    );
 }
 
 #[cfg(test)]

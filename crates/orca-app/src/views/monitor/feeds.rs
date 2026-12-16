@@ -8,7 +8,7 @@ use super::models::{
     split_symbol_label, CalendarImpact, CalendarPhase, FearGreedView, MacroCalendarItem,
     NewsWireItem, UsLiquidityView,
 };
-use super::{render_filter_chip, render_section_header};
+use super::render_monitor_panel;
 use crate::theme::OrcaTheme;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -64,13 +64,50 @@ pub fn available_calendar_countries(items: &[MacroCalendarItem]) -> Vec<String> 
 
 fn format_news_ts(ts_secs: Option<i64>) -> String {
     let Some(secs) = ts_secs.filter(|&s| s > 0) else {
-        return "—".to_string();
+        return "Time unavailable".to_string();
     };
     DateTime::<Utc>::from_timestamp(secs, 0)
         .map(|dt| dt.format("%H:%M UTC").to_string())
-        .unwrap_or_else(|| "—".to_string())
+        .unwrap_or_else(|| "Time unavailable".to_string())
 }
 
+fn draw_news_fallback_thumb(ui: &mut egui::Ui, theme: &OrcaTheme, source: &str) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(56.0, 40.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(2), theme.bar_2());
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(2),
+        Stroke::new(1.0, theme.line()),
+        egui::StrokeKind::Inside,
+    );
+    let to_pt = |x: f32, y: f32| {
+        Pos2::new(
+            rect.left() + 6.0 + (x / 26.0) * (rect.width() - 12.0),
+            rect.top() + 5.0 + (y / 18.0) * 18.0,
+        )
+    };
+    p.add(egui::Shape::line(
+        vec![
+            to_pt(2.0, 13.0),
+            to_pt(7.0, 7.0),
+            to_pt(13.0, 11.0),
+            to_pt(20.0, 3.0),
+            to_pt(24.0, 6.0),
+        ],
+        Stroke::new(1.4, theme.amber()),
+    ));
+    let tag = source.split_whitespace().next().unwrap_or("WIRE");
+    p.text(
+        Pos2::new(rect.center().x, rect.bottom() - 4.0),
+        egui::Align2::CENTER_BOTTOM,
+        tag,
+        egui::FontId::monospace(8.5),
+        theme.amber_dim(),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn render_news_wire_panel(
     ui: &mut egui::Ui,
     theme: &OrcaTheme,
@@ -78,132 +115,221 @@ pub fn render_news_wire_panel(
     active_symbol: &str,
     filter: &mut NewsPanelFilter,
     syncing: bool,
+    width: f32,
+    height: f32,
 ) -> Option<NewsPanelAction> {
-    let mut action = None;
     let filtered = filtered_news_for_panel(items, active_symbol, filter);
     let (sym_base, _) = split_symbol_label(active_symbol);
 
-    Frame::NONE
-        .fill(theme.panel())
-        .stroke(Stroke::new(1.0, theme.line()))
-        .corner_radius(CornerRadius::same(3))
-        .inner_margin(Margin::same(8))
-        .show(ui, |ui| {
-            let right_badge = if syncing {
-                "SYNCING…".to_string()
-            } else {
-                format!("{}/{}", filtered.len(), items.len())
-            };
-            render_section_header(ui, theme, "NEWS", "NEWS WIRE", Some(&right_badge));
-            ui.add_space(5.0);
-
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if render_filter_chip(ui, theme, &format!("CTX {sym_base}"), filter.symbol_only)
-                    .clicked()
-                {
-                    filter.symbol_only = !filter.symbol_only;
-                }
-                let search_w = (ui.available_width() - 56.0).max(70.0);
-                ui.add_sized(
-                    [search_w, 20.0],
-                    TextEdit::singleline(&mut filter.query)
-                        .hint_text("Search news…")
-                        .font(egui::TextStyle::Monospace),
-                );
+    let (hdr_act, body_act) = render_monitor_panel(
+        ui,
+        theme,
+        width,
+        height,
+        "NEWS",
+        false,
+        false,
+        24.0,
+        filter,
+        |ui, _| {
+            let mut act = None;
+            ui.label(
+                RichText::new("NEWS WIRE")
+                    .size(11.0)
+                    .strong()
+                    .color(theme.text_2()),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
                 let sync_btn = egui::Button::new(
                     RichText::new(if syncing { "…" } else { "SYNC" })
-                        .size(10.0)
+                        .size(9.5)
                         .strong()
                         .monospace()
-                        .color(theme.on_amber()),
+                        .color(theme.amber()),
                 )
-                .fill(theme.amber())
-                .corner_radius(CornerRadius::same(2));
+                .fill(theme.panel())
+                .stroke(Stroke::new(1.0, theme.line()))
+                .corner_radius(CornerRadius::ZERO);
                 if ui.add_enabled(!syncing, sync_btn).clicked() {
-                    action = Some(NewsPanelAction::Sync);
+                    act = Some(NewsPanelAction::Sync);
                 }
+                ui.label(
+                    RichText::new("WIRE")
+                        .size(9.5)
+                        .monospace()
+                        .color(theme.muted()),
+                );
             });
-            ui.add_space(5.0);
+            act
+        },
+        |ui, filter, body_h| {
+            let mut pick = None;
+            let body_w = ui.available_width().max(180.0);
 
+            // Context toggle strip (ALL NEWS | SYMBOL) matching .news-context-filter
+            let ctx_h = 26.0;
+            Frame::NONE
+                .inner_margin(Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.set_min_height(ctx_h - 6.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        for (sym_only, label) in [
+                            (false, "ALL NEWS".to_string()),
+                            (true, sym_base.to_string()),
+                        ] {
+                            let active = filter.symbol_only == sym_only;
+                            let btn = egui::Button::new(
+                                RichText::new(label)
+                                    .size(9.5)
+                                    .strong()
+                                    .monospace()
+                                    .color(if active { theme.amber() } else { theme.muted() }),
+                            )
+                            .fill(if active { theme.sel() } else { Color32::TRANSPARENT })
+                            .stroke(Stroke::new(1.0, theme.line()))
+                            .corner_radius(CornerRadius::ZERO);
+                            if ui.add(btn).clicked() {
+                                filter.symbol_only = sym_only;
+                            }
+                        }
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(format!("{}/{}", filtered.len(), items.len()))
+                                .size(9.5)
+                                .monospace()
+                                .color(theme.muted()),
+                        );
+                    });
+                });
+
+            // Search bar
+            let search_h = 24.0;
+            Frame::NONE
+                .inner_margin(Margin::symmetric(8, 2))
+                .show(ui, |ui| {
+                    ui.set_min_height(search_h - 4.0);
+                    ui.horizontal(|ui| {
+                        let w = (body_w - if filter.query.is_empty() { 18.0 } else { 40.0 }).max(80.0);
+                        ui.add_sized(
+                            [w, 19.0],
+                            TextEdit::singleline(&mut filter.query)
+                                .hint_text("Search wire…")
+                                .font(egui::FontId::monospace(10.0)),
+                        );
+                        if !filter.query.is_empty() && ui.small_button("×").clicked() {
+                            filter.query.clear();
+                        }
+                    });
+                });
+
+            let scroll_h = (body_h - ctx_h - search_h - 4.0).max(60.0);
             egui::ScrollArea::vertical()
                 .id_salt("monitor_news_wire_scroll")
-                .max_height(190.0)
+                .max_height(scroll_h)
                 .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     if filtered.is_empty() {
-                        ui.label(
-                            RichText::new(if items.is_empty() {
-                                "Waiting for news wire… Click SYNC to fetch headlines."
-                            } else {
-                                "No news headlines match current filter."
-                            })
-                            .size(10.5)
-                            .monospace()
-                            .color(theme.muted()),
-                        );
+                        Frame::NONE.inner_margin(Margin::same(14)).show(ui, |ui| {
+                            ui.label(
+                                RichText::new(if items.is_empty() {
+                                    "Fetching live institutional wire… Click SYNC to refresh."
+                                } else {
+                                    "No headlines match active filter."
+                                })
+                                .size(10.0)
+                                .monospace()
+                                .color(theme.muted()),
+                            );
+                        });
                         return;
                     }
                     for item in filtered.into_iter().take(40) {
                         let resp = Frame::NONE
-                            .fill(theme.bar_2())
-                            .stroke(Stroke::new(1.0, theme.line_2()))
-                            .corner_radius(CornerRadius::same(2))
-                            .inner_margin(Margin::symmetric(6, 4))
+                            .inner_margin(Margin::symmetric(8, 6))
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(&item.source)
-                                            .size(9.5)
-                                            .strong()
-                                            .monospace()
-                                            .color(theme.amber()),
-                                    );
-                                    if let Some(imp) = &item.impact {
-                                        let imp_color = if imp.contains("HIGH") {
-                                            theme.down()
-                                        } else {
-                                            theme.warn()
-                                        };
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    draw_news_fallback_thumb(ui, theme, &item.source);
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 5.0;
+                                            ui.label(
+                                                RichText::new(item.source.to_ascii_uppercase())
+                                                    .size(9.5)
+                                                    .strong()
+                                                    .color(theme.amber()),
+                                            );
+                                            ui.label(
+                                                RichText::new(format!("· {}", format_news_ts(item.published_at)))
+                                                    .size(9.0)
+                                                    .monospace()
+                                                    .color(theme.muted()),
+                                            );
+                                            if let Some(imp) = &item.impact {
+                                                if !imp.eq_ignore_ascii_case("MEDIUM") {
+                                                    let is_hi = imp.eq_ignore_ascii_case("HIGH");
+                                                    Frame::NONE
+                                                        .fill(if is_hi { theme.down_bg() } else { theme.bar() })
+                                                        .stroke(Stroke::new(
+                                                            1.0,
+                                                            if is_hi { theme.down() } else { theme.line() },
+                                                        ))
+                                                        .corner_radius(CornerRadius::same(2))
+                                                        .inner_margin(Margin::symmetric(3, 0))
+                                                        .show(ui, |ui| {
+                                                            ui.label(
+                                                                RichText::new(imp.to_ascii_uppercase())
+                                                                    .size(8.5)
+                                                                    .strong()
+                                                                    .monospace()
+                                                                    .color(if is_hi {
+                                                                        theme.down()
+                                                                    } else {
+                                                                        theme.warn()
+                                                                    }),
+                                                            );
+                                                        });
+                                                }
+                                            }
+                                        });
                                         ui.label(
-                                            RichText::new(imp)
-                                                .size(9.0)
-                                                .monospace()
-                                                .color(imp_color),
+                                            RichText::new(&item.title)
+                                                .size(10.5)
+                                                .strong()
+                                                .color(theme.text()),
                                         );
-                                    }
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.label(
-                                            RichText::new(format_news_ts(item.published_at))
-                                                .size(9.5)
-                                                .monospace()
-                                                .color(theme.muted()),
-                                        );
+                                        if !item.summary.is_empty() {
+                                            let preview: String = item.summary.chars().take(105).collect();
+                                            ui.label(
+                                                RichText::new(preview)
+                                                    .size(9.5)
+                                                    .color(theme.text_2()),
+                                            );
+                                        }
                                     });
                                 });
-                                ui.label(
-                                    RichText::new(&item.title)
-                                        .size(11.0)
-                                        .strong()
-                                        .color(theme.text()),
-                                );
-                                if !item.summary.is_empty() {
-                                    let preview: String = item.summary.chars().take(120).collect();
-                                    ui.label(
-                                        RichText::new(preview)
-                                            .size(10.0)
-                                            .color(theme.text_2()),
-                                    );
-                                }
-                            });
-                        if resp.response.interact(Sense::click()).clicked() {
-                            action = Some(NewsPanelAction::OpenArticle(item.clone()));
+                            })
+                            .response;
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(resp.rect.left(), resp.rect.bottom()),
+                                Pos2::new(resp.rect.right(), resp.rect.bottom()),
+                            ],
+                            Stroke::new(0.8, theme.line_2()),
+                        );
+                        if resp.interact(Sense::click()).clicked() {
+                            pick = Some(NewsPanelAction::OpenArticle(item.clone()));
                         }
-                        ui.add_space(3.0);
                     }
                 });
-        });
+            pick
+        },
+    );
 
-    action
+    body_act.or(hdr_act)
 }
 
 pub fn render_macro_calendar_panel(
@@ -212,8 +338,9 @@ pub fn render_macro_calendar_panel(
     items: &[MacroCalendarItem],
     filter: &mut CalendarPanelFilter,
     now_ms: i64,
+    width: f32,
+    height: f32,
 ) -> bool {
-    let mut refresh_clicked = false;
     let countries = available_calendar_countries(items);
     if let Some(selected) = &filter.country {
         if !countries.iter().any(|c| c.eq_ignore_ascii_case(selected)) {
@@ -222,149 +349,189 @@ pub fn render_macro_calendar_panel(
     }
     let filtered = filtered_calendar_for_panel(items, filter);
 
-    Frame::NONE
-        .fill(theme.panel())
-        .stroke(Stroke::new(1.0, theme.line()))
-        .corner_radius(CornerRadius::same(3))
-        .inner_margin(Margin::same(8))
-        .show(ui, |ui| {
-            let right_badge = format!("{}/{} EVT", filtered.len(), items.len());
-            render_section_header(ui, theme, "CAL", "MACRO CALENDAR", Some(&right_badge));
-            ui.add_space(5.0);
-
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                if render_filter_chip(ui, theme, "ALL", filter.country.is_none()).clicked() {
-                    filter.country = None;
-                }
-                for country in countries.iter().take(5) {
-                    let active = filter
-                        .country
-                        .as_deref()
-                        .is_some_and(|c| c.eq_ignore_ascii_case(country));
-                    if render_filter_chip(ui, theme, country, active).clicked() {
-                        filter.country = Some(country.clone());
-                    }
-                }
-                ui.separator();
-                for (label, impact_opt) in [
-                    ("ALL", None),
-                    ("HIGH", Some(CalendarImpact::High)),
-                    ("MED", Some(CalendarImpact::Medium)),
-                    ("LOW", Some(CalendarImpact::Low)),
-                ] {
-                    if render_filter_chip(ui, theme, label, filter.impact == impact_opt).clicked() {
-                        filter.impact = impact_opt;
-                    }
-                }
-                let refresh_btn = egui::Button::new(
-                    RichText::new("REFRESH")
-                        .size(9.5)
-                        .strong()
+    let (hdr_refresh, _) = render_monitor_panel(
+        ui,
+        theme,
+        width,
+        height,
+        "ECON",
+        false,
+        false,
+        28.0,
+        filter,
+        |ui, _| {
+            ui.label(
+                RichText::new("ECONOMIC EVENTS")
+                    .size(11.5)
+                    .strong()
+                    .color(theme.text_2()),
+            );
+            let mut clicked = false;
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let btn = egui::Button::new(
+                    RichText::new("Refresh")
+                        .size(10.0)
                         .monospace()
-                        .color(theme.text()),
+                        .color(theme.amber()),
                 )
-                .fill(theme.bar())
+                .fill(theme.panel())
                 .stroke(Stroke::new(1.0, theme.line()))
-                .corner_radius(CornerRadius::same(2));
-                if ui.add(refresh_btn).clicked() {
-                    refresh_clicked = true;
+                .corner_radius(CornerRadius::ZERO);
+                if ui.add(btn).clicked() {
+                    clicked = true;
                 }
             });
-            ui.add_space(5.0);
+            clicked
+        },
+        |ui, filter, body_h| {
+            let body_w = ui.available_width().max(260.0);
 
+            // Filter bar
+            let filter_h = 28.0;
+            Frame::NONE
+                .inner_margin(Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.set_min_height(filter_h - 6.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let country_lbl = filter
+                            .country
+                            .clone()
+                            .unwrap_or_else(|| "All countries".to_string());
+                        egui::ComboBox::from_id_salt("f1_econ_country_combo")
+                            .selected_text(RichText::new(country_lbl).size(10.0).monospace())
+                            .width(96.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut filter.country, None, "All countries");
+                                for c in &countries {
+                                    ui.selectable_value(&mut filter.country, Some(c.clone()), c);
+                                }
+                            });
+
+                        let impact_lbl = match filter.impact {
+                            None => "All impact",
+                            Some(CalendarImpact::High) => "High",
+                            Some(CalendarImpact::Medium) => "Medium",
+                            Some(CalendarImpact::Low) => "Low",
+                            Some(CalendarImpact::Unknown) => "Unknown",
+                        };
+                        egui::ComboBox::from_id_salt("f1_econ_impact_combo")
+                            .selected_text(RichText::new(impact_lbl).size(10.0).monospace())
+                            .width(86.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut filter.impact, None, "All impact");
+                                ui.selectable_value(&mut filter.impact, Some(CalendarImpact::High), "High");
+                                ui.selectable_value(&mut filter.impact, Some(CalendarImpact::Medium), "Medium");
+                                ui.selectable_value(&mut filter.impact, Some(CalendarImpact::Low), "Low");
+                            });
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("{}/{}", filtered.len(), items.len()))
+                                    .size(9.5)
+                                    .monospace()
+                                    .color(theme.muted()),
+                            );
+                        });
+                    });
+                });
+
+            // 6-column table header: UTC | CTRY | EVENT / IMPACT | ACT | FCST | PREV
+            let hdr_h = 20.0;
+            let (hdr_rect, _) = ui.allocate_exact_size(egui::vec2(body_w, hdr_h), Sense::hover());
+            ui.painter().rect_filled(hdr_rect, CornerRadius::ZERO, theme.bar_2());
+            ui.painter().line_segment(
+                [Pos2::new(hdr_rect.left(), hdr_rect.bottom()), Pos2::new(hdr_rect.right(), hdr_rect.bottom())],
+                Stroke::new(1.0, theme.line()),
+            );
+
+            let x0 = hdr_rect.left() + 8.0;
+            let x1 = hdr_rect.left() + body_w * 0.14;
+            let x2 = hdr_rect.left() + body_w * 0.24;
+            let x3 = hdr_rect.left() + body_w * 0.67;
+            let x4 = hdr_rect.left() + body_w * 0.80;
+            let x5 = hdr_rect.right() - 8.0;
+            let cy = hdr_rect.center().y;
+            let p = ui.painter();
+            p.text(Pos2::new(x0, cy), egui::Align2::LEFT_CENTER, "UTC", egui::FontId::monospace(9.5), theme.amber_dim());
+            p.text(Pos2::new(x1, cy), egui::Align2::LEFT_CENTER, "CTRY", egui::FontId::monospace(9.5), theme.amber_dim());
+            p.text(Pos2::new(x2, cy), egui::Align2::LEFT_CENTER, "EVENT / IMPACT", egui::FontId::monospace(9.5), theme.amber_dim());
+            p.text(Pos2::new(x3, cy), egui::Align2::RIGHT_CENTER, "ACTUAL", egui::FontId::monospace(9.5), theme.amber_dim());
+            p.text(Pos2::new(x4, cy), egui::Align2::RIGHT_CENTER, "FCST", egui::FontId::monospace(9.5), theme.amber_dim());
+            p.text(Pos2::new(x5, cy), egui::Align2::RIGHT_CENTER, "PREV", egui::FontId::monospace(9.5), theme.amber_dim());
+
+            let scroll_h = (body_h - filter_h - hdr_h - 2.0).max(40.0);
             egui::ScrollArea::vertical()
                 .id_salt("monitor_macro_calendar_scroll")
-                .max_height(185.0)
+                .max_height(scroll_h)
                 .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     if filtered.is_empty() {
-                        ui.label(
-                            RichText::new(if items.is_empty() {
-                                "Waiting for economic calendar…"
-                            } else {
-                                "No calendar events match active filters."
-                            })
-                            .size(10.5)
-                            .monospace()
-                            .color(theme.muted()),
-                        );
+                        Frame::NONE.inner_margin(Margin::same(12)).show(ui, |ui| {
+                            ui.label(
+                                RichText::new(if items.is_empty() {
+                                    "Waiting for economic calendar…"
+                                } else {
+                                    "No loaded events match active filters."
+                                })
+                                .size(10.0)
+                                .monospace()
+                                .color(theme.muted()),
+                            );
+                        });
                         return;
                     }
-                    for item in filtered.into_iter().take(40) {
-                        let impact_color = match item.impact {
+
+                    let mut current_phase: Option<CalendarPhase> = None;
+                    for item in filtered.into_iter().take(48) {
+                        let phase = calendar_item_phase(item, now_ms);
+                        if current_phase != Some(phase) {
+                            current_phase = Some(phase);
+                            let (pr, _) = ui.allocate_exact_size(egui::vec2(body_w, 18.0), Sense::hover());
+                            ui.painter().rect_filled(pr, CornerRadius::ZERO, theme.bar());
+                            ui.painter().text(
+                                Pos2::new(x0, pr.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                phase.label(),
+                                egui::FontId::monospace(9.5),
+                                theme.amber(),
+                            );
+                        }
+
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(body_w, 26.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [Pos2::new(r.left(), r.bottom()), Pos2::new(r.right(), r.bottom())],
+                            Stroke::new(0.7, theme.line_2()),
+                        );
+                        let rp = ui.painter();
+                        rp.text(Pos2::new(x0, r.top() + 9.0), egui::Align2::LEFT_CENTER, &item.time_label, egui::FontId::monospace(9.5), theme.muted());
+                        rp.text(
+                            Pos2::new(x1, r.top() + 9.0),
+                            egui::Align2::LEFT_CENTER,
+                            item.country.as_deref().unwrap_or("—"),
+                            egui::FontId::monospace(9.5),
+                            theme.text_2(),
+                        );
+
+                        let title_char_cap = ((x3 - x2 - 48.0).max(80.0) / 5.8) as usize;
+                        let title_short: String = item.title.chars().take(title_char_cap).collect();
+                        rp.text(Pos2::new(x2, r.top() + 8.0), egui::Align2::LEFT_CENTER, title_short, egui::FontId::monospace(9.5), theme.text());
+                        let imp_color = match item.impact {
                             CalendarImpact::High => theme.down(),
                             CalendarImpact::Medium => theme.amber(),
                             CalendarImpact::Low | CalendarImpact::Unknown => theme.muted(),
                         };
-                        let phase = calendar_item_phase(item, now_ms);
-                        let phase_color = match phase {
-                            CalendarPhase::ActualReported => theme.up(),
-                            CalendarPhase::AwaitingActual => theme.warn(),
-                            CalendarPhase::Upcoming | CalendarPhase::TimeUnverified => {
-                                theme.muted()
-                            }
-                        };
+                        rp.text(Pos2::new(x2, r.top() + 19.0), egui::Align2::LEFT_CENTER, item.impact.as_str(), egui::FontId::monospace(8.5), imp_color);
 
-                        Frame::NONE
-                            .fill(theme.bar_2())
-                            .stroke(Stroke::new(1.0, theme.line_2()))
-                            .corner_radius(CornerRadius::same(2))
-                            .inner_margin(Margin::symmetric(6, 4))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(&item.time_label)
-                                            .size(9.5)
-                                            .monospace()
-                                            .color(theme.muted()),
-                                    );
-                                    if let Some(country) = &item.country {
-                                        ui.label(
-                                            RichText::new(country)
-                                                .size(9.5)
-                                                .strong()
-                                                .monospace()
-                                                .color(theme.amber()),
-                                        );
-                                    }
-                                    ui.label(
-                                        RichText::new(item.impact.as_str())
-                                            .size(9.0)
-                                            .strong()
-                                            .monospace()
-                                            .color(impact_color),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.label(
-                                            RichText::new(phase.label())
-                                                .size(9.0)
-                                                .monospace()
-                                                .color(phase_color),
-                                        );
-                                    });
-                                });
-                                ui.label(
-                                    RichText::new(&item.title)
-                                        .size(10.5)
-                                        .strong()
-                                        .color(theme.text()),
-                                );
-                                ui.label(
-                                    RichText::new(format!(
-                                        "ACT {}   FCST {}   PREV {}",
-                                        item.actual, item.forecast, item.previous
-                                    ))
-                                    .size(9.5)
-                                    .monospace()
-                                    .color(theme.text_2()),
-                                );
-                            });
-                        ui.add_space(3.0);
+                        rp.text(Pos2::new(x3, r.top() + 9.0), egui::Align2::RIGHT_CENTER, &item.actual, egui::FontId::monospace(9.5), theme.text());
+                        rp.text(Pos2::new(x4, r.top() + 9.0), egui::Align2::RIGHT_CENTER, &item.forecast, egui::FontId::monospace(9.5), theme.text_2());
+                        rp.text(Pos2::new(x5, r.top() + 9.0), egui::Align2::RIGHT_CENTER, &item.previous, egui::FontId::monospace(9.5), theme.muted());
                     }
                 });
-        });
+        },
+    );
 
-    refresh_clicked
+    hdr_refresh
 }
 
 pub fn render_us_liquidity_panel(
@@ -372,122 +539,119 @@ pub fn render_us_liquidity_panel(
     theme: &OrcaTheme,
     view: Option<&UsLiquidityView>,
     error: Option<&str>,
+    width: f32,
+    height: f32,
 ) {
-    Frame::NONE
-        .fill(theme.panel())
-        .stroke(Stroke::new(1.0, theme.line()))
-        .corner_radius(CornerRadius::same(3))
-        .inner_margin(Margin::same(8))
-        .show(ui, |ui| {
-            let badge = view
-                .map(|v| format!("{} · {}", v.source.to_ascii_uppercase(), v.as_of))
-                .unwrap_or_else(|| "FRED/PIA".to_string());
-            render_section_header(ui, theme, "LIQ", "US NET LIQUIDITY", Some(&badge));
-            ui.add_space(6.0);
-
-            let Some(liq) = view else {
-                ui.label(
-                    RichText::new(error.unwrap_or("Loading US liquidity (Fed B/S − TGA − RRP)…"))
-                        .size(10.5)
-                        .monospace()
-                        .color(if error.is_some() {
-                            theme.warn()
-                        } else {
-                            theme.muted()
-                        }),
-                );
-                return;
-            };
-
-            ui.horizontal(|ui| {
-                let score_text = liq
-                    .score
-                    .map(|s| format!("{s}/100"))
-                    .unwrap_or_else(|| "—".to_string());
-                let score_color = match liq.score {
-                    Some(s) if s >= 60 => theme.up(),
-                    Some(s) if s <= 40 => theme.down(),
-                    _ => theme.amber(),
+    let mut dummy = ();
+    render_monitor_panel(
+        ui,
+        theme,
+        width,
+        height,
+        "LIQ",
+        false,
+        false,
+        28.0,
+        &mut dummy,
+        |ui, _| {
+            ui.label(
+                RichText::new("US LIQUIDITY")
+                    .size(11.5)
+                    .strong()
+                    .color(theme.text_2()),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let badge = view.map(|v| v.as_of.as_str()).unwrap_or("FRED snapshot");
+                ui.label(RichText::new(badge).size(10.0).monospace().color(theme.muted()));
+            });
+        },
+        |ui, _, _body_h| {
+            Frame::NONE.inner_margin(Margin::same(10)).show(ui, |ui| {
+                let Some(liq) = view else {
+                    ui.label(
+                        RichText::new(error.unwrap_or("Loading US liquidity…"))
+                            .size(10.5)
+                            .monospace()
+                            .color(if error.is_some() { theme.warn() } else { theme.muted() }),
+                    );
+                    return;
                 };
-                ui.label(
-                    RichText::new(score_text)
-                        .size(16.0)
-                        .strong()
-                        .monospace()
-                        .color(score_color),
-                );
-                if let Some(label) = &liq.label {
-                    ui.label(
-                        RichText::new(label.to_ascii_uppercase())
-                            .size(11.0)
-                            .strong()
-                            .monospace()
-                            .color(theme.text()),
-                    );
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let trend_str = liq
-                        .trend
-                        .filter(|v| v.is_finite())
-                        .map(|t| format!("4W TREND {t:+.2}%"))
-                        .unwrap_or_else(|| "4W TREND N/A".to_string());
-                    let trend_color = match liq.trend.filter(|v| v.is_finite()) {
-                        Some(t) if t > 0.0 => theme.up(),
-                        Some(t) if t < 0.0 => theme.down(),
-                        _ => theme.muted(),
-                    };
-                    ui.label(
-                        RichText::new(trend_str)
-                            .size(10.0)
-                            .monospace()
-                            .color(trend_color),
-                    );
+
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if let Some(score) = liq.score {
+                        ui.label(
+                            RichText::new(format!("{score}"))
+                                .size(28.0)
+                                .strong()
+                                .monospace()
+                                .color(theme.amber()),
+                        );
+                        if let Some(label) = &liq.label {
+                            ui.label(RichText::new(label).size(12.0).color(theme.text()));
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new("FRED snapshot")
+                                .size(12.0)
+                                .strong()
+                                .color(theme.amber()),
+                        );
+                    }
+                });
+
+                ui.add_space(4.0);
+                let narrative = match (liq.net, liq.trend) {
+                    (Some(_), Some(t)) => {
+                        let dir = if t.abs() < 0.000005 {
+                            "flat over 4 weeks".to_string()
+                        } else if t > 0.0 {
+                            format!("up {} in 4 weeks", format_liquidity_usd(Some(t)))
+                        } else {
+                            format!("down {} in 4 weeks", format_liquidity_usd(Some(-t)))
+                        };
+                        format!("Net {}, {dir}", format_liquidity_usd(liq.net))
+                    }
+                    (Some(_), None) => format!("Net {}", format_liquidity_usd(liq.net)),
+                    (None, _) => "Net needs all three components.".to_string(),
+                };
+                ui.label(RichText::new(narrative).size(10.0).color(theme.text_2()));
+
+                ui.add_space(10.0);
+                // Exact 2x2 grid matching .liquidity-metrics in monitor-layout.css:99-102
+                ui.columns(2, |cols| {
+                    for (col_idx, label, val) in [
+                        (0usize, "Net", format_liquidity_usd(liq.net)),
+                        (1usize, "Fed B/S", format_liquidity_usd(liq.fed)),
+                        (0usize, "TGA", format_liquidity_usd(liq.tga)),
+                        (1usize, "RRP", format_liquidity_usd(liq.rrp)),
+                    ] {
+                        let c = &mut cols[col_idx];
+                        let w = c.available_width().max(60.0);
+                        let (line_rect, _) = c.allocate_exact_size(egui::vec2(w, 2.0), Sense::hover());
+                        c.painter().line_segment(
+                            [line_rect.left_top(), line_rect.right_top()],
+                            Stroke::new(1.0, theme.line_2()),
+                        );
+                        c.label(RichText::new(label).size(10.0).color(theme.muted()));
+                        c.label(
+                            RichText::new(val)
+                                .size(13.5)
+                                .strong()
+                                .monospace()
+                                .color(theme.text()),
+                        );
+                        c.add_space(8.0);
+                    }
                 });
             });
-            ui.add_space(6.0);
-
-            ui.columns(2, |cols| {
-                for (col_idx, (label, val, highlight)) in [
-                    (0usize, ("NET LIQ", format_liquidity_usd(liq.net), true)),
-                    (1usize, ("FED B/S", format_liquidity_usd(liq.fed), false)),
-                    (0usize, ("TGA", format_liquidity_usd(liq.tga), false)),
-                    (1usize, ("RRP", format_liquidity_usd(liq.rrp), false)),
-                ] {
-                    Frame::NONE
-                        .fill(theme.bar_2())
-                        .inner_margin(Margin::symmetric(6, 4))
-                        .show(&mut cols[col_idx], |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(label)
-                                        .size(10.0)
-                                        .monospace()
-                                        .color(theme.muted()),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(
-                                        RichText::new(val)
-                                            .size(10.5)
-                                            .strong()
-                                            .monospace()
-                                            .color(if highlight {
-                                                theme.amber()
-                                            } else {
-                                                theme.text()
-                                            }),
-                                    );
-                                });
-                            });
-                        });
-                    cols[col_idx].add_space(3.0);
-                }
-            });
-        });
+        },
+    );
 }
 
 fn draw_fear_greed_gauge(ui: &mut egui::Ui, theme: &OrcaTheme, score: f64) {
     let width = ui.available_width().max(120.0);
-    let height = 16.0;
+    let height = 14.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
 
     let bar_rect = Rect::from_min_max(
@@ -495,11 +659,11 @@ fn draw_fear_greed_gauge(ui: &mut egui::Ui, theme: &OrcaTheme, score: f64) {
         Pos2::new(rect.right(), rect.bottom() - 3.0),
     );
     let segments = [
-        (0.0_f32, 0.2_f32, theme.down()),
-        (0.2, 0.4, Color32::from_rgb(0xd9, 0x77, 0x45)),
-        (0.4, 0.6, theme.warn()),
-        (0.6, 0.8, Color32::from_rgb(0x88, 0xc9, 0x7e)),
-        (0.8, 1.0, theme.up()),
+        (0.0_f32, 0.2_f32, Color32::from_rgb(0xc7, 0x4f, 0x50)),
+        (0.2, 0.4, Color32::from_rgb(0xe5, 0x8d, 0x50)),
+        (0.4, 0.6, Color32::from_rgb(0xa8, 0xa5, 0x9b)),
+        (0.6, 0.8, Color32::from_rgb(0xa7, 0xb7, 0x6c)),
+        (0.8, 1.0, Color32::from_rgb(0x53, 0xb7, 0x78)),
     ];
     let painter = ui.painter();
     for (start, end, color) in segments {
@@ -509,12 +673,6 @@ fn draw_fear_greed_gauge(ui: &mut egui::Ui, theme: &OrcaTheme, score: f64) {
         );
         painter.rect_filled(seg_rect, CornerRadius::ZERO, color);
     }
-    painter.rect_stroke(
-        bar_rect,
-        CornerRadius::same(2),
-        Stroke::new(1.0, theme.line()),
-        egui::StrokeKind::Outside,
-    );
 
     let norm = if score.is_finite() {
         (score / 100.0).clamp(0.0, 1.0) as f32
@@ -527,7 +685,7 @@ fn draw_fear_greed_gauge(ui: &mut egui::Ui, theme: &OrcaTheme, score: f64) {
             Pos2::new(needle_x, rect.top()),
             Pos2::new(needle_x, rect.bottom()),
         ],
-        Stroke::new(2.5, theme.text()),
+        Stroke::new(2.0, theme.text()),
     );
 }
 
@@ -536,86 +694,119 @@ pub fn render_fear_greed_panel(
     theme: &OrcaTheme,
     view: Option<&FearGreedView>,
     error: Option<&str>,
+    width: f32,
+    height: f32,
 ) {
-    Frame::NONE
-        .fill(theme.panel())
-        .stroke(Stroke::new(1.0, theme.line()))
-        .corner_radius(CornerRadius::same(3))
-        .inner_margin(Margin::same(8))
-        .show(ui, |ui| {
-            let right = view
-                .map(|v| v.label.to_ascii_uppercase())
-                .unwrap_or_else(|| "SENTIMENT".to_string());
-            render_section_header(ui, theme, "F&G", "FEAR & GREED INDEX", Some(&right));
-            ui.add_space(6.0);
-
-            let Some(fg) = view else {
-                ui.label(
-                    RichText::new(error.unwrap_or("Loading Fear & Greed index…"))
-                        .size(10.5)
-                        .monospace()
-                        .color(if error.is_some() {
-                            theme.warn()
-                        } else {
-                            theme.muted()
-                        }),
-                );
-                return;
-            };
-
-            let score_color = if fg.score <= 40.0 {
-                theme.down()
-            } else if fg.score >= 60.0 {
-                theme.up()
-            } else {
-                theme.warn()
-            };
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("{:.0}", fg.score))
-                        .size(18.0)
-                        .strong()
-                        .monospace()
-                        .color(score_color),
-                );
-                ui.label(
-                    RichText::new(&fg.label)
-                        .size(11.5)
-                        .strong()
-                        .color(theme.text()),
-                );
-            });
-            ui.add_space(4.0);
-            draw_fear_greed_gauge(ui, theme, fg.score);
-            ui.add_space(6.0);
-
-            for comp in fg.components.iter().take(5) {
-                ui.horizontal(|ui| {
+    let mut dummy = ();
+    render_monitor_panel(
+        ui,
+        theme,
+        width,
+        height,
+        "FGI",
+        false,
+        false,
+        28.0,
+        &mut dummy,
+        |ui, _| {
+            ui.label(
+                RichText::new("FEAR & GREED")
+                    .size(11.5)
+                    .strong()
+                    .color(theme.text_2()),
+            );
+        },
+        |ui, _, _body_h| {
+            Frame::NONE.inner_margin(Margin::same(10)).show(ui, |ui| {
+                let Some(fg) = view else {
                     ui.label(
-                        RichText::new(&comp.name)
-                            .size(10.0)
+                        RichText::new(error.unwrap_or("Loading Fear & Greed Index…"))
+                            .size(10.5)
                             .monospace()
-                            .color(theme.text_2()),
+                            .color(if error.is_some() { theme.warn() } else { theme.muted() }),
                     );
-                    if let Some(desc) = &comp.desc {
+                    return;
+                };
+
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    ui.label(
+                        RichText::new(format!("{:.0}", fg.score))
+                            .size(40.0)
+                            .strong()
+                            .monospace()
+                            .color(theme.amber()),
+                    );
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         ui.label(
-                            RichText::new(desc)
+                            RichText::new(&fg.label)
+                                .size(15.0)
+                                .strong()
+                                .color(theme.text()),
+                        );
+                        ui.label(
+                            RichText::new("Market sentiment · 0–100")
                                 .size(9.5)
                                 .color(theme.muted()),
                         );
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!("{:.0}", comp.val))
-                                .size(10.0)
-                                .strong()
-                                .monospace()
-                                .color(theme.amber()),
-                        );
                     });
                 });
-            }
-        });
+
+                let div_w = ui.available_width().max(80.0);
+                let (div_rect, _) = ui.allocate_exact_size(egui::vec2(div_w, 4.0), Sense::hover());
+                ui.painter().line_segment(
+                    [div_rect.left_center(), div_rect.right_center()],
+                    Stroke::new(1.0, theme.line_2()),
+                );
+
+                draw_fear_greed_gauge(ui, theme, fg.score);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Extreme Fear").size(9.0).color(theme.muted()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new("Extreme Greed").size(9.0).color(theme.muted()));
+                    });
+                });
+
+                if !fg.components.is_empty() {
+                    ui.add_space(6.0);
+                    let (d2, _) = ui.allocate_exact_size(egui::vec2(div_w, 2.0), Sense::hover());
+                    ui.painter().line_segment([d2.left_top(), d2.right_top()], Stroke::new(1.0, theme.line_2()));
+                    ui.add_space(4.0);
+                    for comp in fg.components.iter().take(4) {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.add_sized(
+                                [86.0, 14.0],
+                                egui::Label::new(
+                                    RichText::new(&comp.name).size(9.5).color(theme.text_2()),
+                                )
+                                .truncate(),
+                            );
+                            let track_w = (ui.available_width() - 32.0).max(36.0);
+                            let (track_r, _) = ui.allocate_exact_size(egui::vec2(track_w, 5.0), Sense::hover());
+                            ui.painter().rect_filled(track_r, CornerRadius::ZERO, theme.bar());
+                            let fill_frac = (comp.val / 100.0).clamp(0.0, 1.0) as f32;
+                            ui.painter().rect_filled(
+                                Rect::from_min_size(track_r.min, egui::vec2(track_r.width() * fill_frac, 5.0)),
+                                CornerRadius::ZERO,
+                                theme.amber_dim(),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!("{:.0}", comp.val))
+                                        .size(9.5)
+                                        .strong()
+                                        .monospace()
+                                        .color(theme.text()),
+                                );
+                            });
+                        });
+                    }
+                }
+            });
+        },
+    );
 }
 
 #[cfg(test)]

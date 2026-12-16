@@ -701,7 +701,7 @@ impl LiveTvPlayer {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, theme: &OrcaTheme) {
+    pub fn show(&mut self, ui: &mut egui::Ui, theme: &OrcaTheme, width: f32, height: f32) {
         if let Some(frame) = lock_or_recover(&self.latest_frame).take() {
             let image = ColorImage::from_rgba_unmultiplied([frame.width, frame.height], &frame.rgba);
             match &mut self.texture {
@@ -721,40 +721,148 @@ impl LiveTvPlayer {
             current_status,
             LiveTvStatus::Playing | LiveTvStatus::Resolving
         );
+        let active_label = self.active_label().to_string();
 
-        Frame::NONE
-            .fill(theme.panel())
-            .stroke(Stroke::new(1.0, theme.line()))
-            .corner_radius(CornerRadius::same(3))
-            .inner_margin(Margin::same(8))
-            .show(ui, |ui| {
-                // Header
-                Frame::NONE
-                    .fill(theme.bar())
-                    .stroke(Stroke::new(1.0, theme.line()))
-                    .inner_margin(Margin::symmetric(6, 3))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            Frame::NONE
-                                .fill(theme.code_bg())
-                                .corner_radius(CornerRadius::same(2))
-                                .inner_margin(Margin::symmetric(5, 1))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new("TV")
-                                            .size(10.0)
-                                            .strong()
-                                            .monospace()
-                                            .color(theme.amber()),
-                                    );
+        let mut select_preset: Option<&'static str> = None;
+        let mut toggle_play = false;
+        let mut toggle_mute = false;
+        let mut start_custom = false;
+
+        let hdr_h = 24.0;
+        let w = width.max(120.0);
+        let h = height.max(hdr_h + 40.0);
+        let body_h = (h - hdr_h - 2.0).max(30.0);
+
+        ui.allocate_ui_with_layout(egui::vec2(w, h), Layout::top_down(Align::Min), |ui| {
+            ui.set_min_size(egui::vec2(w, h));
+            ui.set_max_size(egui::vec2(w, h));
+
+            Frame::NONE
+                .fill(theme.panel())
+                .stroke(Stroke::new(1.0, theme.line()))
+                .corner_radius(CornerRadius::same(3))
+                .inner_margin(Margin::ZERO)
+                .show(ui, |ui| {
+                    ui.set_min_size(egui::vec2(w, h));
+                    ui.set_max_size(egui::vec2(w, h));
+                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+
+                    // Flush .ph header matching LiveTV.tsx:92-152
+                    let (hdr_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(w, hdr_h), egui::Sense::hover());
+                    ui.painter()
+                        .rect_filled(hdr_rect, CornerRadius::ZERO, theme.bar_2());
+                    ui.painter().line_segment(
+                        [
+                            egui::Pos2::new(hdr_rect.left(), hdr_rect.bottom()),
+                            egui::Pos2::new(hdr_rect.right(), hdr_rect.bottom()),
+                        ],
+                        Stroke::new(1.0, theme.line()),
+                    );
+                    let code_rect =
+                        egui::Rect::from_min_size(hdr_rect.min, egui::vec2(40.0, hdr_h));
+                    ui.painter()
+                        .rect_filled(code_rect, CornerRadius::ZERO, theme.code_bg());
+                    ui.painter().line_segment(
+                        [
+                            egui::Pos2::new(code_rect.right(), code_rect.top()),
+                            egui::Pos2::new(code_rect.right(), code_rect.bottom()),
+                        ],
+                        Stroke::new(1.0, theme.line()),
+                    );
+                    ui.painter().text(
+                        code_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "TV",
+                        egui::FontId::monospace(10.5),
+                        theme.amber(),
+                    );
+
+                    let inner_hdr = egui::Rect::from_min_max(
+                        egui::Pos2::new(code_rect.right() + 5.0, hdr_rect.top()),
+                        egui::Pos2::new(
+                            (hdr_rect.right() - 6.0).max(code_rect.right() + 20.0),
+                            hdr_rect.bottom(),
+                        ),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(inner_hdr), |ui| {
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            egui::ComboBox::from_id_salt("f1_livetv_channel_combo")
+                                .selected_text(
+                                    RichText::new(&active_label)
+                                        .size(9.5)
+                                        .monospace()
+                                        .color(theme.amber()),
+                                )
+                                .width(84.0)
+                                .show_ui(ui, |ui| {
+                                    for preset in LIVE_TV_PRESETS {
+                                        if ui
+                                            .selectable_label(
+                                                self.active_channel_id == preset.id,
+                                                preset.name,
+                                            )
+                                            .clicked()
+                                        {
+                                            select_preset = Some(preset.id);
+                                        }
+                                    }
                                 });
-                            ui.label(
-                                RichText::new(format!("LIVE TV · {}", self.active_label()))
-                                    .size(11.0)
+
+                            let url_btn = egui::Button::new(
+                                RichText::new("+URL")
+                                    .size(9.0)
                                     .strong()
-                                    .color(theme.text()),
-                            );
+                                    .monospace()
+                                    .color(if self.show_custom_input {
+                                        theme.on_amber()
+                                    } else {
+                                        theme.text_2()
+                                    }),
+                            )
+                            .fill(if self.show_custom_input {
+                                theme.amber()
+                            } else {
+                                theme.bar()
+                            })
+                            .corner_radius(CornerRadius::same(2));
+                            if ui.add(url_btn).clicked() {
+                                self.show_custom_input = !self.show_custom_input;
+                            }
+
+                            let mute_btn = egui::Button::new(
+                                RichText::new(if self.muted { "MUTE" } else { "SND" })
+                                    .size(9.0)
+                                    .strong()
+                                    .monospace()
+                                    .color(if self.muted {
+                                        theme.muted()
+                                    } else {
+                                        theme.up()
+                                    }),
+                            )
+                            .fill(theme.bar())
+                            .corner_radius(CornerRadius::same(2));
+                            if ui.add(mute_btn).clicked() {
+                                toggle_mute = true;
+                            }
+
+                            if is_playing {
+                                let stop_btn = egui::Button::new(
+                                    RichText::new("STOP")
+                                        .size(9.0)
+                                        .strong()
+                                        .monospace()
+                                        .color(theme.down()),
+                                )
+                                .fill(theme.bar())
+                                .corner_radius(CornerRadius::same(2));
+                                if ui.add(stop_btn).clicked() {
+                                    toggle_play = true;
+                                }
+                            }
+
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let (badge, badge_color) = match &current_status {
                                     LiveTvStatus::Playing => ("LIVE", theme.up()),
@@ -762,11 +870,11 @@ impl LiveTvPlayer {
                                     LiveTvStatus::PausedHidden => ("PAUSED", theme.warn()),
                                     LiveTvStatus::Unavailable(_) => ("NO BIN", theme.warn()),
                                     LiveTvStatus::Error(_) => ("ERR", theme.down()),
-                                    LiveTvStatus::Idle => ("IDLE", theme.muted()),
+                                    LiveTvStatus::Idle => ("STANDBY", theme.muted()),
                                 };
                                 ui.label(
                                     RichText::new(badge)
-                                        .size(10.0)
+                                        .size(9.5)
                                         .strong()
                                         .monospace()
                                         .color(badge_color),
@@ -775,205 +883,160 @@ impl LiveTvPlayer {
                         });
                     });
 
-                ui.add_space(5.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(w, body_h),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_min_size(egui::vec2(w, body_h));
+                            ui.set_max_size(egui::vec2(w, body_h));
 
-                // Preset & Control bar
-                let mut select_preset: Option<&'static str> = None;
-                let mut toggle_play = false;
-                let mut toggle_mute = false;
+                            let mut extra_h = 0.0;
+                            if self.show_custom_input {
+                                extra_h = 26.0;
+                                Frame::NONE
+                                    .fill(theme.bar_2())
+                                    .inner_margin(Margin::symmetric(6, 3))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("URL:")
+                                                    .size(9.5)
+                                                    .strong()
+                                                    .color(theme.amber()),
+                                            );
+                                            let input_w = (w - 86.0).max(80.0);
+                                            let resp = ui.add_sized(
+                                                [input_w, 18.0],
+                                                TextEdit::singleline(&mut self.custom_url_input)
+                                                    .hint_text("https://...m3u8 or YouTube")
+                                                    .font(egui::FontId::monospace(9.5)),
+                                            );
+                                            if (resp.lost_focus()
+                                                && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                                                || ui.small_button("PLAY").clicked()
+                                            {
+                                                start_custom = true;
+                                            }
+                                        });
+                                    });
+                            }
 
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                    for preset in LIVE_TV_PRESETS {
-                        let selected = self.active_channel_id == preset.id;
-                        let btn = egui::Button::new(
-                            RichText::new(preset.name)
-                                .size(9.5)
-                                .strong()
-                                .monospace()
-                                .color(if selected {
-                                    theme.on_amber()
-                                } else {
-                                    theme.text_2()
-                                }),
-                        )
-                        .fill(if selected { theme.amber() } else { theme.bar() })
-                        .corner_radius(CornerRadius::same(2));
-                        if ui.add(btn).clicked() {
-                            select_preset = Some(preset.id);
-                        }
-                    }
-
-                    let custom_selected = self.show_custom_input || self.active_channel_id == "custom";
-                    let custom_btn = egui::Button::new(
-                        RichText::new("URL")
-                            .size(9.5)
-                            .strong()
-                            .monospace()
-                            .color(if custom_selected {
-                                theme.on_amber()
-                            } else {
-                                theme.text_2()
-                            }),
-                    )
-                    .fill(if custom_selected {
-                        theme.amber()
-                    } else {
-                        theme.bar()
-                    })
-                    .corner_radius(CornerRadius::same(2));
-                    if ui.add(custom_btn).clicked() {
-                        self.show_custom_input = !self.show_custom_input;
-                    }
-
-                    let mute_btn = egui::Button::new(
-                        RichText::new(if self.muted { "MUTED" } else { "AUDIO" })
-                            .size(9.5)
-                            .strong()
-                            .monospace()
-                            .color(if self.muted {
-                                theme.muted()
-                            } else {
-                                theme.up()
-                            }),
-                    )
-                    .fill(theme.bar())
-                    .corner_radius(CornerRadius::same(2));
-                    if ui.add(mute_btn).clicked() {
-                        toggle_mute = true;
-                    }
-
-                    let play_btn = egui::Button::new(
-                        RichText::new(if is_playing { "STOP" } else { "PLAY" })
-                            .size(9.5)
-                            .strong()
-                            .monospace()
-                            .color(if is_playing {
-                                theme.down()
-                            } else {
-                                theme.up()
-                            }),
-                    )
-                    .fill(theme.bar())
-                    .corner_radius(CornerRadius::same(2));
-                    if ui.add(play_btn).clicked() {
-                        toggle_play = true;
-                    }
-                });
-
-                if self.show_custom_input {
-                    ui.add_space(4.0);
-                    let mut apply_custom = false;
-                    ui.horizontal(|ui| {
-                        let input_w = (ui.available_width() - 44.0).max(100.0);
-                        let resp = ui.add_sized(
-                            [input_w, 20.0],
-                            TextEdit::singleline(&mut self.custom_url_input)
-                                .hint_text("https://...m3u8 or YouTube URL")
-                                .font(egui::TextStyle::Monospace),
-                        );
-                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            apply_custom = true;
-                        }
-                        if ui.small_button("GO").clicked() {
-                            apply_custom = true;
-                        }
-                    });
-                    if apply_custom {
-                        let url = self.custom_url_input.clone();
-                        self.play_custom_url(&url);
-                    }
-                }
-
-                if let Some(id) = select_preset {
-                    self.play_preset(id);
-                }
-                if toggle_mute {
-                    self.set_muted(!self.muted);
-                }
-                if toggle_play {
-                    if is_playing {
-                        self.stop();
-                    } else if self.active_channel_id == "custom" {
-                        let url = self.custom_url_input.clone();
-                        self.play_custom_url(&url);
-                    } else {
-                        let id = self.active_channel_id.clone();
-                        self.play_preset(&id);
-                    }
-                }
-
-                ui.add_space(6.0);
-
-                // Video / Fallback surface (16:9)
-                let avail_w = ui.available_width().max(180.0);
-                let display_h = (avail_w * (9.0 / 16.0)).clamp(110.0, 210.0);
-                let display_size = egui::vec2(avail_w, display_h);
-
-                if current_status == LiveTvStatus::Playing {
-                    if let Some(tex) = &self.texture {
-                        ui.add(
-                            egui::Image::from_texture(egui::load::SizedTexture::new(
-                                tex.id(),
-                                display_size,
-                            ))
-                            .fit_to_exact_size(display_size),
-                        );
-                        return;
-                    }
-                }
-
-                Frame::NONE
-                    .fill(theme.bar_2())
-                    .stroke(Stroke::new(1.0, theme.line_2()))
-                    .corner_radius(CornerRadius::same(2))
-                    .inner_margin(Margin::same(10))
-                    .show(ui, |ui| {
-                        ui.set_min_size(egui::vec2((avail_w - 20.0).max(120.0), (display_h - 20.0).max(80.0)));
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(10.0);
-                            let (msg, color) = match &current_status {
-                                LiveTvStatus::Idle => (
-                                    format!("Select a channel or click PLAY ({})", self.active_label()),
-                                    theme.muted(),
-                                ),
-                                LiveTvStatus::Resolving => {
-                                    ("Connecting HLS broadcast stream…".to_string(), theme.amber())
-                                }
-                                LiveTvStatus::Playing => {
-                                    ("Buffering initial video frames…".to_string(), theme.amber())
-                                }
-                                LiveTvStatus::PausedHidden => (
-                                    "Muted LiveTV paused while Monitor view is hidden".to_string(),
-                                    theme.muted(),
-                                ),
-                                LiveTvStatus::Unavailable(e) => (e.clone(), theme.warn()),
-                                LiveTvStatus::Error(e) => (e.clone(), theme.down()),
-                            };
-                            ui.label(RichText::new(msg).size(10.5).monospace().color(color));
-
-                            let fallback_url = self.active_target_url.clone().or_else(|| {
-                                LIVE_TV_PRESETS
-                                    .iter()
-                                    .find(|p| p.id == self.active_channel_id)
-                                    .map(|p| p.url.to_string())
-                            });
-                            if let Some(url) = fallback_url.filter(|u| {
-                                u.starts_with("https://") || u.starts_with("http://")
-                            }) {
-                                if matches!(
-                                    current_status,
-                                    LiveTvStatus::Unavailable(_) | LiveTvStatus::Error(_)
-                                ) {
-                                    ui.add_space(6.0);
-                                    if ui.small_button("OPEN IN BROWSER").clicked() {
-                                        let _ = open::that(&url);
-                                    }
+                            let surf_h = (body_h - extra_h).max(40.0);
+                            if current_status == LiveTvStatus::Playing {
+                                if let Some(tex) = &self.texture {
+                                    let aspect_h = (w * (9.0 / 16.0)).min(surf_h);
+                                    let aspect_w = (aspect_h * (16.0 / 9.0)).min(w);
+                                    let pad_v = ((surf_h - aspect_h) * 0.5).max(0.0);
+                                    ui.add_space(pad_v);
+                                    ui.centered_and_justified(|ui| {
+                                        ui.add(
+                                            egui::Image::from_texture(
+                                                egui::load::SizedTexture::new(
+                                                    tex.id(),
+                                                    egui::vec2(aspect_w, aspect_h),
+                                                ),
+                                            )
+                                            .fit_to_exact_size(egui::vec2(aspect_w, aspect_h)),
+                                        );
+                                    });
+                                    return;
                                 }
                             }
-                        });
-                    });
-            });
+
+                            // Standby / connecting surface matching .tv-standby in LiveTV.tsx:187-197
+                            Frame::NONE
+                                .fill(theme.bg())
+                                .inner_margin(Margin::same(10))
+                                .show(ui, |ui| {
+                                    ui.set_min_size(egui::vec2(
+                                        (w - 20.0).max(80.0),
+                                        (surf_h - 20.0).max(40.0),
+                                    ));
+                                    ui.vertical_centered(|ui| {
+                                        ui.add_space(((surf_h - 90.0) * 0.45).max(6.0));
+                                        Frame::NONE
+                                            .stroke(Stroke::new(1.0, theme.amber()))
+                                            .inner_margin(Margin::symmetric(6, 2))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(&active_label)
+                                                        .size(9.5)
+                                                        .strong()
+                                                        .monospace()
+                                                        .color(theme.amber()),
+                                                );
+                                            });
+                                        ui.add_space(6.0);
+                                        let (msg, msg_col) = match &current_status {
+                                            LiveTvStatus::Idle => (
+                                                "On-demand broadcast · idle to save CPU/RAM",
+                                                theme.muted(),
+                                            ),
+                                            LiveTvStatus::Resolving => (
+                                                "Connecting HLS broadcast stream…",
+                                                theme.amber(),
+                                            ),
+                                            LiveTvStatus::Playing => (
+                                                "Buffering initial video frames…",
+                                                theme.amber(),
+                                            ),
+                                            LiveTvStatus::PausedHidden => (
+                                                "Muted LiveTV paused while Monitor is hidden",
+                                                theme.muted(),
+                                            ),
+                                            LiveTvStatus::Unavailable(e) => {
+                                                (e.as_str(), theme.warn())
+                                            }
+                                            LiveTvStatus::Error(e) => (e.as_str(), theme.down()),
+                                        };
+                                        ui.label(
+                                            RichText::new(msg).size(9.5).monospace().color(msg_col),
+                                        );
+                                        ui.add_space(6.0);
+                                        let load_btn = egui::Button::new(
+                                            RichText::new(if is_playing {
+                                                "■ STOP STREAM"
+                                            } else {
+                                                "> LOAD STREAM"
+                                            })
+                                            .size(10.0)
+                                            .strong()
+                                            .monospace()
+                                            .color(theme.on_amber()),
+                                        )
+                                        .fill(theme.amber())
+                                        .corner_radius(CornerRadius::same(2));
+                                        if ui.add(load_btn).clicked() {
+                                            toggle_play = true;
+                                        }
+                                    });
+                                });
+                        },
+                    );
+                });
+        });
+
+        if start_custom {
+            let url = self.custom_url_input.clone();
+            self.play_custom_url(&url);
+        }
+        if let Some(id) = select_preset {
+            self.play_preset(id);
+        }
+        if toggle_mute {
+            self.set_muted(!self.muted);
+        }
+        if toggle_play {
+            if is_playing {
+                self.stop();
+            } else if self.active_channel_id == "custom" {
+                let url = self.custom_url_input.clone();
+                self.play_custom_url(&url);
+            } else {
+                let id = self.active_channel_id.clone();
+                self.play_preset(&id);
+            }
+        }
     }
 }
 

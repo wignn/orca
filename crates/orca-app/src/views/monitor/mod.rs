@@ -1,13 +1,15 @@
 pub mod feeds;
+pub mod heatmap;
 pub mod models;
 pub mod orderbook;
+pub mod pulse;
 pub mod watchlist;
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke};
+use egui::{Align, CornerRadius, Frame, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke};
 use orca_core::{market_ipc::MarketTick, treasury::TreasuryQuote, RepaintHook};
 use serde_json::Value;
 
@@ -20,13 +22,18 @@ use self::feeds::{
     render_fear_greed_panel, render_macro_calendar_panel, render_news_wire_panel,
     render_us_liquidity_panel, CalendarPanelFilter, NewsPanelAction, NewsPanelFilter,
 };
+use self::heatmap::{render_market_map_panel, HeatmapPanelAction, HeatmapUniverse};
 use self::models::{
     apply_tick_to_row, decode_calendar_items, decode_fear_greed, decode_news_items,
     decode_orderbook, decode_prices_rows, decode_us_liquidity, row_from_treasury, FearGreedView,
     MacroCalendarItem, NewsWireItem, OrderBookView, TradeTapeEntry, UsLiquidityView, WatchlistRow,
 };
 use self::orderbook::{render_orderbook_panel, render_trade_tape_panel};
-use self::watchlist::{render_market_movers_panel, render_watchlist_panel, WatchlistTab};
+use self::pulse::{push_tick_pulse_point, render_tick_pulse_panel, TickPulsePoint};
+use self::watchlist::{
+    render_market_breadth_panel, render_market_movers_panel, render_watchlist_panel,
+    WatchlistPanelAction, WatchlistTab,
+};
 
 const MAX_TRADE_TAPE_ENTRIES: usize = 120;
 const PRICES_DISCONNECTED_INTERVAL: Duration = Duration::from_secs(5);
@@ -47,6 +54,61 @@ pub enum MonitorAction {
     RefreshCalendar,
     OpenArticleUrl(String),
     DetachChart { symbol: String, timeframe: String },
+    OpenUniverse,
+    OpenHeatmap,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MonitorGridLayout {
+    pub total_w: f32,
+    pub gap: f32,
+    pub col_widths: [f32; 4],
+    pub row1_h: f32,
+    pub row2_h: f32,
+    pub lower_col_w: f32,
+    pub lower_span2_w: f32,
+    pub lower_row1_h: f32,
+    pub lower_row2_h: f32,
+}
+
+/// Computes pixel dimensions matching `src/globals.css:222-279` and `src/components/monitor-layout.css:2-106`.
+pub fn compute_monitor_grid(avail_w: f32) -> MonitorGridLayout {
+    let gap = 6.0_f32;
+    let total_w = avail_w.max(960.0);
+    let upper_track_w = (total_w - gap * 3.0).max(800.0);
+    let unit = upper_track_w / 4.90;
+    let c0 = (unit * 1.05).floor().max(190.0);
+    let c1 = (unit * 1.55).floor().max(260.0);
+    let c2 = (unit * 1.25).floor().max(220.0);
+    let c3 = (upper_track_w - c0 - c1 - c2).max(190.0);
+
+    let (row1_h, row2_h) = if avail_w > 1440.0 {
+        (460.0, 300.0)
+    } else if avail_w > 1200.0 {
+        (390.0, 265.0)
+    } else {
+        (340.0, 240.0)
+    };
+
+    let lower_col_w = ((total_w - gap * 3.0) / 4.0).floor().max(200.0);
+    let lower_span2_w = (total_w - lower_col_w * 2.0 - gap * 2.0).max(400.0);
+    let (lower_row1_h, lower_row2_h) = if avail_w >= 1600.0 {
+        (300.0, 280.0)
+    } else {
+        (280.0, 260.0)
+    };
+
+    MonitorGridLayout {
+        total_w,
+        gap,
+        col_widths: [c0, c1, c2, c3],
+        row1_h,
+        row2_h,
+        lower_col_w,
+        lower_span2_w,
+        lower_row1_h,
+        lower_row2_h,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -170,12 +232,14 @@ impl MonitorPollTimers {
 
 pub struct MonitorState {
     pub watchlist_tab: WatchlistTab,
+    pub heatmap_universe: HeatmapUniverse,
     pub movers_category: String,
     pub watchlist_rows: Vec<WatchlistRow>,
     pub treasury_row: Option<WatchlistRow>,
     pub orderbook: Option<OrderBookView>,
     pub orderbook_error: Option<String>,
     pub trade_tape: VecDeque<TradeTapeEntry>,
+    pub tick_pulse: VecDeque<TickPulsePoint>,
     pub news: Vec<NewsWireItem>,
     pub news_filter: NewsPanelFilter,
     pub news_syncing: bool,
@@ -193,12 +257,14 @@ impl MonitorState {
     pub fn new(repaint: RepaintHook) -> Self {
         Self {
             watchlist_tab: WatchlistTab::Watchlist,
+            heatmap_universe: HeatmapUniverse::UsTech,
             movers_category: "ALL".to_string(),
             watchlist_rows: Vec::new(),
             treasury_row: None,
             orderbook: None,
             orderbook_error: None,
             trade_tape: VecDeque::with_capacity(MAX_TRADE_TAPE_ENTRIES),
+            tick_pulse: VecDeque::with_capacity(240),
             news: Vec::new(),
             news_filter: NewsPanelFilter::default(),
             news_syncing: false,
@@ -325,6 +391,7 @@ impl MonitorState {
             apply_tick_to_row(row, tick);
         }
         if sym.eq_ignore_ascii_case(active_symbol) {
+            push_tick_pulse_point(&mut self.tick_pulse, tick.p, Utc::now().timestamp_millis());
             if let Some(entry) = TradeTapeEntry::from_tick(tick) {
                 if self.trade_tape.len() >= MAX_TRADE_TAPE_ENTRIES {
                     self.trade_tape.pop_back();
@@ -338,6 +405,7 @@ impl MonitorState {
         self.orderbook = None;
         self.orderbook_error = None;
         self.trade_tape.clear();
+        self.tick_pulse.clear();
         self.poll_timers.mark_orderbook_stale();
     }
 
@@ -348,6 +416,7 @@ impl MonitorState {
         theme: &OrcaTheme,
         chart_panel: &mut OrcaChartPanel,
         ticks: &HashMap<String, MarketTick>,
+        available_symbols: &[String],
         active_symbol: &str,
         active_tf: &str,
         ws_connected: bool,
@@ -357,152 +426,228 @@ impl MonitorState {
         let mut actions = Vec::new();
         let now_ms = Utc::now().timestamp_millis();
 
-        egui::ScrollArea::vertical()
+        egui::ScrollArea::both()
             .id_salt("f1_monitor_workspace_scroll")
             .show(ui, |ui| {
-                let avail_w = ui.available_width().max(1020.0);
-                let gap = 8.0;
-                let usable_w = (avail_w - gap * 2.0).max(960.0);
-                let left_w = (usable_w * 0.24).floor().max(220.0);
-                let center_w = (usable_w * 0.48).floor().max(380.0);
-                let right_w = (usable_w - left_w - center_w).max(240.0);
+                let grid = compute_monitor_grid(ui.available_width());
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
 
+                // Row 1: MON (col 0) | CHART (cols 1+2) | NEWS (col 3)
+                let chart_w = grid.col_widths[1] + grid.gap + grid.col_widths[2];
                 ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
+                    ui.spacing_mut().item_spacing.x = grid.gap;
 
-                    // Left: Watchlist + Cross-Asset + US10Y yield
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(left_w, 460.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            if let Some(sym) = render_watchlist_panel(
-                                ui,
-                                theme,
-                                &mut self.watchlist_tab,
-                                &self.watchlist_rows,
-                                self.treasury_row.as_ref(),
-                                ticks,
-                                active_symbol,
-                                ws_connected,
-                            ) {
+                    if let Some(w_act) = render_watchlist_panel(
+                        ui,
+                        theme,
+                        &mut self.watchlist_tab,
+                        &self.watchlist_rows,
+                        self.treasury_row.as_ref(),
+                        ticks,
+                        active_symbol,
+                        ws_connected,
+                        grid.col_widths[0],
+                        grid.row1_h,
+                    ) {
+                        match w_act {
+                            WatchlistPanelAction::SelectSymbol(sym) => {
                                 actions.push(MonitorAction::SelectSymbol(sym));
                             }
-                        },
+                            WatchlistPanelAction::OpenUniverse => {
+                                actions.push(MonitorAction::OpenUniverse);
+                            }
+                        }
+                    }
+
+                    render_quick_chart_panel(
+                        ui,
+                        theme,
+                        chart_panel,
+                        ticks,
+                        available_symbols,
+                        active_symbol,
+                        active_tf,
+                        candles_summary,
+                        chart_w,
+                        grid.row1_h,
+                        &mut actions,
                     );
 
-                    // Center: Quick Chart (OrcaDatafeed + EMA20/EMA50 + Volume + TF + Detach)
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(center_w, 460.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            render_quick_chart_panel(
-                                ui,
-                                theme,
-                                chart_panel,
-                                ticks,
-                                active_symbol,
-                                active_tf,
-                                ws_connected,
-                                candles_summary,
-                                &mut actions,
-                            );
-                        },
-                    );
-
-                    // Right: News Wire + LiveTV stacked
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(right_w, 460.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            if let Some(news_action) = render_news_wire_panel(
-                                ui,
-                                theme,
-                                &self.news,
-                                active_symbol,
-                                &mut self.news_filter,
-                                self.news_syncing,
-                            ) {
-                                match news_action {
-                                    NewsPanelAction::Sync => {
-                                        self.news_syncing = true;
-                                        actions.push(MonitorAction::RefreshNews);
-                                    }
-                                    NewsPanelAction::OpenArticle(item) => {
-                                        if !item.url.trim().is_empty() {
-                                            actions.push(MonitorAction::OpenArticleUrl(item.url));
-                                        }
-                                    }
+                    if let Some(news_action) = render_news_wire_panel(
+                        ui,
+                        theme,
+                        &self.news,
+                        active_symbol,
+                        &mut self.news_filter,
+                        self.news_syncing,
+                        grid.col_widths[3],
+                        grid.row1_h,
+                    ) {
+                        match news_action {
+                            NewsPanelAction::Sync => {
+                                self.news_syncing = true;
+                                actions.push(MonitorAction::RefreshNews);
+                            }
+                            NewsPanelAction::OpenArticle(item) => {
+                                if !item.url.trim().is_empty() {
+                                    actions.push(MonitorAction::OpenArticleUrl(item.url));
                                 }
                             }
-                            ui.add_space(6.0);
-                            self.live_tv.show(ui, theme);
-                        },
+                        }
+                    }
+                });
+
+                ui.add_space(grid.gap);
+
+                // Row 2: TV (col 0) | TAPE (col 1) | IMAP (col 2) | BOOK (col 3)
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = grid.gap;
+
+                    self.live_tv.show(ui, theme, grid.col_widths[0], grid.row2_h);
+
+                    render_trade_tape_panel(
+                        ui,
+                        theme,
+                        &self.trade_tape,
+                        active_symbol,
+                        tick_msg_count,
+                        grid.col_widths[1],
+                        grid.row2_h,
+                    );
+
+                    if let Some(map_act) = render_market_map_panel(
+                        ui,
+                        theme,
+                        &mut self.heatmap_universe,
+                        &self.watchlist_rows,
+                        ticks,
+                        active_symbol,
+                        grid.col_widths[2],
+                        grid.row2_h,
+                    ) {
+                        match map_act {
+                            HeatmapPanelAction::SelectSymbol(sym) => {
+                                actions.push(MonitorAction::SelectSymbol(sym));
+                            }
+                            HeatmapPanelAction::OpenFullHeatmap => {
+                                actions.push(MonitorAction::OpenHeatmap);
+                            }
+                        }
+                    }
+
+                    render_orderbook_panel(
+                        ui,
+                        theme,
+                        self.orderbook.as_ref(),
+                        self.orderbook_error.as_deref(),
+                        grid.col_widths[3],
+                        grid.row2_h,
                     );
                 });
 
-                ui.add_space(8.0);
+                ui.add_space(grid.gap);
 
-                // Bottom row: Orderbook/Depth/Tape · Calendar/Movers · Fear&Greed/US Liquidity
-                ui.columns(3, |cols| {
-                    cols[0].vertical(|ui| {
-                        render_orderbook_panel(
-                            ui,
-                            theme,
-                            self.orderbook.as_ref(),
-                            self.orderbook_error.as_deref(),
-                        );
-                        ui.add_space(6.0);
-                        render_trade_tape_panel(
-                            ui,
-                            theme,
-                            &self.trade_tape,
-                            active_symbol,
-                            tick_msg_count,
-                        );
-                    });
+                // Row 3 (lower desk top): FGI (col 0) | TICK (col 1) | ECON (cols 2+3)
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = grid.gap;
 
-                    cols[1].vertical(|ui| {
-                        if render_macro_calendar_panel(
-                            ui,
-                            theme,
-                            &self.calendar,
-                            &mut self.calendar_filter,
-                            now_ms,
-                        ) {
-                            actions.push(MonitorAction::RefreshCalendar);
-                        }
-                        ui.add_space(6.0);
-                        if let Some(sym) = render_market_movers_panel(
-                            ui,
-                            theme,
-                            &self.watchlist_rows,
-                            &mut self.movers_category,
-                            now_ms,
-                        ) {
-                            actions.push(MonitorAction::SelectSymbol(sym));
-                        }
-                    });
+                    render_fear_greed_panel(
+                        ui,
+                        theme,
+                        self.fear_greed.as_ref(),
+                        self.fear_greed_error.as_deref(),
+                        grid.lower_col_w,
+                        grid.lower_row1_h,
+                    );
 
-                    cols[2].vertical(|ui| {
-                        render_fear_greed_panel(
-                            ui,
-                            theme,
-                            self.fear_greed.as_ref(),
-                            self.fear_greed_error.as_deref(),
-                        );
-                        ui.add_space(6.0);
-                        render_us_liquidity_panel(
-                            ui,
-                            theme,
-                            self.us_liquidity.as_ref(),
-                            self.us_liquidity_error.as_deref(),
-                        );
-                    });
+                    render_tick_pulse_panel(
+                        ui,
+                        theme,
+                        &self.tick_pulse,
+                        active_symbol,
+                        ws_connected,
+                        now_ms,
+                        grid.lower_col_w,
+                        grid.lower_row1_h,
+                    );
+
+                    if render_macro_calendar_panel(
+                        ui,
+                        theme,
+                        &self.calendar,
+                        &mut self.calendar_filter,
+                        now_ms,
+                        grid.lower_span2_w,
+                        grid.lower_row1_h,
+                    ) {
+                        actions.push(MonitorAction::RefreshCalendar);
+                    }
+                });
+
+                ui.add_space(grid.gap);
+
+                // Row 4 (lower desk bottom): MOVE (cols 0+1) | BRDT (col 2) | LIQ (col 3)
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = grid.gap;
+
+                    if let Some(sym) = render_market_movers_panel(
+                        ui,
+                        theme,
+                        &self.watchlist_rows,
+                        &mut self.movers_category,
+                        now_ms,
+                        grid.lower_span2_w,
+                        grid.lower_row2_h,
+                    ) {
+                        actions.push(MonitorAction::SelectSymbol(sym));
+                    }
+
+                    render_market_breadth_panel(
+                        ui,
+                        theme,
+                        &self.watchlist_rows,
+                        &self.movers_category,
+                        now_ms,
+                        grid.lower_col_w,
+                        grid.lower_row2_h,
+                    );
+
+                    render_us_liquidity_panel(
+                        ui,
+                        theme,
+                        self.us_liquidity.as_ref(),
+                        self.us_liquidity_error.as_deref(),
+                        grid.lower_col_w,
+                        grid.lower_row2_h,
+                    );
                 });
             });
 
         actions
     }
+}
+
+fn resolve_quick_symbols(available: &[String]) -> Vec<(String, &'static str)> {
+    let defs = [
+        ("BTCUSDT", "BTC"),
+        ("ETHUSDT", "ETH"),
+        ("SOLUSDT", "SOL"),
+        ("XAUUSD", "GOLD"),
+    ];
+    let mut out = Vec::with_capacity(defs.len());
+    for (bare, label) in defs {
+        if let Some(exact) = available.iter().find(|s| s.eq_ignore_ascii_case(bare)) {
+            out.push((exact.clone(), label));
+        } else {
+            let perp = format!("{bare}_PERP");
+            if let Some(found_perp) = available.iter().find(|s| s.eq_ignore_ascii_case(&perp)) {
+                out.push((found_perp.clone(), label));
+            } else {
+                out.push((bare.to_string(), label));
+            }
+        }
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -511,56 +656,122 @@ fn render_quick_chart_panel(
     theme: &OrcaTheme,
     chart_panel: &mut OrcaChartPanel,
     ticks: &HashMap<String, MarketTick>,
+    available_symbols: &[String],
     active_symbol: &str,
     active_tf: &str,
-    ws_connected: bool,
     candles_summary: Option<&str>,
+    width: f32,
+    height: f32,
     actions: &mut Vec<MonitorAction>,
 ) {
-    Frame::NONE
-        .fill(theme.panel())
-        .stroke(Stroke::new(1.0, theme.line()))
-        .corner_radius(CornerRadius::same(3))
-        .inner_margin(Margin::same(8))
-        .show(ui, |ui| {
-            let status_badge = if chart_panel.is_sample_data() {
-                "SAMPLE · EMA20/50 · VOL"
-            } else if ws_connected {
-                "LIVE · EMA20/50 · VOL"
-            } else {
-                "HISTORY · EMA20/50 · VOL"
-            };
-            render_section_header(
-                ui,
-                theme,
-                "CHART",
-                &format!(
-                    "QUICK CHART · {} ({})",
-                    chart_panel.symbol(),
-                    chart_panel.timeframe()
-                ),
-                Some(status_badge),
-            );
-            ui.add_space(5.0);
+    let quick_syms = resolve_quick_symbols(available_symbols);
+    let mut ctx = (chart_panel, actions);
 
+    render_monitor_panel(
+        ui,
+        theme,
+        width,
+        height,
+        "CHART",
+        true,
+        true,
+        24.0,
+        &mut ctx,
+        |ui, (_, actions)| {
+            // Segmented quick symbols + UNIV button matching ChartHeader.tsx:484-503
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().item_spacing.x = 1.0;
+                for (sym, label) in &quick_syms {
+                    let active = sym.eq_ignore_ascii_case(active_symbol);
+                    let btn = egui::Button::new(
+                        RichText::new(*label)
+                            .size(10.0)
+                            .strong()
+                            .monospace()
+                            .color(if active { theme.on_amber() } else { theme.muted() }),
+                    )
+                    .fill(if active { theme.amber() } else { theme.panel() })
+                    .stroke(Stroke::new(
+                        1.0,
+                        if active { theme.amber() } else { theme.line() },
+                    ))
+                    .corner_radius(CornerRadius::ZERO);
+                    if ui.add(btn).on_hover_text(format!("Switch chart to {sym}")).clicked() {
+                        actions.push(MonitorAction::SelectSymbol(sym.clone()));
+                    }
+                }
+                let univ_btn = egui::Button::new(
+                    RichText::new("v UNIV")
+                        .size(9.5)
+                        .strong()
+                        .monospace()
+                        .color(theme.text_2()),
+                )
+                .fill(theme.bar())
+                .stroke(Stroke::new(1.0, theme.line()))
+                .corner_radius(CornerRadius::ZERO);
+                if ui.add(univ_btn).clicked() {
+                    actions.push(MonitorAction::OpenUniverse);
+                }
+            });
+
+            // Segmented timeframes: 1M, 5M, 15M, 1H, 4H
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 1.0;
                 for (label, tf_val) in
                     [("1M", "1"), ("5M", "5"), ("15M", "15"), ("1H", "60"), ("4H", "240")]
                 {
-                    if render_filter_chip(ui, theme, label, active_tf == tf_val).clicked() {
+                    let active = active_tf == tf_val;
+                    let btn = egui::Button::new(
+                        RichText::new(label)
+                            .size(10.0)
+                            .strong()
+                            .monospace()
+                            .color(if active { theme.on_amber() } else { theme.muted() }),
+                    )
+                    .fill(if active { theme.amber() } else { theme.panel() })
+                    .stroke(Stroke::new(
+                        1.0,
+                        if active { theme.amber() } else { theme.line() },
+                    ))
+                    .corner_radius(CornerRadius::ZERO);
+                    if ui.add(btn).clicked() {
                         actions.push(MonitorAction::SelectTimeframe(tf_val.to_string()));
                     }
                 }
+            });
 
+            // Inline EMA20 & EMA50 legend
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                for (color, lbl) in [(theme.amber(), "EMA20"), (theme.s1(), "EMA50")] {
+                    let (sw, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
+                    ui.painter().line_segment(
+                        [Pos2::new(sw.left(), sw.center().y), Pos2::new(sw.right(), sw.center().y)],
+                        Stroke::new(2.0, color),
+                    );
+                    ui.label(RichText::new(lbl).size(10.0).monospace().color(theme.muted()));
+                }
+            });
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if width >= 680.0 {
+                    ui.label(
+                        RichText::new("L2 REALTIME")
+                            .size(9.5)
+                            .monospace()
+                            .color(theme.muted()),
+                    );
+                }
                 let detach_btn = egui::Button::new(
                     RichText::new("DETACH")
-                        .size(10.0)
+                        .size(9.5)
                         .strong()
                         .monospace()
-                        .color(theme.text()),
+                        .color(theme.amber()),
                 )
-                .fill(theme.bar())
+                .fill(theme.panel())
                 .stroke(Stroke::new(1.0, theme.line()))
                 .corner_radius(CornerRadius::same(2));
                 if ui.add(detach_btn).clicked() {
@@ -569,40 +780,74 @@ fn render_quick_chart_panel(
                         timeframe: active_tf.to_string(),
                     });
                 }
+            });
+        },
+        |ui, (chart_panel, _), body_h| {
+            let strip_h = 18.0;
+            Frame::NONE
+                .inner_margin(Margin::symmetric(8, 2))
+                .show(ui, |ui| {
+                    ui.set_min_height(strip_h - 4.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if let Some(last_bar) = chart_panel.bars().last() {
+                            for (lbl, val) in [
+                                ("O", format_price(last_bar.open)),
+                                ("H", format_price(last_bar.high)),
+                                ("L", format_price(last_bar.low)),
+                                ("C", format_price(last_bar.close)),
+                            ] {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 3.0;
+                                    ui.label(RichText::new(lbl).size(10.0).strong().monospace().color(theme.amber_dim()));
+                                    ui.label(RichText::new(val).size(10.0).monospace().color(theme.text_2()));
+                                });
+                            }
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                ui.label(RichText::new("V").size(10.0).strong().monospace().color(theme.amber_dim()));
+                                ui.label(RichText::new(format!("{:.0}", last_bar.volume)).size(10.0).monospace().color(theme.text_2()));
+                            });
+                        }
 
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if let Some(tick) = ticks.get(active_symbol) {
-                        let color = if tick.d > 0 {
-                            theme.up()
-                        } else if tick.d < 0 {
-                            theme.down()
-                        } else {
-                            theme.text()
-                        };
-                        ui.label(
-                            RichText::new(format!("LAST {}", format_price(tick.p)))
-                                .size(12.0)
-                                .strong()
-                                .monospace()
-                                .color(color),
-                        );
-                    }
-                    if let Some(summary) = candles_summary {
-                        ui.label(
-                            RichText::new(summary)
-                                .size(10.0)
-                                .monospace()
-                                .color(theme.muted()),
-                        );
-                    }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if let Some(tick) = ticks.get(active_symbol) {
+                                let col = if tick.d > 0 {
+                                    theme.up()
+                                } else if tick.d < 0 {
+                                    theme.down()
+                                } else {
+                                    theme.text()
+                                };
+                                ui.label(
+                                    RichText::new(format!("LAST {}", format_price(tick.p)))
+                                        .size(10.5)
+                                        .strong()
+                                        .monospace()
+                                        .color(col),
+                                );
+                            }
+                            if let Some(summary) = candles_summary {
+                                ui.label(
+                                    RichText::new(summary)
+                                        .size(9.5)
+                                        .monospace()
+                                        .color(theme.muted()),
+                                );
+                            }
+                        });
+                    });
                 });
-            });
 
-            ui.add_space(5.0);
-            ui.allocate_ui(egui::vec2(ui.available_width().max(320.0), 385.0), |ui| {
-                chart_panel.show(ui);
-            });
-        });
+            let chart_h = (body_h - strip_h - 2.0).max(160.0);
+            ui.allocate_ui(
+                egui::vec2(ui.available_width().max(260.0), chart_h),
+                |ui| {
+                    chart_panel.show(ui);
+                },
+            );
+        },
+    );
 }
 
 pub(crate) fn render_filter_chip(
@@ -631,56 +876,144 @@ pub(crate) fn render_filter_chip(
     ui.add(btn)
 }
 
-pub(crate) fn render_section_header(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_monitor_panel<S, H, B>(
     ui: &mut egui::Ui,
     theme: &OrcaTheme,
+    width: f32,
+    height: f32,
     code: &str,
-    title: &str,
-    right: Option<&str>,
-) {
-    Frame::NONE
-        .fill(theme.bar())
-        .stroke(Stroke::new(1.0, theme.line()))
-        .inner_margin(Margin::symmetric(6, 3))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                Frame::NONE
-                    .fill(theme.code_bg())
-                    .corner_radius(CornerRadius::same(2))
-                    .inner_margin(Margin::symmetric(5, 1))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(code)
-                                .size(10.0)
-                                .strong()
-                                .monospace()
-                                .color(theme.amber()),
-                        );
-                    });
-                ui.label(
-                    RichText::new(title)
-                        .size(11.5)
-                        .strong()
-                        .color(theme.text()),
-                );
-                if let Some(right_text) = right {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(right_text)
-                                .size(10.0)
-                                .monospace()
-                                .color(theme.muted()),
-                        );
-                    });
+    is_primary: bool,
+    top_amber_accent: bool,
+    header_height: f32,
+    state: &mut S,
+    add_header: impl FnOnce(&mut egui::Ui, &mut S) -> H,
+    add_body: impl FnOnce(&mut egui::Ui, &mut S, f32) -> B,
+) -> (H, B) {
+    let w = width.max(80.0);
+    let h = height.max(header_height + 24.0);
+    let accent_h = if top_amber_accent { 2.0 } else { 0.0 };
+    let body_h = (h - header_height - accent_h - 2.0).max(20.0);
+
+    ui.allocate_ui_with_layout(egui::vec2(w, h), Layout::top_down(Align::Min), |ui| {
+        ui.set_min_size(egui::vec2(w, h));
+        ui.set_max_size(egui::vec2(w, h));
+
+        Frame::NONE
+            .fill(theme.panel())
+            .stroke(Stroke::new(1.0, theme.line()))
+            .corner_radius(CornerRadius::same(3))
+            .inner_margin(Margin::ZERO)
+            .show(ui, |ui| {
+                ui.set_min_size(egui::vec2(w, h));
+                ui.set_max_size(egui::vec2(w, h));
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+
+                if top_amber_accent {
+                    let (accent_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(w, accent_h),
+                        Sense::hover(),
+                    );
+                    ui.painter().rect_filled(accent_rect, CornerRadius::ZERO, theme.amber());
                 }
-            });
-        });
+
+                // Flush panel header (.ph)
+                let (hdr_rect, _) = ui.allocate_exact_size(
+                    egui::vec2(w, header_height),
+                    Sense::hover(),
+                );
+                let hdr_bg = if is_primary { theme.bar() } else { theme.bar_2() };
+                ui.painter().rect_filled(hdr_rect, CornerRadius::ZERO, hdr_bg);
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(hdr_rect.left(), hdr_rect.bottom()),
+                        Pos2::new(hdr_rect.right(), hdr_rect.bottom()),
+                    ],
+                    Stroke::new(1.0, theme.line()),
+                );
+
+                // Left flush .code block matching globals.css:198
+                let code_galley = ui.painter().layout_no_wrap(
+                    code.to_string(),
+                    egui::FontId::monospace(10.5),
+                    theme.amber(),
+                );
+                let code_w = (code_galley.size().x + 14.0).max(40.0);
+                let code_rect = Rect::from_min_size(hdr_rect.min, egui::vec2(code_w, header_height));
+                ui.painter()
+                    .rect_filled(code_rect, CornerRadius::ZERO, theme.code_bg());
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(code_rect.right(), code_rect.top()),
+                        Pos2::new(code_rect.right(), code_rect.bottom()),
+                    ],
+                    Stroke::new(1.0, theme.line()),
+                );
+                ui.painter().galley(
+                    Pos2::new(
+                        code_rect.center().x - code_galley.size().x * 0.5,
+                        code_rect.center().y - code_galley.size().y * 0.5,
+                    ),
+                    code_galley,
+                    theme.amber(),
+                );
+
+                let inner_hdr_rect = Rect::from_min_max(
+                    Pos2::new(code_rect.right() + 6.0, hdr_rect.top()),
+                    Pos2::new((hdr_rect.right() - 6.0).max(code_rect.right() + 10.0), hdr_rect.bottom()),
+                );
+                let hdr_out = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(inner_hdr_rect), |ui| {
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            add_header(ui, state)
+                        })
+                        .inner
+                    })
+                    .inner;
+
+                // Body region constrained to remaining exact height
+                let body_out = ui
+                    .allocate_ui_with_layout(
+                        egui::vec2(w, body_h),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_min_size(egui::vec2(w, body_h));
+                            ui.set_max_size(egui::vec2(w, body_h));
+                            ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                            add_body(ui, state, body_h)
+                        },
+                    )
+                    .inner;
+                (hdr_out, body_out)
+            })
+            .inner
+    })
+    .inner
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_grid_geometry_matches_legacy_tauri_proportions() {
+        let g1440 = compute_monitor_grid(1420.0);
+        assert_eq!(g1440.row1_h, 390.0);
+        assert_eq!(g1440.row2_h, 265.0);
+        assert_eq!(g1440.lower_row1_h, 280.0);
+        assert_eq!(g1440.lower_row2_h, 260.0);
+        let row1_sum = g1440.col_widths.iter().sum::<f32>() + g1440.gap * 3.0;
+        let lower_r1_sum = g1440.lower_col_w * 2.0 + g1440.lower_span2_w + g1440.gap * 2.0;
+        assert!((row1_sum - g1440.total_w).abs() < 1e-3);
+        assert!((lower_r1_sum - g1440.total_w).abs() < 1e-3);
+
+        let g1680 = compute_monitor_grid(1680.0);
+        assert_eq!(g1680.row1_h, 460.0);
+        assert_eq!(g1680.row2_h, 300.0);
+        assert_eq!(g1680.lower_row1_h, 300.0);
+        assert_eq!(g1680.lower_row2_h, 280.0);
+    }
 
     #[test]
     fn monitor_poll_scheduler_pauses_f1_only_feeds_when_hidden() {

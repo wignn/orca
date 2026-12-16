@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 
-use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, Pos2, RichText, Sense, Stroke};
+use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke};
 use orca_core::market_ipc::MarketTick;
 
 use super::models::{
     compute_market_movers, group_cross_assets, loaded_market_categories, row_from_tick,
     split_symbol_label, WatchlistRow,
 };
-use super::{render_filter_chip, render_section_header};
+use super::render_monitor_panel;
 use crate::shell::{format_price, PRIORITY_SYMBOLS};
 use crate::theme::OrcaTheme;
 
@@ -16,6 +16,12 @@ pub enum WatchlistTab {
     #[default]
     Watchlist,
     CrossAsset,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchlistPanelAction {
+    SelectSymbol(String),
+    OpenUniverse,
 }
 
 /// Normalizes a price series into unit `[0.0, 1.0]` `(x, y)` coordinates for `egui::Painter`.
@@ -87,39 +93,35 @@ fn pct_color(theme: &OrcaTheme, pct: Option<f64>) -> Color32 {
     }
 }
 
-fn render_treasury_footer(ui: &mut egui::Ui, theme: &OrcaTheme, treasury: &WatchlistRow) {
+fn render_treasury_row(ui: &mut egui::Ui, theme: &OrcaTheme, treasury: &WatchlistRow) {
     Frame::NONE
         .fill(theme.bar_2())
-        .stroke(Stroke::new(1.0, theme.line_2()))
-        .corner_radius(CornerRadius::same(2))
-        .inner_margin(Margin::symmetric(6, 4))
+        .inner_margin(Margin::symmetric(8, 4))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(&treasury.symbol)
-                        .size(10.5)
-                        .strong()
-                        .monospace()
-                        .color(theme.amber()),
-                );
-                ui.label(
-                    RichText::new("BOND YIELD")
-                        .size(9.5)
-                        .monospace()
-                        .color(theme.muted()),
-                );
-                if treasury.stale {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(
-                        RichText::new("STALE")
-                            .size(9.0)
+                        RichText::new(&treasury.symbol)
+                            .size(11.0)
+                            .strong()
                             .monospace()
-                            .color(theme.warn()),
+                            .color(theme.amber()),
                     );
-                }
+                    ui.label(
+                        RichText::new(if treasury.stale {
+                            "US 10-Year Yield · STALE"
+                        } else {
+                            "US 10-Year Yield · Snapshot"
+                        })
+                        .size(9.5)
+                        .color(theme.muted()),
+                    );
+                });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(format_pct(treasury.pct_24h))
-                            .size(10.5)
+                            .size(10.0)
                             .monospace()
                             .color(pct_color(theme, treasury.pct_24h)),
                     );
@@ -132,6 +134,37 @@ fn render_treasury_footer(ui: &mut egui::Ui, theme: &OrcaTheme, treasury: &Watch
                     );
                 });
             });
+        });
+}
+
+fn render_market_badge(ui: &mut egui::Ui, theme: &OrcaTheme, tag: &str) {
+    let is_perp = tag.eq_ignore_ascii_case("PERP");
+    let (fg, bg, border) = if is_perp {
+        (
+            theme.badge_perp_fg(),
+            theme.badge_perp_bg(),
+            theme.badge_perp_border(),
+        )
+    } else {
+        (
+            theme.badge_spot_fg(),
+            theme.badge_spot_bg(),
+            theme.badge_spot_border(),
+        )
+    };
+    Frame::NONE
+        .fill(bg)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(2))
+        .inner_margin(Margin::symmetric(4, 1))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(tag)
+                    .size(9.0)
+                    .strong()
+                    .monospace()
+                    .color(fg),
+            );
         });
 }
 
@@ -159,63 +192,63 @@ fn render_watchlist_row(
     let spark_pts = normalize_sparkline_points(&row.spark);
     let spark_color = pct_color(theme, pct);
 
-    let frame = Frame::NONE
-        .fill(if is_selected {
-            theme.sel()
-        } else {
-            Color32::TRANSPARENT
-        })
-        .inner_margin(Margin::symmetric(6, 4));
-    let resp = frame.show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
+    let row_w = ui.available_width().max(180.0);
+    let row_h = 22.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(row_w, row_h), Sense::click());
+
+    if is_selected {
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, theme.sel());
+        ui.painter().rect_filled(
+            Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())),
+            CornerRadius::ZERO,
+            theme.amber(),
+        );
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, theme.bar());
+    }
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.left(), rect.bottom()),
+            Pos2::new(rect.right(), rect.bottom()),
+        ],
+        Stroke::new(0.8, theme.line_2()),
+    );
+
+    let inner = rect.shrink2(egui::vec2(6.0, 2.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
             ui.label(
                 RichText::new(base)
-                    .size(11.0)
+                    .size(10.5)
                     .strong()
                     .monospace()
-                    .color(if is_selected {
-                        theme.amber()
-                    } else {
-                        theme.text()
-                    }),
+                    .color(theme.amber()),
             );
             if let Some(tag) = badge {
-                Frame::NONE
-                    .fill(theme.code_bg())
-                    .corner_radius(CornerRadius::same(2))
-                    .inner_margin(Margin::symmetric(3, 0))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(tag)
-                                .size(9.0)
-                                .monospace()
-                                .color(theme.amber_dim()),
-                        );
-                    });
+                render_market_badge(ui, theme, tag);
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
+                draw_sparkline(ui, &spark_pts, spark_color, 40.0, 14.0);
                 ui.label(
-                    RichText::new(format_pct(pct))
+                    RichText::new(format!("{:>7}", format_pct(pct)))
                         .size(10.5)
                         .monospace()
                         .color(pct_color(theme, pct)),
                 );
                 ui.label(
                     RichText::new(format_price(last_price))
-                        .size(11.0)
+                        .size(10.5)
                         .monospace()
                         .color(price_color),
                 );
-                if spark_pts.len() >= 2 {
-                    draw_sparkline(ui, &spark_pts, spark_color, 44.0, 14.0);
-                }
             });
         });
     });
-    resp.response.interact(Sense::click()).clicked()
+
+    resp.clicked()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -228,51 +261,181 @@ pub fn render_watchlist_panel(
     ticks: &HashMap<String, MarketTick>,
     active_symbol: &str,
     ws_connected: bool,
-) -> Option<String> {
-    let mut clicked_symbol = None;
+    width: f32,
+    height: f32,
+) -> Option<WatchlistPanelAction> {
+    let mut state_bundle = (tab, None::<WatchlistPanelAction>);
 
-    Frame::NONE
-        .fill(theme.panel())
-        .stroke(Stroke::new(1.0, theme.line()))
-        .corner_radius(CornerRadius::same(3))
-        .inner_margin(Margin::same(8))
-        .show(ui, |ui| {
-            render_section_header(
-                ui,
-                theme,
-                "MON",
-                "MARKET MONITOR",
-                Some(if ws_connected { "LIVE" } else { "OFFLINE" }),
-            );
-            ui.add_space(6.0);
+    let (hdr_act, body_act) = render_monitor_panel(
+        ui,
+        theme,
+        width,
+        height,
+        "MON",
+        true,
+        false,
+        24.0,
+        &mut state_bundle,
+        |ui, (tab, _)| {
+            let mut act = None;
+            let title = if **tab == WatchlistTab::Watchlist {
+                "WATCHLIST"
+            } else {
+                "CROSS-ASSET MONITOR"
+            };
+            ui.label(RichText::new(title).size(11.0).strong().color(theme.text()));
 
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if render_filter_chip(ui, theme, "WATCHLIST", *tab == WatchlistTab::Watchlist)
-                    .clicked()
-                {
-                    *tab = WatchlistTab::Watchlist;
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let univ_btn = egui::Button::new(
+                    RichText::new("UNIV")
+                        .size(9.5)
+                        .strong()
+                        .monospace()
+                        .color(theme.amber()),
+                )
+                .fill(theme.panel())
+                .stroke(Stroke::new(1.0, theme.line()))
+                .corner_radius(CornerRadius::ZERO);
+                if ui.add(univ_btn).clicked() {
+                    act = Some(WatchlistPanelAction::OpenUniverse);
                 }
-                if render_filter_chip(ui, theme, "CROSS-ASSET", *tab == WatchlistTab::CrossAsset)
-                    .clicked()
-                {
-                    *tab = WatchlistTab::CrossAsset;
-                }
+
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if ws_connected {
+                        let (dot, _) =
+                            ui.allocate_exact_size(egui::vec2(6.0, 6.0), Sense::hover());
+                        ui.painter().rect_filled(dot, CornerRadius::ZERO, theme.up());
+                    }
+                    ui.label(
+                        RichText::new(if ws_connected { "LIVE" } else { "OFFLINE" })
+                            .size(10.0)
+                            .monospace()
+                            .color(if ws_connected {
+                                theme.up()
+                            } else {
+                                theme.muted()
+                            }),
+                    );
+                });
             });
-            ui.add_space(6.0);
+            act
+        },
+        |ui, (tab, _), body_h| {
+            let mut body_act = None;
+            let body_w = ui.available_width().max(160.0);
 
-            match *tab {
+            // Flush .market-panel-tabs strip (Watchlist | Cross-Asset)
+            let tab_h = 25.0;
+            let (tabs_rect, _) =
+                ui.allocate_exact_size(egui::vec2(body_w, tab_h), Sense::hover());
+            let half_w = body_w * 0.5;
+            for (idx, (variant, label)) in [
+                (WatchlistTab::Watchlist, "Watchlist"),
+                (WatchlistTab::CrossAsset, "Cross-Asset"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let x = tabs_rect.left() + idx as f32 * half_w;
+                let r = Rect::from_min_size(Pos2::new(x, tabs_rect.top()), egui::vec2(half_w, tab_h));
+                let active = **tab == variant;
+                let resp = ui.interact(
+                    r,
+                    ui.scope_id().with(("mon_tab", idx)),
+                    Sense::click(),
+                );
+                let fill = if active { theme.sel() } else { theme.bg() };
+                ui.painter().rect_filled(r, CornerRadius::ZERO, fill);
+                if active {
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(r.left(), r.bottom() - 2.0),
+                            egui::vec2(r.width(), 2.0),
+                        ),
+                        CornerRadius::ZERO,
+                        theme.amber(),
+                    );
+                }
+                ui.painter().text(
+                    r.center(),
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    egui::FontId::monospace(10.5),
+                    if active { theme.amber() } else { theme.text_2() },
+                );
+                if resp.clicked() {
+                    **tab = variant;
+                }
+            }
+            ui.painter().line_segment(
+                [
+                    Pos2::new(tabs_rect.left(), tabs_rect.bottom()),
+                    Pos2::new(tabs_rect.right(), tabs_rect.bottom()),
+                ],
+                Stroke::new(1.0, theme.line()),
+            );
+
+            match **tab {
                 WatchlistTab::Watchlist => {
+                    // Sticky table header: SYM | LAST | 24H | SPARK
+                    let col_hdr_h = 20.0;
+                    let (hdr_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(body_w, col_hdr_h), Sense::hover());
+                    ui.painter()
+                        .rect_filled(hdr_rect, CornerRadius::ZERO, theme.bar_2());
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(hdr_rect.left(), hdr_rect.bottom()),
+                            Pos2::new(hdr_rect.right(), hdr_rect.bottom()),
+                        ],
+                        Stroke::new(1.0, theme.line()),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(hdr_rect.shrink2(egui::vec2(6.0, 2.0))), |ui| {
+                        ui.horizontal_centered(|ui| {
+                            ui.label(
+                                RichText::new("SYM")
+                                    .size(10.0)
+                                    .strong()
+                                    .color(theme.amber_dim()),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 12.0;
+                                ui.label(
+                                    RichText::new("SPARK")
+                                        .size(10.0)
+                                        .strong()
+                                        .color(theme.amber_dim()),
+                                );
+                                ui.label(
+                                    RichText::new("24H")
+                                        .size(10.0)
+                                        .strong()
+                                        .color(theme.amber_dim()),
+                                );
+                                ui.label(
+                                    RichText::new("LAST")
+                                        .size(10.0)
+                                        .strong()
+                                        .color(theme.amber_dim()),
+                                );
+                            });
+                        });
+                    });
+
+                    let scroll_h = (body_h - tab_h - col_hdr_h).max(40.0);
                     egui::ScrollArea::vertical()
                         .id_salt("monitor_watchlist_scroll")
-                        .max_height(330.0)
+                        .max_height(scroll_h)
                         .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
                             if !rows.is_empty() {
-                                for row in rows.iter().take(40) {
+                                for row in rows.iter().take(60) {
                                     let is_selected = row.symbol.eq_ignore_ascii_case(active_symbol);
                                     let tick = ticks.get(&row.symbol);
                                     if render_watchlist_row(ui, theme, row, tick, is_selected) {
-                                        clicked_symbol = Some(row.symbol.clone());
+                                        body_act = Some(WatchlistPanelAction::SelectSymbol(row.symbol.clone()));
                                     }
                                 }
                             } else {
@@ -280,98 +443,81 @@ pub fn render_watchlist_panel(
                                     let is_selected = sym.eq_ignore_ascii_case(active_symbol);
                                     if let Some(tick) = ticks.get(sym) {
                                         if let Some(row) = row_from_tick(tick) {
-                                            if render_watchlist_row(
-                                                ui,
-                                                theme,
-                                                &row,
-                                                Some(tick),
-                                                is_selected,
-                                            ) {
-                                                clicked_symbol = Some(sym.to_string());
+                                            if render_watchlist_row(ui, theme, &row, Some(tick), is_selected) {
+                                                body_act = Some(WatchlistPanelAction::SelectSymbol(sym.to_string()));
                                             }
                                             continue;
                                         }
                                     }
-                                    let (base, badge) = split_symbol_label(sym);
-                                    let resp = Frame::NONE
-                                        .fill(if is_selected {
-                                            theme.sel()
-                                        } else {
-                                            Color32::TRANSPARENT
-                                        })
-                                        .inner_margin(Margin::symmetric(6, 4))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new(base)
-                                                        .size(11.0)
-                                                        .strong()
-                                                        .monospace()
-                                                        .color(if is_selected {
-                                                            theme.amber()
-                                                        } else {
-                                                            theme.text()
-                                                        }),
-                                                );
-                                                if let Some(tag) = badge {
-                                                    ui.label(
-                                                        RichText::new(tag)
-                                                            .size(9.0)
-                                                            .monospace()
-                                                            .color(theme.amber_dim()),
-                                                    );
-                                                }
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        ui.label(
-                                                            RichText::new("—")
-                                                                .size(11.0)
-                                                                .monospace()
-                                                                .color(theme.muted()),
-                                                        );
-                                                    },
-                                                );
-                                            });
-                                        });
-                                    if resp.response.interact(Sense::click()).clicked() {
-                                        clicked_symbol = Some(sym.to_string());
+                                    let placeholder = WatchlistRow {
+                                        symbol: sym.to_string(),
+                                        name: sym.to_string(),
+                                        category: "PRIORITY".to_string(),
+                                        last: f64::NAN,
+                                        bid: None,
+                                        ask: None,
+                                        pct_24h: None,
+                                        change_basis: None,
+                                        high_24h: None,
+                                        low_24h: None,
+                                        volume_24h: None,
+                                        spark: Vec::new(),
+                                        source: None,
+                                        received_at_ms: None,
+                                        stale: false,
+                                    };
+                                    if render_watchlist_row(ui, theme, &placeholder, None, is_selected) {
+                                        body_act = Some(WatchlistPanelAction::SelectSymbol(sym.to_string()));
                                     }
                                 }
                             }
                         });
-
-                    if let Some(treasury) = treasury_row {
-                        ui.add_space(6.0);
-                        render_treasury_footer(ui, theme, treasury);
-                    }
                 }
                 WatchlistTab::CrossAsset => {
-                    let groups = group_cross_assets(rows, 5);
+                    let groups = group_cross_assets(rows, 3);
+                    let scroll_h = (body_h - tab_h).max(40.0);
                     egui::ScrollArea::vertical()
                         .id_salt("monitor_cross_asset_scroll")
-                        .max_height(355.0)
+                        .max_height(scroll_h)
                         .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            Frame::NONE
+                                .inner_margin(Margin::symmetric(8, 5))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new("Up to 3 received instruments per catalog category.")
+                                            .size(9.5)
+                                            .monospace()
+                                            .color(theme.text_2()),
+                                    );
+                                });
                             if groups.is_empty() && treasury_row.is_none() {
-                                ui.label(
-                                    RichText::new("Waiting for cross-asset quotes…")
-                                        .size(11.0)
-                                        .monospace()
-                                        .color(theme.muted()),
-                                );
+                                Frame::NONE
+                                    .inner_margin(Margin::same(8))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new("No snapshots loaded. Select Watchlist to return.")
+                                                .size(10.0)
+                                                .monospace()
+                                                .color(theme.muted()),
+                                        );
+                                    });
                                 return;
                             }
+                            let mut has_bonds_group = false;
                             for group in groups {
+                                let is_bonds = group.category.eq_ignore_ascii_case("bonds");
+                                if is_bonds {
+                                    has_bonds_group = true;
+                                }
                                 Frame::NONE
-                                    .fill(theme.bar_2())
-                                    .stroke(Stroke::new(1.0, theme.line_2()))
-                                    .corner_radius(CornerRadius::same(2))
-                                    .inner_margin(Margin::same(6))
+                                    .fill(theme.bar())
+                                    .inner_margin(Margin::symmetric(8, 4))
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 RichText::new(group.category.to_ascii_uppercase())
-                                                    .size(10.0)
+                                                    .size(10.5)
                                                     .strong()
                                                     .monospace()
                                                     .color(theme.amber()),
@@ -380,62 +526,69 @@ pub fn render_watchlist_panel(
                                                 Layout::right_to_left(Align::Center),
                                                 |ui| {
                                                     ui.label(
-                                                        RichText::new(format!("{} SYM", group.total))
-                                                            .size(9.5)
-                                                            .monospace()
-                                                            .color(theme.muted()),
+                                                        RichText::new(format!(
+                                                            "{} / {} received",
+                                                            group.rows.len(),
+                                                            group.total
+                                                        ))
+                                                        .size(9.0)
+                                                        .monospace()
+                                                        .color(theme.text_2()),
                                                     );
                                                 },
                                             );
                                         });
-                                        ui.add_space(3.0);
-                                        for row in &group.rows {
-                                            let is_selected =
-                                                row.symbol.eq_ignore_ascii_case(active_symbol);
-                                            let tick = ticks.get(&row.symbol);
-                                            if render_watchlist_row(ui, theme, row, tick, is_selected)
-                                            {
-                                                clicked_symbol = Some(row.symbol.clone());
-                                            }
-                                        }
                                     });
-                                ui.add_space(4.0);
+                                for row in &group.rows {
+                                    let is_selected = row.symbol.eq_ignore_ascii_case(active_symbol);
+                                    let tick = ticks.get(&row.symbol);
+                                    if render_watchlist_row(ui, theme, row, tick, is_selected) {
+                                        body_act = Some(WatchlistPanelAction::SelectSymbol(row.symbol.clone()));
+                                    }
+                                }
+                                if is_bonds {
+                                    if let Some(treasury) = treasury_row {
+                                        render_treasury_row(ui, theme, treasury);
+                                    }
+                                }
                             }
-
-                            if let Some(treasury) = treasury_row {
-                                Frame::NONE
-                                    .fill(theme.bar_2())
-                                    .stroke(Stroke::new(1.0, theme.line_2()))
-                                    .corner_radius(CornerRadius::same(2))
-                                    .inner_margin(Margin::same(6))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new("RATES / BONDS")
-                                                .size(10.0)
-                                                .strong()
-                                                .monospace()
-                                                .color(theme.amber()),
-                                        );
-                                        ui.add_space(3.0);
-                                        render_treasury_footer(ui, theme, treasury);
-                                    });
+                            if !has_bonds_group {
+                                if let Some(treasury) = treasury_row {
+                                    Frame::NONE
+                                        .fill(theme.bar())
+                                        .inner_margin(Margin::symmetric(8, 4))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new("BONDS · +1 YIELD")
+                                                    .size(10.5)
+                                                    .strong()
+                                                    .monospace()
+                                                    .color(theme.amber()),
+                                            );
+                                        });
+                                    render_treasury_row(ui, theme, treasury);
+                                }
                             }
                         });
                 }
             }
-        });
+            body_act
+        },
+    );
 
-    clicked_symbol
+    body_act.or(hdr_act)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_market_movers_panel(
     ui: &mut egui::Ui,
     theme: &OrcaTheme,
     rows: &[WatchlistRow],
     selected_category: &mut String,
     now_ms: i64,
+    width: f32,
+    height: f32,
 ) -> Option<String> {
-    let mut clicked_symbol = None;
     let categories = loaded_market_categories(rows);
     if selected_category != "ALL"
         && !categories
@@ -452,158 +605,460 @@ pub fn render_market_movers_panel(
     };
     let summary = compute_market_movers(rows, filter, now_ms);
 
-    Frame::NONE
-        .fill(theme.panel())
-        .stroke(Stroke::new(1.0, theme.line()))
-        .corner_radius(CornerRadius::same(3))
-        .inner_margin(Margin::same(8))
-        .show(ui, |ui| {
-            let breadth_badge = match summary.advancing_pct {
-                Some(pct) => format!("ADV {pct:.0}% ({}/{})", summary.advancing, summary.declining),
-                None => format!("{} LOADED", summary.loaded),
-            };
-            render_section_header(ui, theme, "MVR", "MARKET MOVERS", Some(&breadth_badge));
-            ui.add_space(5.0);
-
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                if render_filter_chip(ui, theme, "ALL", selected_category == "ALL").clicked() {
-                    *selected_category = "ALL".to_string();
-                }
-                for cat in &categories {
-                    let is_active = selected_category.eq_ignore_ascii_case(cat);
-                    if render_filter_chip(ui, theme, &cat.to_ascii_uppercase(), is_active).clicked()
-                    {
-                        *selected_category = cat.clone();
-                    }
-                }
-            });
-            ui.add_space(6.0);
-
-            if summary.gainers.is_empty() && summary.losers.is_empty() {
+    let (_, clicked_symbol) = render_monitor_panel(
+        ui,
+        theme,
+        width,
+        height,
+        "MOVE",
+        false,
+        false,
+        28.0,
+        selected_category,
+        |ui, _| {
+            ui.label(
+                RichText::new("MARKET MOVERS")
+                    .size(11.5)
+                    .strong()
+                    .color(theme.text_2()),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let basis_txt = if summary.valid == 0 {
+                    "Prices only · Loaded universe"
+                } else {
+                    "Provider 24h · Loaded universe"
+                };
                 ui.label(
-                    RichText::new(if summary.loaded == 0 {
-                        "Waiting for market snapshot…"
+                    RichText::new(basis_txt)
+                        .size(10.0)
+                        .monospace()
+                        .color(theme.muted()),
+                );
+            });
+        },
+        |ui, selected_category, body_h| {
+            let mut picked = None;
+            let body_w = ui.available_width().max(240.0);
+
+            // Movers toolbar
+            let bar_h = 28.0;
+            Frame::NONE
+                .inner_margin(Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.set_min_height(bar_h - 6.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(RichText::new("Category").size(10.0).color(theme.muted()));
+                        let selected_lbl = if selected_category == "ALL" {
+                            "All Categories".to_string()
+                        } else {
+                            selected_category.to_ascii_uppercase()
+                        };
+                        egui::ComboBox::from_id_salt("f1_movers_category_combo")
+                            .selected_text(RichText::new(selected_lbl).size(10.5).monospace())
+                            .width(120.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    selected_category,
+                                    "ALL".to_string(),
+                                    "All Categories",
+                                );
+                                for cat in &categories {
+                                    ui.selectable_value(
+                                        selected_category,
+                                        cat.clone(),
+                                        cat.to_ascii_uppercase(),
+                                    );
+                                }
+                            });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} valid / {} loaded",
+                                    summary.valid, summary.loaded
+                                ))
+                                .size(10.0)
+                                .monospace()
+                                .color(theme.muted()),
+                            );
+                        });
+                    });
+                });
+
+            let footer_h = 22.0;
+            let tables_h = (body_h - bar_h - footer_h - 4.0).max(60.0);
+
+            if summary.valid == 0 {
+                egui::ScrollArea::vertical()
+                    .id_salt("f1_movers_fallback_scroll")
+                    .max_height(tables_h)
+                    .show(ui, |ui| {
+                        if summary.prices.is_empty() {
+                            Frame::NONE.inner_margin(Margin::same(10)).show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("No loaded prices for this category.")
+                                        .size(10.0)
+                                        .monospace()
+                                        .color(theme.muted()),
+                                );
+                            });
+                        } else {
+                            for row in summary.prices.iter().take(20) {
+                                let (base, _) = split_symbol_label(&row.symbol);
+                                let resp = Frame::NONE
+                                    .inner_margin(Margin::symmetric(8, 3))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(base)
+                                                    .size(10.0)
+                                                    .strong()
+                                                    .monospace()
+                                                    .color(theme.amber()),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new("—")
+                                                            .size(10.0)
+                                                            .monospace()
+                                                            .color(theme.muted()),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(format_price(row.last))
+                                                            .size(10.0)
+                                                            .monospace()
+                                                            .color(theme.text()),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                    })
+                                    .response
+                                    .interact(Sense::click());
+                                if resp.clicked() {
+                                    picked = Some(row.symbol.clone());
+                                }
+                            }
+                        }
+                    });
+            } else {
+                let (split_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(body_w, tables_h), Sense::hover());
+                let mid_x = split_rect.center().x;
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(mid_x, split_rect.top()),
+                        Pos2::new(mid_x, split_rect.bottom()),
+                    ],
+                    Stroke::new(1.0, theme.line()),
+                );
+
+                let left_rect = Rect::from_min_max(split_rect.min, Pos2::new(mid_x - 1.0, split_rect.bottom()));
+                let right_rect = Rect::from_min_max(Pos2::new(mid_x + 1.0, split_rect.top()), split_rect.max);
+
+                for (col_idx, (rect, heading, rows_slice, tone_color)) in [
+                    (left_rect, "Top gainers", summary.gainers.as_slice(), theme.up()),
+                    (right_rect, "Top decliners", summary.losers.as_slice(), theme.down()),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        Frame::NONE
+                            .fill(theme.bar_2())
+                            .inner_margin(Margin::symmetric(8, 4))
+                            .show(ui, |ui| {
+                                ui.set_min_width(rect.width() - 16.0);
+                                ui.label(
+                                    RichText::new(heading)
+                                        .size(11.0)
+                                        .strong()
+                                        .color(theme.text_2()),
+                                );
+                            });
+                        egui::ScrollArea::vertical()
+                            .id_salt(("f1_movers_side", col_idx))
+                            .max_height((rect.height() - 24.0).max(30.0))
+                            .show(ui, |ui| {
+                                if rows_slice.is_empty() {
+                                    Frame::NONE.inner_margin(Margin::same(8)).show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "No {} instruments.",
+                                                if col_idx == 0 { "advancing" } else { "declining" }
+                                            ))
+                                            .size(10.0)
+                                            .color(theme.muted()),
+                                        );
+                                    });
+                                    return;
+                                }
+                                for row in rows_slice {
+                                    let (base, _) = split_symbol_label(&row.symbol);
+                                    let r_resp = Frame::NONE
+                                        .inner_margin(Margin::symmetric(8, 3))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(base)
+                                                        .size(10.0)
+                                                        .strong()
+                                                        .monospace()
+                                                        .color(theme.amber()),
+                                                );
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "{:+.2}%",
+                                                                row.change_pct
+                                                            ))
+                                                            .size(10.0)
+                                                            .monospace()
+                                                            .color(tone_color),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(format_price(row.last))
+                                                                .size(10.0)
+                                                                .monospace()
+                                                                .color(theme.text_2()),
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                        })
+                                        .response
+                                        .interact(Sense::click());
+                                    if r_resp.clicked() {
+                                        picked = Some(row.symbol.clone());
+                                    }
+                                }
+                            });
+                    });
+                }
+            }
+
+            // Coverage footer
+            Frame::NONE
+                .inner_margin(Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Snapshot · {} missing change · {} stale",
+                                summary.missing, summary.stale
+                            ))
+                            .size(9.0)
+                            .monospace()
+                            .color(theme.muted()),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new("5m receipt limit")
+                                    .size(9.0)
+                                    .monospace()
+                                    .color(theme.muted()),
+                            );
+                        });
+                    });
+                });
+
+            picked
+        },
+    );
+
+    clicked_symbol
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_market_breadth_panel(
+    ui: &mut egui::Ui,
+    theme: &OrcaTheme,
+    rows: &[WatchlistRow],
+    selected_category: &str,
+    now_ms: i64,
+    width: f32,
+    height: f32,
+) {
+    let filter = if selected_category.eq_ignore_ascii_case("ALL") || selected_category.is_empty() {
+        None
+    } else {
+        Some(selected_category)
+    };
+    let summary = compute_market_movers(rows, filter, now_ms);
+    let cat_title = if selected_category.eq_ignore_ascii_case("ALL") || selected_category.is_empty() {
+        "All Categories".to_string()
+    } else {
+        selected_category.to_ascii_uppercase()
+    };
+
+    let mut dummy = ();
+    render_monitor_panel(
+        ui,
+        theme,
+        width,
+        height,
+        "BRDT",
+        false,
+        false,
+        28.0,
+        &mut dummy,
+        |ui, _| {
+            ui.label(
+                RichText::new("MARKET BREADTH")
+                    .size(11.5)
+                    .strong()
+                    .color(theme.text_2()),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(if summary.valid == 0 {
+                        "No change data"
                     } else {
-                        "No active 24h movers in current freshness window"
+                        "Provider 24h"
                     })
-                    .size(11.0)
+                    .size(10.0)
                     .monospace()
                     .color(theme.muted()),
                 );
-                return;
-            }
-
-            ui.columns(2, |cols| {
-                cols[0].vertical(|ui| {
-                    ui.label(
-                        RichText::new("TOP GAINERS")
-                            .size(10.0)
-                            .strong()
-                            .monospace()
-                            .color(theme.up()),
-                    );
-                    ui.add_space(3.0);
-                    if summary.gainers.is_empty() {
-                        ui.label(RichText::new("—").size(10.5).color(theme.muted()));
-                    } else {
-                        for row in &summary.gainers {
-                            let (base, _) = split_symbol_label(&row.symbol);
-                            let resp = Frame::NONE
-                                .fill(theme.bar_2())
-                                .inner_margin(Margin::symmetric(5, 3))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(base)
-                                                .size(10.5)
-                                                .strong()
-                                                .monospace()
-                                                .color(theme.text()),
-                                        );
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    RichText::new(format!("{:+.2}%", row.change_pct))
-                                                        .size(10.5)
-                                                        .monospace()
-                                                        .color(theme.up()),
-                                                );
-                                                ui.label(
-                                                    RichText::new(format_price(row.last))
-                                                        .size(10.0)
-                                                        .monospace()
-                                                        .color(theme.muted()),
-                                                );
-                                            },
-                                        );
-                                    });
-                                });
-                            if resp.response.interact(Sense::click()).clicked() {
-                                clicked_symbol = Some(row.symbol.clone());
-                            }
-                            ui.add_space(2.0);
-                        }
-                    }
-                });
-
-                cols[1].vertical(|ui| {
-                    ui.label(
-                        RichText::new("TOP LOSERS")
-                            .size(10.0)
-                            .strong()
-                            .monospace()
-                            .color(theme.down()),
-                    );
-                    ui.add_space(3.0);
-                    if summary.losers.is_empty() {
-                        ui.label(RichText::new("—").size(10.5).color(theme.muted()));
-                    } else {
-                        for row in &summary.losers {
-                            let (base, _) = split_symbol_label(&row.symbol);
-                            let resp = Frame::NONE
-                                .fill(theme.bar_2())
-                                .inner_margin(Margin::symmetric(5, 3))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(base)
-                                                .size(10.5)
-                                                .strong()
-                                                .monospace()
-                                                .color(theme.text()),
-                                        );
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    RichText::new(format!("{:+.2}%", row.change_pct))
-                                                        .size(10.5)
-                                                        .monospace()
-                                                        .color(theme.down()),
-                                                );
-                                                ui.label(
-                                                    RichText::new(format_price(row.last))
-                                                        .size(10.0)
-                                                        .monospace()
-                                                        .color(theme.muted()),
-                                                );
-                                            },
-                                        );
-                                    });
-                                });
-                            if resp.response.interact(Sense::click()).clicked() {
-                                clicked_symbol = Some(row.symbol.clone());
-                            }
-                            ui.add_space(2.0);
-                        }
-                    }
-                });
             });
-        });
+        },
+        |ui, _, _body_h| {
+            Frame::NONE
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(&cat_title)
+                                .size(11.0)
+                                .strong()
+                                .color(theme.text()),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new("Loaded universe")
+                                    .size(9.5)
+                                    .color(theme.muted()),
+                            );
+                        });
+                    });
 
-    clicked_symbol
+                    ui.add_space(6.0);
+
+                    for (dot_color, label, val_opt) in [
+                        (
+                            theme.up(),
+                            "Advancing",
+                            (summary.valid > 0).then_some(summary.advancing),
+                        ),
+                        (
+                            theme.down(),
+                            "Declining",
+                            (summary.valid > 0).then_some(summary.declining),
+                        ),
+                        (
+                            theme.muted(),
+                            "Unchanged",
+                            (summary.valid > 0).then_some(summary.unchanged),
+                        ),
+                    ] {
+                        let row_w = ui.available_width().max(80.0);
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(row_w, 22.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [Pos2::new(r.left(), r.bottom()), Pos2::new(r.right(), r.bottom())],
+                            Stroke::new(1.0, theme.line_2()),
+                        );
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
+                            ui.horizontal_centered(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let (sq, _) = ui.allocate_exact_size(egui::vec2(5.0, 5.0), Sense::hover());
+                                ui.painter().rect_filled(sq, CornerRadius::ZERO, dot_color);
+                                ui.label(RichText::new(label).size(10.5).color(theme.text_2()));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let txt = val_opt.map(|n| n.to_string()).unwrap_or_else(|| "—".into());
+                                    let val_col = if val_opt.is_some() { dot_color } else { theme.muted() };
+                                    ui.label(
+                                        RichText::new(txt)
+                                            .size(12.5)
+                                            .strong()
+                                            .monospace()
+                                            .color(val_col),
+                                    );
+                                });
+                            });
+                        });
+                    }
+
+                    ui.add_space(8.0);
+
+                    let bar_w = ui.available_width().max(80.0);
+                    let (bar_rect, _) = ui.allocate_exact_size(egui::vec2(bar_w, 5.0), Sense::hover());
+                    ui.painter().rect_filled(bar_rect, CornerRadius::ZERO, theme.bar());
+                    if summary.valid > 0 {
+                        let tot = summary.valid as f32;
+                        let up_w = bar_rect.width() * (summary.advancing as f32 / tot);
+                        let dn_w = bar_rect.width() * (summary.declining as f32 / tot);
+                        let fl_w = (bar_rect.width() - up_w - dn_w).max(0.0);
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(bar_rect.min, egui::vec2(up_w, 5.0)),
+                            CornerRadius::ZERO,
+                            theme.up(),
+                        );
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(Pos2::new(bar_rect.left() + up_w, bar_rect.top()), egui::vec2(dn_w, 5.0)),
+                            CornerRadius::ZERO,
+                            theme.down(),
+                        );
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(Pos2::new(bar_rect.left() + up_w + dn_w, bar_rect.top()), egui::vec2(fl_w, 5.0)),
+                            CornerRadius::ZERO,
+                            theme.muted(),
+                        );
+                    }
+
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let ratio_txt = summary
+                            .advancing_pct
+                            .map(|p| format!("{p:.0}%"))
+                            .unwrap_or_else(|| "—".to_string());
+                        ui.label(
+                            RichText::new(ratio_txt)
+                                .size(24.0)
+                                .strong()
+                                .monospace()
+                                .color(theme.text()),
+                        );
+                        ui.label(
+                            RichText::new("advancing")
+                                .size(10.0)
+                                .color(theme.muted()),
+                        );
+                    });
+
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "{} valid / {} loaded · {}",
+                            summary.valid,
+                            summary.loaded,
+                            if summary.valid == 0 {
+                                "Prices loaded; change unavailable"
+                            } else {
+                                "Provider 24h"
+                            }
+                        ))
+                        .size(9.5)
+                        .monospace()
+                        .color(theme.muted()),
+                    );
+                });
+        },
+    );
 }
 
 #[cfg(test)]

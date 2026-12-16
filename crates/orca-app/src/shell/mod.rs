@@ -1,8 +1,8 @@
-use std::collections::HashMap;
-
-use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveTime, TimeZone, Utc, Weekday};
-use egui::{Align, CornerRadius, Frame, Id, Key, Layout, Margin, RichText, Stroke, TextEdit};
-use orca_core::{market_ipc::MarketTick, AuthProfile};
+use egui::{
+    Align, CornerRadius, Frame, Id, Key, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke,
+    TextEdit,
+};
+use orca_core::AuthProfile;
 
 use crate::theme::{DarkSurface, OrcaTheme, ResolvedTheme, ThemePreference};
 
@@ -282,167 +282,63 @@ pub fn parse_command_with_symbols<S: AsRef<str>>(raw: &str, symbols: &[S]) -> Co
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorldClockEntry {
-    pub code: &'static str,
-    pub city: &'static str,
-    pub time_str: String,
-    pub zone_label: &'static str,
-    pub is_utc: bool,
-}
-
-fn nth_sunday(year: i32, month: u32, nth: u32) -> NaiveDate {
-    let first = NaiveDate::from_ymd_opt(year, month, 1).expect("valid first of month");
-    let offset = (7 + Weekday::Sun.num_days_from_monday()
-        - first.weekday().num_days_from_monday())
-        % 7;
-    let day = 1 + offset + (nth - 1) * 7;
-    NaiveDate::from_ymd_opt(year, month, day).expect("valid nth sunday")
-}
-
-fn last_sunday(year: i32, month: u32) -> NaiveDate {
-    let next_month = if month == 12 { 1 } else { month + 1 };
-    let next_year = if month == 12 { year + 1 } else { year };
-    let last_day = NaiveDate::from_ymd_opt(next_year, next_month, 1)
-        .expect("valid next month")
-        .pred_opt()
-        .expect("valid pred day");
-    let back = (7 + last_day.weekday().num_days_from_monday()
-        - Weekday::Sun.num_days_from_monday())
-        % 7;
-    last_day - chrono::Duration::days(i64::from(back))
-}
-
-fn utc_datetime(date: NaiveDate, hour: u32) -> DateTime<Utc> {
-    let naive = date.and_time(NaiveTime::from_hms_opt(hour, 0, 0).expect("valid hour"));
-    Utc.from_utc_datetime(&naive)
-}
-
-fn is_us_dst(now: DateTime<Utc>) -> bool {
-    let year = now.year();
-    let start = utc_datetime(nth_sunday(year, 3, 2), 7);
-    let end = utc_datetime(nth_sunday(year, 11, 1), 6);
-    now >= start && now < end
-}
-
-fn is_uk_dst(now: DateTime<Utc>) -> bool {
-    let year = now.year();
-    let start = utc_datetime(last_sunday(year, 3), 1);
-    let end = utc_datetime(last_sunday(year, 10), 1);
-    now >= start && now < end
-}
-
-fn is_sydney_dst(now: DateTime<Utc>) -> bool {
-    let year = now.year();
-    // AEDT ends 1st Sunday in April at 03:00 AEDT = 16:00 UTC on Saturday prior,
-    // and starts 1st Sunday in October at 02:00 AEST = 16:00 UTC on Saturday prior.
-    let april_end = utc_datetime(nth_sunday(year, 4, 1), 16) - chrono::Duration::days(1);
-    let oct_start = utc_datetime(nth_sunday(year, 10, 1), 16) - chrono::Duration::days(1);
-    now < april_end || now >= oct_start
-}
-
-fn format_clock(
-    now: DateTime<Utc>,
-    code: &'static str,
-    city: &'static str,
-    offset_secs: i32,
-    zone_label: &'static str,
-    is_utc: bool,
-) -> WorldClockEntry {
-    let offset = FixedOffset::east_opt(offset_secs).expect("valid timezone offset");
-    let local = now.with_timezone(&offset);
-    WorldClockEntry {
-        code,
-        city,
-        time_str: local.format("%H:%M").to_string(),
-        zone_label,
-        is_utc,
-    }
-}
-
-/// Computes formatted times for the 9 global financial hub clocks:
-/// `NY`, `LDN`, `DXB`, `BOM`, `SIN`, `HK`, `TYO`, `SYD`, `UTC`.
-pub fn world_clock_entries(now: DateTime<Utc>) -> [WorldClockEntry; 9] {
-    let (ny_off, ny_tz) = if is_us_dst(now) {
-        (-4 * 3600, "EDT")
-    } else {
-        (-5 * 3600, "EST")
-    };
-    let (ldn_off, ldn_tz) = if is_uk_dst(now) {
-        (3600, "BST")
-    } else {
-        (0, "GMT")
-    };
-    let (syd_off, syd_tz) = if is_sydney_dst(now) {
-        (11 * 3600, "AEDT")
-    } else {
-        (10 * 3600, "AEST")
-    };
-
-    [
-        format_clock(now, "NY", "NEW YORK", ny_off, ny_tz, false),
-        format_clock(now, "LDN", "LONDON", ldn_off, ldn_tz, false),
-        format_clock(now, "DXB", "DUBAI", 4 * 3600, "GST", false),
-        format_clock(now, "BOM", "MUMBAI", 5 * 3600 + 1800, "IST", false),
-        format_clock(now, "SIN", "SINGAPORE", 8 * 3600, "SGT", false),
-        format_clock(now, "HK", "HONG KONG", 8 * 3600, "HKT", false),
-        format_clock(now, "TYO", "TOKYO", 9 * 3600, "JST", false),
-        format_clock(now, "SYD", "SYDNEY", syd_off, syd_tz, false),
-        format_clock(now, "UTC", "UTC", 0, "UTC", true),
-    ]
-}
-
-pub fn render_world_clocks(ui: &mut egui::Ui, theme: &OrcaTheme, now: DateTime<Utc>) {
-    let entries = world_clock_entries(now);
-    Frame::NONE
-        .fill(theme.bar_2())
-        .inner_margin(Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            ui.columns(entries.len(), |cols| {
-                for (col, entry) in cols.iter_mut().zip(entries.iter()) {
-                    col.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        let time_color = if entry.is_utc {
-                            theme.text()
-                        } else {
-                            theme.amber()
-                        };
-                        let city_color = if entry.is_utc {
-                            theme.text_2()
-                        } else {
-                            theme.amber_dim()
-                        };
-                        ui.label(
-                            RichText::new(&entry.time_str)
-                                .size(15.0)
-                                .strong()
-                                .monospace()
-                                .color(time_color),
-                        );
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            ui.label(
-                                RichText::new(entry.code)
-                                    .size(10.0)
-                                    .strong()
-                                    .color(city_color),
-                            );
-                            ui.label(
-                                RichText::new(entry.zone_label)
-                                    .size(9.5)
-                                    .color(theme.muted()),
-                            );
-                        });
-                    });
-                }
-            });
-        });
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TopBarAction {
     SubmitCommand(String),
     OpenUniverse,
     OpenAuth,
+}
+
+fn cubic_bezier_points(p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, steps: usize) -> Vec<Pos2> {
+    (0..=steps)
+        .map(|i| {
+            let t = i as f32 / steps as f32;
+            let u = 1.0 - t;
+            let x = u * u * u * p0.x
+                + 3.0 * u * u * t * p1.x
+                + 3.0 * u * t * t * p2.x
+                + t * t * t * p3.x;
+            let y = u * u * u * p0.y
+                + 3.0 * u * u * t * p1.y
+                + 3.0 * u * t * t * p2.y
+                + t * t * t * p3.y;
+            Pos2::new(x, y)
+        })
+        .collect()
+}
+
+fn render_brand_mark(ui: &mut egui::Ui, theme: &OrcaTheme) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::hover());
+    let to_screen = |x: f32, y: f32| {
+        Pos2::new(
+            rect.left() + (x / 64.0) * rect.width(),
+            rect.top() + (y / 64.0) * rect.height(),
+        )
+    };
+    let stroke_w = (5.0 / 64.0) * rect.width();
+    let painter = ui.painter();
+
+    let upper = cubic_bezier_points(
+        to_screen(10.0, 33.0),
+        to_screen(15.0, 18.0),
+        to_screen(30.0, 9.0),
+        to_screen(47.0, 17.0),
+        18,
+    );
+    painter.add(egui::Shape::line(upper, Stroke::new(stroke_w, theme.amber())));
+
+    let lower = cubic_bezier_points(
+        to_screen(10.0, 39.0),
+        to_screen(25.0, 29.0),
+        to_screen(36.0, 49.0),
+        to_screen(54.0, 32.0),
+        18,
+    );
+    painter.add(egui::Shape::line(lower, Stroke::new(stroke_w, theme.text())));
+    painter.circle_filled(
+        to_screen(48.0, 17.0),
+        (3.2 / 64.0) * rect.width(),
+        theme.amber(),
+    );
 }
 
 pub fn render_command_bar(
@@ -467,35 +363,39 @@ pub fn render_command_bar(
         .inner_margin(Margin::symmetric(10, 5))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.spacing_mut().item_spacing.x = 10.0;
 
-                // Brand mark
+                // Brand mark + ORCA ENTERPRISE matching TopBar.tsx:30-38,174-179
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.label(
-                        RichText::new("ORCA")
-                            .size(16.0)
-                            .strong()
-                            .color(theme.text()),
-                    );
-                    ui.label(
-                        RichText::new("ENTERPRISE")
-                            .size(15.0)
-                            .color(theme.amber()),
-                    );
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    render_brand_mark(ui, theme);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(
+                            RichText::new("ORCA")
+                                .size(16.0)
+                                .strong()
+                                .color(theme.text()),
+                        );
+                        ui.label(
+                            RichText::new("ENTERPRISE")
+                                .size(15.5)
+                                .color(theme.amber()),
+                        );
+                    });
                 });
 
-                // Command input group
-                let hint = cmd_hint.unwrap_or("SYMBOL · HELP · LOGIN (/ to focus)");
+                // Flush [SYMBOL | input | GO] command bar matching .cmd in globals.css:150-154
+                let hint = cmd_hint.unwrap_or("SYMBOL · HELP · LOGIN");
                 let cmd_frame = Frame::NONE
                     .fill(theme.panel())
                     .stroke(Stroke::new(1.0, theme.line()))
                     .corner_radius(CornerRadius::same(3))
-                    .inner_margin(Margin::symmetric(6, 3));
+                    .inner_margin(Margin::ZERO);
 
                 cmd_frame.show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.spacing_mut().item_spacing.x = 0.0;
                         let sec_label = if active_symbol.is_empty() {
                             "—"
                         } else {
@@ -503,8 +403,13 @@ pub fn render_command_bar(
                         };
                         Frame::NONE
                             .fill(theme.bar())
-                            .corner_radius(CornerRadius::same(2))
-                            .inner_margin(Margin::symmetric(6, 2))
+                            .corner_radius(CornerRadius {
+                                nw: 2,
+                                sw: 2,
+                                ne: 0,
+                                se: 0,
+                            })
+                            .inner_margin(Margin::symmetric(8, 4))
                             .show(ui, |ui| {
                                 ui.label(
                                     RichText::new(sec_label)
@@ -515,17 +420,26 @@ pub fn render_command_bar(
                                 );
                             });
 
-                        let edit_width = (ui.available_width() - 320.0).max(160.0);
-                        let response = ui.add(
-                            TextEdit::singleline(cmd_input)
-                                .id(cmd_id)
-                                .desired_width(edit_width)
-                                .frame(Frame::NONE)
-                                .hint_text(
-                                    RichText::new(hint).size(12.0).color(theme.muted()),
+                        let (sep_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(1.0, 22.0), Sense::hover());
+                        ui.painter().rect_filled(sep_rect, CornerRadius::ZERO, theme.line());
+
+                        let edit_width = (ui.available_width() - 280.0).max(160.0);
+                        let response = Frame::NONE
+                            .inner_margin(Margin::symmetric(8, 2))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    TextEdit::singleline(cmd_input)
+                                        .id(cmd_id)
+                                        .desired_width(edit_width)
+                                        .frame(Frame::NONE)
+                                        .hint_text(
+                                            RichText::new(hint).size(12.0).color(theme.muted()),
+                                        )
+                                        .font(egui::FontId::monospace(12.5)),
                                 )
-                                .font(egui::FontId::monospace(12.5)),
-                        );
+                            })
+                            .inner;
 
                         let submitted_enter = response.lost_focus()
                             && ui.input(|i| i.key_pressed(Key::Enter));
@@ -534,11 +448,18 @@ pub fn render_command_bar(
                             RichText::new("GO")
                                 .size(11.5)
                                 .strong()
+                                .monospace()
                                 .color(theme.on_amber()),
                         )
                         .fill(theme.amber())
                         .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(2));
+                        .min_size(egui::vec2(38.0, 24.0))
+                        .corner_radius(CornerRadius {
+                            nw: 0,
+                            sw: 0,
+                            ne: 2,
+                            se: 2,
+                        });
 
                         if ui.add(go_btn).clicked() || submitted_enter {
                             let submitted = std::mem::take(cmd_input);
@@ -550,23 +471,59 @@ pub fn render_command_bar(
                 });
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let profile_btn = if let Some(profile) = auth {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if let Some(profile) = auth {
                         let label = profile
                             .name
                             .as_deref()
                             .or(profile.email.as_deref())
                             .unwrap_or("ACCOUNT");
-                        egui::Button::new(
-                            RichText::new(label)
-                                .size(11.0)
-                                .strong()
-                                .color(theme.text()),
-                        )
-                        .fill(theme.bar())
-                        .stroke(Stroke::new(1.0, theme.amber_dim()))
-                        .corner_radius(CornerRadius::same(3))
+                        let initial = label
+                            .chars()
+                            .next()
+                            .unwrap_or('A')
+                            .to_ascii_uppercase()
+                            .to_string();
+                        let resp = Frame::NONE
+                            .fill(theme.bar())
+                            .stroke(Stroke::new(1.0, theme.amber_dim()))
+                            .corner_radius(CornerRadius::same(3))
+                            .inner_margin(Margin::symmetric(6, 3))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let (badge_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(18.0, 18.0),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().circle(
+                                        badge_rect.center(),
+                                        9.0,
+                                        theme.sel(),
+                                        Stroke::new(1.0, theme.amber_dim()),
+                                    );
+                                    ui.painter().text(
+                                        badge_rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        &initial,
+                                        egui::FontId::monospace(10.5),
+                                        theme.amber(),
+                                    );
+                                    ui.label(
+                                        RichText::new(label)
+                                            .size(11.0)
+                                            .strong()
+                                            .color(theme.text()),
+                                    );
+                                });
+                            })
+                            .response
+                            .interact(Sense::click());
+                        if resp.clicked() {
+                            action = Some(TopBarAction::OpenAuth);
+                        }
                     } else {
-                        egui::Button::new(
+                        let login_btn = egui::Button::new(
                             RichText::new("LOGIN")
                                 .size(11.0)
                                 .strong()
@@ -574,11 +531,10 @@ pub fn render_command_bar(
                         )
                         .fill(theme.amber())
                         .stroke(Stroke::new(1.0, theme.amber()))
-                        .corner_radius(CornerRadius::same(3))
-                    };
-
-                    if ui.add(profile_btn).clicked() {
-                        action = Some(TopBarAction::OpenAuth);
+                        .corner_radius(CornerRadius::same(3));
+                        if ui.add(login_btn).clicked() {
+                            action = Some(TopBarAction::OpenAuth);
+                        }
                     }
 
                     let sym_btn = egui::Button::new(
@@ -611,61 +567,73 @@ pub fn render_fkeys(
     let mut selected = None;
     Frame::NONE
         .fill(theme.bg())
-        .inner_margin(Margin::symmetric(10, 4))
+        .inner_margin(Margin::symmetric(10, 3))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
+                ui.spacing_mut().item_spacing.x = 2.0;
                 for entry in VIEW_NAVIGATION {
                     let is_active = active_view == entry.id;
-                    let fill = if is_active {
-                        theme.amber()
-                    } else {
-                        theme.bar()
-                    };
-                    let key_color = if is_active {
+                    let key_bg = if is_active {
                         theme.on_amber()
                     } else {
-                        theme.amber()
+                        theme.panel()
                     };
-                    let text_color = if is_active {
+                    let key_fg = theme.amber();
+                    let label_fg = if is_active {
                         theme.on_amber()
                     } else {
                         theme.text_2()
                     };
 
-                    let mut job = egui::text::LayoutJob::default();
-                    job.append(
-                        &format!("{} ", entry.fkey),
-                        0.0,
-                        egui::TextFormat {
-                            font_id: egui::FontId::monospace(11.0),
-                            color: key_color,
-                            ..Default::default()
-                        },
+                    let key_galley = ui.painter().layout_no_wrap(
+                        entry.fkey.to_string(),
+                        egui::FontId::monospace(10.5),
+                        key_fg,
                     );
-                    job.append(
-                        entry.label,
-                        0.0,
-                        egui::TextFormat {
-                            font_id: egui::FontId::proportional(11.5),
-                            color: text_color,
-                            ..Default::default()
-                        },
+                    let lbl_galley = ui.painter().layout_no_wrap(
+                        entry.label.to_string(),
+                        egui::FontId::proportional(11.0),
+                        label_fg,
+                    );
+                    let key_box_w = key_galley.size().x + 8.0;
+                    let total_w = 4.0 + key_box_w + 6.0 + lbl_galley.size().x + 10.0;
+                    let total_h = 20.0;
+                    let (rect, resp) =
+                        ui.allocate_exact_size(egui::vec2(total_w, total_h), Sense::click());
+
+                    let bg = if is_active {
+                        theme.amber()
+                    } else if resp.hovered() {
+                        theme.line_2()
+                    } else {
+                        theme.bar()
+                    };
+                    let painter = ui.painter();
+                    painter.rect_filled(rect, CornerRadius::ZERO, bg);
+
+                    let key_rect = Rect::from_min_size(
+                        Pos2::new(rect.left() + 4.0, rect.top() + 2.0),
+                        egui::vec2(key_box_w, rect.height() - 4.0),
+                    );
+                    painter.rect_filled(key_rect, CornerRadius::ZERO, key_bg);
+                    painter.galley(
+                        Pos2::new(
+                            key_rect.center().x - key_galley.size().x * 0.5,
+                            key_rect.center().y - key_galley.size().y * 0.5,
+                        ),
+                        key_galley,
+                        key_fg,
+                    );
+                    painter.galley(
+                        Pos2::new(
+                            key_rect.right() + 6.0,
+                            rect.center().y - lbl_galley.size().y * 0.5,
+                        ),
+                        lbl_galley,
+                        label_fg,
                     );
 
-                    let btn = egui::Button::new(job)
-                        .fill(fill)
-                        .stroke(Stroke::new(
-                            1.0,
-                            if is_active {
-                                theme.amber()
-                            } else {
-                                theme.line_2()
-                            },
-                        ))
-                        .corner_radius(CornerRadius::same(2));
-                    if ui
-                        .add(btn)
+                    if resp
                         .on_hover_text(format!(
                             "{} ({}) · Command: {}",
                             entry.label,
@@ -679,6 +647,7 @@ pub fn render_fkeys(
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
                     if signed_in {
                         if research_enabled {
                             let active = active_view == ViewId::Research;
@@ -697,6 +666,7 @@ pub fn render_fkeys(
                             } else {
                                 theme.panel()
                             })
+                            .corner_radius(CornerRadius::same(2))
                             .stroke(Stroke::new(1.0, theme.line()));
                             if ui.add(btn).clicked() {
                                 selected = Some(ViewId::Research);
@@ -711,7 +681,7 @@ pub fn render_fkeys(
                                 .inner_margin(Margin::symmetric(6, 2))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        ui.spacing_mut().item_spacing.x = 5.0;
                                         ui.label(
                                             RichText::new("LINK A")
                                                 .size(10.5)
@@ -740,111 +710,6 @@ pub fn render_fkeys(
         });
 
     selected
-}
-
-/// Renders the live tick ticker strip across priority & streamed instruments.
-pub fn render_tick_ticker_bar(
-    ui: &mut egui::Ui,
-    theme: &OrcaTheme,
-    ticks: &HashMap<String, MarketTick>,
-    active_symbol: &str,
-) -> Option<String> {
-    let mut clicked_symbol = None;
-    let mut display_symbols: Vec<String> = PRIORITY_SYMBOLS
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect();
-    for sym in ticks.keys() {
-        if !display_symbols.iter().any(|s| s == sym) && display_symbols.len() < 12 {
-            display_symbols.push(sym.clone());
-        }
-    }
-
-    Frame::NONE
-        .fill(theme.panel())
-        .stroke(Stroke::new(1.0, theme.line_2()))
-        .inner_margin(Margin::symmetric(10, 3))
-        .show(ui, |ui| {
-            egui::ScrollArea::horizontal()
-                .id_salt("orca_live_ticker_strip")
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(
-                            RichText::new("TICKS")
-                                .size(10.0)
-                                .strong()
-                                .monospace()
-                                .color(theme.amber()),
-                        );
-                        for sym in display_symbols {
-                            let tick = ticks.get(&sym);
-                            let is_active = sym == active_symbol;
-                            let (price_str, chg_str, color) = if let Some(t) = tick {
-                                let dir_color = if t.d > 0 {
-                                    theme.up()
-                                } else if t.d < 0 {
-                                    theme.down()
-                                } else {
-                                    theme.text_2()
-                                };
-                                let chg = t
-                                    .chg24
-                                    .map(|c| format!(" {c:+.2}%"))
-                                    .unwrap_or_default();
-                                (format_price(t.p), chg, dir_color)
-                            } else {
-                                ("—".to_string(), String::new(), theme.muted())
-                            };
-
-                            let mut job = egui::text::LayoutJob::default();
-                            job.append(
-                                &format!("{sym} "),
-                                0.0,
-                                egui::TextFormat {
-                                    font_id: egui::FontId::monospace(10.5),
-                                    color: if is_active {
-                                        theme.amber()
-                                    } else {
-                                        theme.text()
-                                    },
-                                    ..Default::default()
-                                },
-                            );
-                            job.append(
-                                &format!("{price_str}{chg_str}"),
-                                0.0,
-                                egui::TextFormat {
-                                    font_id: egui::FontId::monospace(10.5),
-                                    color,
-                                    ..Default::default()
-                                },
-                            );
-
-                            let btn = egui::Button::new(job)
-                                .fill(if is_active {
-                                    theme.sel()
-                                } else {
-                                    theme.bar_2()
-                                })
-                                .stroke(Stroke::new(
-                                    1.0,
-                                    if is_active {
-                                        theme.amber()
-                                    } else {
-                                        theme.line_2()
-                                    },
-                                ))
-                                .corner_radius(CornerRadius::same(2));
-                            if ui.add(btn).clicked() {
-                                clicked_symbol = Some(sym);
-                            }
-                        }
-                    });
-                });
-        });
-
-    clicked_symbol
 }
 
 pub fn format_price(price: f64) -> String {
@@ -878,12 +743,12 @@ pub fn render_status_line(
 
     Frame::NONE
         .fill(theme.bar_2())
-        .inner_margin(Margin::symmetric(10, 4))
+        .inner_margin(Margin::symmetric(10, 3))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
+                ui.spacing_mut().item_spacing.x = 18.0;
 
-                // WS Gateway status dot + label
+                // WS Gateway status dot + label matching .dot / StatusLine in TopBar.tsx:308-320
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     let dot_color = if ws_connected {
@@ -892,8 +757,8 @@ pub fn render_status_line(
                         theme.warn()
                     };
                     let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                    ui.painter().rect_filled(rect, CornerRadius::same(4), dot_color);
+                        ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, CornerRadius::ZERO, dot_color);
                     ui.label(
                         RichText::new("WS GATEWAY:")
                             .size(10.5)
@@ -909,29 +774,39 @@ pub fn render_status_line(
                         .size(10.5)
                         .strong()
                         .monospace()
-                        .color(if ws_connected {
-                            theme.up()
-                        } else {
-                            theme.text_2()
-                        }),
+                        .color(theme.text_2()),
                     );
                 });
 
-                ui.label(
-                    RichText::new(format!("MSGS: {msg_count}"))
-                        .size(10.5)
-                        .monospace()
-                        .color(theme.text_2()),
-                );
-                ui.label(
-                    RichText::new(format!("SYMBOLS LIVE: {tick_symbol_count}"))
-                        .size(10.5)
-                        .monospace()
-                        .color(theme.muted()),
-                );
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(RichText::new("MSGS:").size(10.5).monospace().color(theme.muted()));
+                    ui.label(
+                        RichText::new(msg_count.to_string())
+                            .size(10.5)
+                            .monospace()
+                            .color(theme.text_2()),
+                    );
+                });
+
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(
+                        RichText::new("SYMBOLS:")
+                            .size(10.5)
+                            .monospace()
+                            .color(theme.muted()),
+                    );
+                    ui.label(
+                        RichText::new(tick_symbol_count.to_string())
+                            .size(10.5)
+                            .monospace()
+                            .color(theme.text_2()),
+                    );
+                });
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.spacing_mut().item_spacing.x = 10.0;
                     ui.label(
                         RichText::new(format!("VERSION: v{version}-ENTERPRISE"))
                             .size(10.5)
@@ -950,6 +825,7 @@ pub fn render_status_line(
                             .color(theme.text_2()),
                     )
                     .fill(theme.bar())
+                    .corner_radius(CornerRadius::same(2))
                     .stroke(Stroke::new(1.0, theme.line()));
                     if ui.add(theme_btn).clicked() {
                         action = Some(StatusAction::ToggleTheme);
@@ -963,6 +839,7 @@ pub fn render_status_line(
                                 .color(theme.amber()),
                         )
                         .fill(theme.bar())
+                        .corner_radius(CornerRadius::same(2))
                         .stroke(Stroke::new(1.0, theme.line()));
                         if ui.add(surface_btn).clicked() {
                             action = Some(StatusAction::ToggleSurface);
@@ -1058,26 +935,5 @@ mod tests {
             parse_command_with_symbols("MAP", &symbols),
             CommandAction::Navigate(ViewId::GlobalMap)
         );
-    }
-
-    #[test]
-    fn world_clock_entries_formats_all_nine_hubs_with_dst() {
-        // July 15, 2026 12:00 UTC: US EDT (-4), UK BST (+1), Sydney AEST (+10)
-        let july = Utc.with_ymd_and_hms(2026, 7, 15, 12, 0, 0).unwrap();
-        let entries = world_clock_entries(july);
-        let codes: Vec<&str> = entries.iter().map(|e| e.code).collect();
-        assert_eq!(
-            codes,
-            vec!["NY", "LDN", "DXB", "BOM", "SIN", "HK", "TYO", "SYD", "UTC"]
-        );
-        assert_eq!(entries[0].time_str, "08:00"); // NY EDT
-        assert_eq!(entries[1].time_str, "13:00"); // LDN BST
-        assert_eq!(entries[2].time_str, "16:00"); // DXB +4
-        assert_eq!(entries[3].time_str, "17:30"); // BOM +5:30
-        assert_eq!(entries[4].time_str, "20:00"); // SIN +8
-        assert_eq!(entries[5].time_str, "20:00"); // HK +8
-        assert_eq!(entries[6].time_str, "21:00"); // TYO +9
-        assert_eq!(entries[7].time_str, "22:00"); // SYD AEST +10
-        assert_eq!(entries[8].time_str, "12:00"); // UTC
     }
 }

@@ -104,6 +104,15 @@ pub struct ThemeTokens {
     pub crit_bg: Color32,
     pub sel: Color32,
     pub log_bg: Color32,
+    pub s1: Color32,
+    pub up_bg: [u8; 4],
+    pub down_bg: [u8; 4],
+    pub badge_perp_fg: Color32,
+    pub badge_perp_bg: [u8; 4],
+    pub badge_perp_border: [u8; 4],
+    pub badge_spot_fg: Color32,
+    pub badge_spot_bg: [u8; 4],
+    pub badge_spot_border: [u8; 4],
 }
 
 impl ThemeTokens {
@@ -128,6 +137,15 @@ impl ThemeTokens {
         crit_bg: Color32::from_rgb(0x29, 0x1a, 0x1c),
         sel: Color32::from_rgb(0x35, 0x28, 0x1b),
         log_bg: Color32::from_rgb(0x05, 0x06, 0x08),
+        s1: Color32::from_rgb(0x77, 0xae, 0xf5),
+        up_bg: [83, 211, 145, 41],
+        down_bg: [242, 109, 109, 41],
+        badge_perp_fg: Color32::from_rgb(0xff, 0xb1, 0x56),
+        badge_perp_bg: [255, 158, 50, 31],
+        badge_perp_border: [255, 158, 50, 97],
+        badge_spot_fg: Color32::from_rgb(0x67, 0xb8, 0xf7),
+        badge_spot_bg: [103, 184, 247, 31],
+        badge_spot_border: [103, 184, 247, 97],
     };
 
     pub const PITCH_BLACK: Self = Self {
@@ -157,6 +175,15 @@ impl ThemeTokens {
         crit_bg: Color32::from_rgb(0xfb, 0xea, 0xea),
         sel: Color32::from_rgb(0xf4, 0xe8, 0xd6),
         log_bg: Color32::from_rgb(0xfa, 0xf8, 0xf3),
+        s1: Color32::from_rgb(0x1d, 0x5f, 0xa8),
+        up_bg: [14, 117, 79, 31],
+        down_bg: [191, 38, 51, 31],
+        badge_perp_fg: Color32::from_rgb(0x9a, 0x44, 0x06),
+        badge_perp_bg: [158, 71, 8, 26],
+        badge_perp_border: [158, 71, 8, 87],
+        badge_spot_fg: Color32::from_rgb(0x14, 0x53, 0x96),
+        badge_spot_bg: [29, 95, 168, 26],
+        badge_spot_border: [29, 95, 168, 87],
     };
 }
 
@@ -322,6 +349,48 @@ impl OrcaTheme {
 
     pub const fn log_bg(&self) -> Color32 {
         self.tokens.log_bg
+    }
+
+    pub const fn s1(&self) -> Color32 {
+        self.tokens.s1
+    }
+
+    pub fn up_bg(&self) -> Color32 {
+        let [r, g, b, a] = self.tokens.up_bg;
+        Color32::from_rgba_unmultiplied(r, g, b, a)
+    }
+
+    pub fn down_bg(&self) -> Color32 {
+        let [r, g, b, a] = self.tokens.down_bg;
+        Color32::from_rgba_unmultiplied(r, g, b, a)
+    }
+
+    pub const fn badge_perp_fg(&self) -> Color32 {
+        self.tokens.badge_perp_fg
+    }
+
+    pub fn badge_perp_bg(&self) -> Color32 {
+        let [r, g, b, a] = self.tokens.badge_perp_bg;
+        Color32::from_rgba_unmultiplied(r, g, b, a)
+    }
+
+    pub fn badge_perp_border(&self) -> Color32 {
+        let [r, g, b, a] = self.tokens.badge_perp_border;
+        Color32::from_rgba_unmultiplied(r, g, b, a)
+    }
+
+    pub const fn badge_spot_fg(&self) -> Color32 {
+        self.tokens.badge_spot_fg
+    }
+
+    pub fn badge_spot_bg(&self) -> Color32 {
+        let [r, g, b, a] = self.tokens.badge_spot_bg;
+        Color32::from_rgba_unmultiplied(r, g, b, a)
+    }
+
+    pub fn badge_spot_border(&self) -> Color32 {
+        let [r, g, b, a] = self.tokens.badge_spot_border;
+        Color32::from_rgba_unmultiplied(r, g, b, a)
     }
 
     pub fn set_preference(&mut self, preference: ThemePreference) {
