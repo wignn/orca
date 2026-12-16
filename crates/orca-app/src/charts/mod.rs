@@ -2,6 +2,8 @@
 
 pub mod datafeed;
 #[allow(dead_code)] // Wired into AlphaWorkspaceState in Step 6.
+pub mod footprint;
+#[allow(dead_code)] // Wired into AlphaWorkspaceState in Step 6.
 pub mod replay;
 
 use std::num::NonZeroU64;

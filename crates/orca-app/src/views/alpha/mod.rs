@@ -4,3 +4,5 @@ pub mod alerts;
 pub mod paper;
 #[allow(dead_code)] // Wired into AlphaWorkspaceState in Step 6.
 pub mod piascript;
+#[allow(dead_code)] // Wired into AlphaWorkspaceState in Step 6.
+pub mod screener;
