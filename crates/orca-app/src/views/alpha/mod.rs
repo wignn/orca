@@ -1,2 +1,6 @@
 #[allow(dead_code)] // Wired into AlphaWorkspaceState in Step 6.
+pub mod alerts;
+#[allow(dead_code)] // Wired into AlphaWorkspaceState in Step 6.
+pub mod paper;
+#[allow(dead_code)] // Wired into AlphaWorkspaceState in Step 6.
 pub mod piascript;
