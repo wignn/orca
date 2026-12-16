@@ -424,7 +424,8 @@ pub fn render_command_bar(
                             ui.allocate_exact_size(egui::vec2(1.0, 22.0), Sense::hover());
                         ui.painter().rect_filled(sep_rect, CornerRadius::ZERO, theme.line());
 
-                        let edit_width = (ui.available_width() - 280.0).max(160.0);
+                        let right_reserve = if auth.is_some() { 300.0 } else { 210.0 };
+                        let edit_width = (ui.available_width() - right_reserve).max(120.0);
                         let response = Frame::NONE
                             .inner_margin(Margin::symmetric(8, 2))
                             .show(ui, |ui| {
@@ -473,12 +474,18 @@ pub fn render_command_bar(
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if let Some(profile) = auth {
-                        let label = profile
+                        let raw_label = profile
                             .name
                             .as_deref()
                             .or(profile.email.as_deref())
                             .unwrap_or("ACCOUNT");
-                        let initial = label
+                        let label = if raw_label.chars().count() > 16 {
+                            let truncated: String = raw_label.chars().take(15).collect();
+                            format!("{truncated}…")
+                        } else {
+                            raw_label.to_string()
+                        };
+                        let initial = raw_label
                             .chars()
                             .next()
                             .unwrap_or('A')

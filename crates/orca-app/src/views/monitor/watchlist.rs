@@ -192,7 +192,7 @@ fn render_watchlist_row(
     let spark_pts = normalize_sparkline_points(&row.spark);
     let spark_color = pct_color(theme, pct);
 
-    let row_w = ui.available_width().max(180.0);
+    let row_w = ui.available_width().max(60.0);
     let row_h = 22.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(row_w, row_h), Sense::click());
 
@@ -324,7 +324,7 @@ pub fn render_watchlist_panel(
         },
         |ui, (tab, _), body_h| {
             let mut body_act = None;
-            let body_w = ui.available_width().max(160.0);
+            let body_w = ui.available_width().max(60.0);
 
             // Flush .market-panel-tabs strip (Watchlist | Cross-Asset)
             let tab_h = 25.0;
@@ -638,7 +638,7 @@ pub fn render_market_movers_panel(
         },
         |ui, selected_category, body_h| {
             let mut picked = None;
-            let body_w = ui.available_width().max(240.0);
+            let body_w = ui.available_width().max(60.0);
 
             // Movers toolbar
             let bar_h = 28.0;
@@ -770,7 +770,7 @@ pub fn render_market_movers_panel(
                             .fill(theme.bar_2())
                             .inner_margin(Margin::symmetric(8, 4))
                             .show(ui, |ui| {
-                                ui.set_min_width(rect.width() - 16.0);
+                                ui.set_min_width((rect.width() - 16.0).max(60.0));
                                 ui.label(
                                     RichText::new(heading)
                                         .size(11.0)

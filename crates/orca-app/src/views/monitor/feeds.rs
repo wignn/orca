@@ -206,7 +206,7 @@ pub fn render_news_wire_panel(
         |ui, (filter, thumbs), body_h| {
             let mut pick = None;
             let mut missing_urls: Vec<&str> = Vec::new();
-            let body_w = ui.available_width().max(180.0);
+            let body_w = ui.available_width().max(60.0);
 
             // Context toggle strip (ALL NEWS | SYMBOL) matching .news-context-filter
             let ctx_h = 26.0;
@@ -435,7 +435,7 @@ pub fn render_macro_calendar_panel(
             clicked
         },
         |ui, filter, body_h| {
-            let body_w = ui.available_width().max(260.0);
+            let body_w = ui.available_width().max(60.0);
 
             // Filter bar
             let filter_h = 28.0;
@@ -701,7 +701,7 @@ pub fn render_us_liquidity_panel(
 }
 
 fn draw_fear_greed_gauge(ui: &mut egui::Ui, theme: &OrcaTheme, score: f64) {
-    let width = ui.available_width().max(120.0);
+    let width = ui.available_width().max(60.0);
     let height = 14.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
 

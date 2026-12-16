@@ -113,7 +113,7 @@ fn format_size(size: f64) -> String {
 
 fn draw_depth_curve_strip(ui: &mut egui::Ui, theme: &OrcaTheme, book: &OrderBookView, height: f32) {
     let curve = build_depth_curve_points(book);
-    let width = ui.available_width().max(140.0);
+    let width = ui.available_width().max(60.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
 
     let painter = ui.painter();
@@ -328,7 +328,7 @@ pub fn render_orderbook_panel(
             let depth_h = if body_h < 225.0 { 24.0 } else { 34.0 };
             draw_depth_curve_strip(ui, theme, book, depth_h);
 
-            let body_w = ui.available_width().max(180.0);
+            let body_w = ui.available_width().max(60.0);
             let col_w = [
                 body_w * 0.20,
                 body_w * 0.30,
@@ -462,7 +462,7 @@ pub fn render_trade_tape_panel(
             });
         },
         |ui, _, body_h| {
-            let body_w = ui.available_width().max(180.0);
+            let body_w = ui.available_width().max(60.0);
             let hdr_h = 20.0;
             let (hdr_rect, _) = ui.allocate_exact_size(egui::vec2(body_w, hdr_h), Sense::hover());
             ui.painter().rect_filled(hdr_rect, CornerRadius::ZERO, theme.bar_2());

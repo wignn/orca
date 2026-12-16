@@ -77,13 +77,13 @@ pub struct MonitorGridLayout {
 /// Computes pixel dimensions matching `src/globals.css:222-279` and `src/components/monitor-layout.css:2-106`.
 pub fn compute_monitor_grid(avail_w: f32) -> MonitorGridLayout {
     let gap = 6.0_f32;
-    let total_w = avail_w.max(960.0);
-    let upper_track_w = (total_w - gap * 3.0).max(800.0);
+    let total_w = avail_w.floor().max(320.0);
+    let upper_track_w = (total_w - gap * 3.0).max(240.0);
     let unit = upper_track_w / 4.90;
-    let c0 = (unit * 1.05).floor().max(190.0);
-    let c1 = (unit * 1.55).floor().max(260.0);
-    let c2 = (unit * 1.25).floor().max(220.0);
-    let c3 = (upper_track_w - c0 - c1 - c2).max(190.0);
+    let c0 = (unit * 1.05).floor().max(1.0);
+    let c1 = (unit * 1.55).floor().max(1.0);
+    let c2 = (unit * 1.25).floor().max(1.0);
+    let c3 = (upper_track_w - c0 - c1 - c2).max(1.0);
 
     let (row1_h, row2_h) = if avail_w > 1440.0 {
         (460.0, 300.0)
@@ -93,8 +93,8 @@ pub fn compute_monitor_grid(avail_w: f32) -> MonitorGridLayout {
         (340.0, 240.0)
     };
 
-    let lower_col_w = ((total_w - gap * 3.0) / 4.0).floor().max(200.0);
-    let lower_span2_w = (total_w - lower_col_w * 2.0 - gap * 2.0).max(400.0);
+    let lower_col_w = ((total_w - gap * 3.0) / 4.0).floor().max(1.0);
+    let lower_span2_w = (total_w - lower_col_w * 2.0 - gap * 2.0).max(1.0);
     let (lower_row1_h, lower_row2_h) = if avail_w >= 1600.0 {
         (300.0, 280.0)
     } else {
@@ -432,10 +432,12 @@ impl MonitorState {
         let now_ms = Utc::now().timestamp_millis();
         self.news_thumbs.poll_uploads(ui.ctx());
 
-        egui::ScrollArea::both()
+        egui::ScrollArea::vertical()
             .id_salt("f1_monitor_workspace_scroll")
+            .auto_shrink([false, false])
             .show(ui, |ui| {
-                let grid = compute_monitor_grid(ui.available_width());
+                let avail_w = (ui.available_width() - 4.0).floor().max(320.0);
+                let grid = compute_monitor_grid(avail_w);
                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
 
                 // Row 1: MON (col 0) | CHART (cols 1+2) | NEWS (col 3)
@@ -753,17 +755,19 @@ fn render_quick_chart_panel(
             });
 
             // Inline EMA20 & EMA50 legend
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                for (color, lbl) in [(theme.amber(), "EMA20"), (theme.s1(), "EMA50")] {
-                    let (sw, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
-                    ui.painter().line_segment(
-                        [Pos2::new(sw.left(), sw.center().y), Pos2::new(sw.right(), sw.center().y)],
-                        Stroke::new(2.0, color),
-                    );
-                    ui.label(RichText::new(lbl).size(10.0).monospace().color(theme.muted()));
-                }
-            });
+            if width >= 580.0 {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    for (color, lbl) in [(theme.amber(), "EMA20"), (theme.s1(), "EMA50")] {
+                        let (sw, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [Pos2::new(sw.left(), sw.center().y), Pos2::new(sw.right(), sw.center().y)],
+                            Stroke::new(2.0, color),
+                        );
+                        ui.label(RichText::new(lbl).size(10.0).monospace().color(theme.muted()));
+                    }
+                });
+            }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -838,13 +842,15 @@ fn render_quick_chart_panel(
                                         .color(col),
                                 );
                             }
-                            if let Some(summary) = candles_summary {
-                                ui.label(
-                                    RichText::new(summary)
-                                        .size(9.5)
-                                        .monospace()
-                                        .color(theme.muted()),
-                                );
+                            if width >= 660.0 {
+                                if let Some(summary) = candles_summary {
+                                    ui.label(
+                                        RichText::new(summary)
+                                            .size(9.5)
+                                            .monospace()
+                                            .color(theme.muted()),
+                                    );
+                                }
                             }
                         });
                     });
@@ -852,7 +858,7 @@ fn render_quick_chart_panel(
 
             let chart_h = (body_h - strip_h - 2.0).max(160.0);
             ui.allocate_ui(
-                egui::vec2(ui.available_width().max(260.0), chart_h),
+                egui::vec2(ui.available_width().max(1.0), chart_h),
                 |ui| {
                     chart_panel.show(ui);
                 },
@@ -904,103 +910,114 @@ pub(crate) fn render_monitor_panel<S, H, B>(
     let w = width.max(80.0);
     let h = height.max(header_height + 24.0);
     let accent_h = if top_amber_accent { 2.0 } else { 0.0 };
-    let body_h = (h - header_height - accent_h - 2.0).max(20.0);
+    let (panel_rect, _) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
+    ui.painter()
+        .rect_filled(panel_rect, CornerRadius::same(3), theme.panel());
 
-    ui.allocate_ui_with_layout(egui::vec2(w, h), Layout::top_down(Align::Min), |ui| {
-        ui.set_min_size(egui::vec2(w, h));
-        ui.set_max_size(egui::vec2(w, h));
+    let inner_rect = panel_rect.shrink(1.0);
+    let inner_w = inner_rect.width().max(1.0);
+    let inner_h = inner_rect.height().max(1.0);
+    let body_h = (inner_h - header_height - accent_h).max(20.0);
 
-        Frame::NONE
-            .fill(theme.panel())
-            .stroke(Stroke::new(1.0, theme.line()))
-            .corner_radius(CornerRadius::same(3))
-            .inner_margin(Margin::ZERO)
-            .show(ui, |ui| {
-                ui.set_min_size(egui::vec2(w, h));
-                ui.set_max_size(egui::vec2(w, h));
-                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+    let mut panel_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("monitor_panel", code))
+            .max_rect(inner_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    panel_ui.set_clip_rect(inner_rect.intersect(ui.clip_rect()));
+    panel_ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
 
-                if top_amber_accent {
-                    let (accent_rect, _) = ui.allocate_exact_size(
-                        egui::vec2(w, accent_h),
-                        Sense::hover(),
-                    );
-                    ui.painter().rect_filled(accent_rect, CornerRadius::ZERO, theme.amber());
-                }
+    if top_amber_accent {
+        let (accent_rect, _) =
+            panel_ui.allocate_exact_size(egui::vec2(inner_w, accent_h), Sense::hover());
+        panel_ui
+            .painter()
+            .rect_filled(accent_rect, CornerRadius::ZERO, theme.amber());
+    }
 
-                // Flush panel header (.ph)
-                let (hdr_rect, _) = ui.allocate_exact_size(
-                    egui::vec2(w, header_height),
-                    Sense::hover(),
-                );
-                let hdr_bg = if is_primary { theme.bar() } else { theme.bar_2() };
-                ui.painter().rect_filled(hdr_rect, CornerRadius::ZERO, hdr_bg);
-                ui.painter().line_segment(
-                    [
-                        Pos2::new(hdr_rect.left(), hdr_rect.bottom()),
-                        Pos2::new(hdr_rect.right(), hdr_rect.bottom()),
-                    ],
-                    Stroke::new(1.0, theme.line()),
-                );
+    // Flush panel header (.ph)
+    let (hdr_rect, _) =
+        panel_ui.allocate_exact_size(egui::vec2(inner_w, header_height), Sense::hover());
+    let hdr_bg = if is_primary { theme.bar() } else { theme.bar_2() };
+    panel_ui
+        .painter()
+        .rect_filled(hdr_rect, CornerRadius::ZERO, hdr_bg);
+    panel_ui.painter().line_segment(
+        [
+            Pos2::new(hdr_rect.left(), hdr_rect.bottom()),
+            Pos2::new(hdr_rect.right(), hdr_rect.bottom()),
+        ],
+        Stroke::new(1.0, theme.line()),
+    );
 
-                // Left flush .code block matching globals.css:198
-                let code_galley = ui.painter().layout_no_wrap(
-                    code.to_string(),
-                    egui::FontId::monospace(10.5),
-                    theme.amber(),
-                );
-                let code_w = (code_galley.size().x + 14.0).max(40.0);
-                let code_rect = Rect::from_min_size(hdr_rect.min, egui::vec2(code_w, header_height));
-                ui.painter()
-                    .rect_filled(code_rect, CornerRadius::ZERO, theme.code_bg());
-                ui.painter().line_segment(
-                    [
-                        Pos2::new(code_rect.right(), code_rect.top()),
-                        Pos2::new(code_rect.right(), code_rect.bottom()),
-                    ],
-                    Stroke::new(1.0, theme.line()),
-                );
-                ui.painter().galley(
-                    Pos2::new(
-                        code_rect.center().x - code_galley.size().x * 0.5,
-                        code_rect.center().y - code_galley.size().y * 0.5,
-                    ),
-                    code_galley,
-                    theme.amber(),
-                );
+    // Left flush .code block matching globals.css:198
+    let code_galley = panel_ui.painter().layout_no_wrap(
+        code.to_string(),
+        egui::FontId::monospace(10.5),
+        theme.amber(),
+    );
+    let code_w = (code_galley.size().x + 14.0).max(40.0).min(inner_w);
+    let code_rect = Rect::from_min_size(hdr_rect.min, egui::vec2(code_w, header_height));
+    panel_ui
+        .painter()
+        .rect_filled(code_rect, CornerRadius::ZERO, theme.code_bg());
+    panel_ui.painter().line_segment(
+        [
+            Pos2::new(code_rect.right(), code_rect.top()),
+            Pos2::new(code_rect.right(), code_rect.bottom()),
+        ],
+        Stroke::new(1.0, theme.line()),
+    );
+    panel_ui.painter().galley(
+        Pos2::new(
+            code_rect.center().x - code_galley.size().x * 0.5,
+            code_rect.center().y - code_galley.size().y * 0.5,
+        ),
+        code_galley,
+        theme.amber(),
+    );
 
-                let inner_hdr_rect = Rect::from_min_max(
-                    Pos2::new(code_rect.right() + 6.0, hdr_rect.top()),
-                    Pos2::new((hdr_rect.right() - 6.0).max(code_rect.right() + 10.0), hdr_rect.bottom()),
-                );
-                let hdr_out = ui
-                    .scope_builder(egui::UiBuilder::new().max_rect(inner_hdr_rect), |ui| {
-                        ui.horizontal_centered(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            add_header(ui, state)
-                        })
-                        .inner
-                    })
-                    .inner;
+    let hdr_left = (code_rect.right() + 6.0).min(hdr_rect.right());
+    let hdr_right = (hdr_rect.right() - 6.0).max(hdr_left);
+    let inner_hdr_rect = Rect::from_min_max(
+        Pos2::new(hdr_left, hdr_rect.top()),
+        Pos2::new(hdr_right, hdr_rect.bottom()),
+    );
+    let mut hdr_ui = panel_ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("hdr")
+            .max_rect(inner_hdr_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    hdr_ui.set_clip_rect(inner_hdr_rect.intersect(panel_ui.clip_rect()));
+    hdr_ui.spacing_mut().item_spacing.x = 6.0;
+    let hdr_out = add_header(&mut hdr_ui, state);
 
-                // Body region constrained to remaining exact height
-                let body_out = ui
-                    .allocate_ui_with_layout(
-                        egui::vec2(w, body_h),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_min_size(egui::vec2(w, body_h));
-                            ui.set_max_size(egui::vec2(w, body_h));
-                            ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-                            add_body(ui, state, body_h)
-                        },
-                    )
-                    .inner;
-                (hdr_out, body_out)
-            })
-            .inner
-    })
-    .inner
+    // Body region constrained to remaining exact height without expanding parent row width
+    let body_rect = Rect::from_min_max(
+        Pos2::new(inner_rect.left(), hdr_rect.bottom()),
+        inner_rect.max,
+    );
+    let mut body_ui = panel_ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("body")
+            .max_rect(body_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    body_ui.set_clip_rect(body_rect.intersect(panel_ui.clip_rect()));
+    body_ui.set_min_size(egui::vec2(inner_w, body_h));
+    body_ui.set_max_size(egui::vec2(inner_w, body_h));
+    let body_out = add_body(&mut body_ui, state, body_h);
+
+    ui.painter().rect_stroke(
+        panel_rect,
+        CornerRadius::same(3),
+        Stroke::new(1.0, theme.line()),
+        egui::StrokeKind::Inside,
+    );
+
+    (hdr_out, body_out)
 }
 
 #[cfg(test)]
@@ -1009,6 +1026,30 @@ mod tests {
 
     #[test]
     fn monitor_grid_geometry_matches_legacy_tauri_proportions() {
+        for avail_w in [640.0_f32, 880.0, 960.0, 1060.0, 1260.0, 1420.0, 1680.0, 1900.0] {
+            let g = compute_monitor_grid(avail_w);
+            let row1_sum = g.col_widths.iter().sum::<f32>() + g.gap * 3.0;
+            let row2_sum = g.col_widths.iter().sum::<f32>() + g.gap * 3.0;
+            let lower_r1_sum = g.lower_col_w * 2.0 + g.lower_span2_w + g.gap * 2.0;
+            let lower_r2_sum = g.lower_span2_w + g.lower_col_w * 2.0 + g.gap * 2.0;
+            assert!(
+                row1_sum <= avail_w + 1e-3,
+                "row1 overflow at {avail_w}: {row1_sum}"
+            );
+            assert!(
+                row2_sum <= avail_w + 1e-3,
+                "row2 overflow at {avail_w}: {row2_sum}"
+            );
+            assert!(
+                lower_r1_sum <= avail_w + 1e-3,
+                "lower1 overflow at {avail_w}: {lower_r1_sum}"
+            );
+            assert!(
+                lower_r2_sum <= avail_w + 1e-3,
+                "lower2 overflow at {avail_w}: {lower_r2_sum}"
+            );
+        }
+
         let g1440 = compute_monitor_grid(1420.0);
         assert_eq!(g1440.row1_h, 390.0);
         assert_eq!(g1440.row2_h, 265.0);
@@ -1024,6 +1065,206 @@ mod tests {
         assert_eq!(g1680.row2_h, 300.0);
         assert_eq!(g1680.lower_row1_h, 300.0);
         assert_eq!(g1680.lower_row2_h, 280.0);
+    }
+
+    #[test]
+    fn monitor_workspace_fits_viewport_width_without_horizontal_overflow() {
+        use self::models::{
+            CalendarImpact, FearGreedComponent, MacroCalendarItem, OrderBookLevelView,
+            TradeTapeSide,
+        };
+
+        let repaint: RepaintHook = std::sync::Arc::new(|| {});
+        let mut state = MonitorState::new(repaint);
+        let theme = OrcaTheme::default();
+        let mut chart_panel = OrcaChartPanel::new("BTCUSDT_PERP", "5", &theme);
+        chart_panel.load_sample_bars();
+        chart_panel.enable_default_monitor_studies();
+
+        let now_ms = Utc::now().timestamp_millis();
+        state.watchlist_rows = vec![
+            WatchlistRow {
+                symbol: "BTCUSDT_PERP".to_string(),
+                name: "Bitcoin Perp".to_string(),
+                category: "CRYPTO".to_string(),
+                last: 95_420.5,
+                bid: Some(95_419.0),
+                ask: Some(95_422.0),
+                pct_24h: Some(2.45),
+                change_basis: Some("24H".to_string()),
+                high_24h: Some(96_100.0),
+                low_24h: Some(92_800.0),
+                volume_24h: Some(1_250_000_000.0),
+                spark: vec![93_000.0, 94_100.0, 94_850.0, 95_420.5],
+                source: Some("BINANCE".to_string()),
+                received_at_ms: Some(now_ms),
+                stale: false,
+            },
+            WatchlistRow {
+                symbol: "ETHUSDT_PERP".to_string(),
+                name: "Ethereum Perp".to_string(),
+                category: "CRYPTO".to_string(),
+                last: 3_320.25,
+                bid: Some(3_319.8),
+                ask: Some(3_320.6),
+                pct_24h: Some(-1.12),
+                change_basis: Some("24H".to_string()),
+                high_24h: Some(3_400.0),
+                low_24h: Some(3_250.0),
+                volume_24h: Some(420_000_000.0),
+                spark: vec![3_380.0, 3_350.0, 3_310.0, 3_320.25],
+                source: Some("BINANCE".to_string()),
+                received_at_ms: Some(now_ms),
+                stale: false,
+            },
+        ];
+        state.news = vec![NewsWireItem {
+            id: "n-1".to_string(),
+            title: "Institutional desk flows accelerate across sovereign bond and crypto futures".to_string(),
+            source: "REUTERS".to_string(),
+            url: "https://example.com/news/1".to_string(),
+            media_url: Some("https://example.com/img/1.jpg".to_string()),
+            published_at: Some(now_ms / 1000),
+            impact: Some("HIGH".to_string()),
+            sentiment: Some("BULLISH".to_string()),
+            summary: "Long institutional headline summary to exercise wrapping inside the narrow column without overflowing.".to_string(),
+            content: String::new(),
+            symbols: vec!["BTCUSDT_PERP".to_string()],
+            category: Some("MACRO".to_string()),
+        }];
+        state.calendar = vec![MacroCalendarItem {
+            id: Some("c-1".to_string()),
+            title: "FOMC Policy Rate Decision and Press Conference Statement".to_string(),
+            country: Some("US".to_string()),
+            currency: Some("USD".to_string()),
+            timestamp_ms: Some(now_ms + 3_600_000),
+            time_label: "19:00 UTC".to_string(),
+            actual: "—".to_string(),
+            forecast: "4.50%".to_string(),
+            previous: "4.75%".to_string(),
+            impact: CalendarImpact::High,
+            source: Some("FED".to_string()),
+        }];
+        state.orderbook = Some(OrderBookView {
+            symbol: "BTCUSDT_PERP".to_string(),
+            bids: vec![OrderBookLevelView {
+                price: 95_419.0,
+                size: 4.2,
+                cumulative: 4.2,
+                is_wall: false,
+            }],
+            asks: vec![OrderBookLevelView {
+                price: 95_422.0,
+                size: 3.1,
+                cumulative: 3.1,
+                is_wall: false,
+            }],
+            best_bid: 95_419.0,
+            best_ask: 95_422.0,
+            spread: 3.0,
+            spread_bps: Some(0.31),
+            mid: 95_420.5,
+            wall_threshold: 50.0,
+            max_level_size: 4.2,
+            max_cumulative: 4.2,
+            venue: Some("BINANCE".to_string()),
+            instrument_id: None,
+            size_unit: Some("BTC".to_string()),
+            depth_type: Some("L2".to_string()),
+            source_timestamp_ms: Some(now_ms),
+            received_at_ms: Some(now_ms),
+            is_live: true,
+        });
+        state.trade_tape.push_back(TradeTapeEntry {
+            symbol: "BTCUSDT_PERP".to_string(),
+            side: TradeTapeSide::Buy,
+            price: 95_420.5,
+            size: 1.5,
+            bid: Some(95_419.0),
+            ask: Some(95_422.0),
+            timestamp_ms: now_ms,
+        });
+        state.tick_pulse.push_back(TickPulsePoint {
+            received_at_ms: now_ms,
+            price: 95_420.5,
+            count: 3,
+        });
+        state.fear_greed = Some(FearGreedView {
+            score: 64.0,
+            label: "Greed".to_string(),
+            timestamp_ms: Some(now_ms),
+            components: vec![FearGreedComponent {
+                name: "Momentum".to_string(),
+                val: 72.0,
+                desc: None,
+            }],
+        });
+        state.us_liquidity = Some(UsLiquidityView {
+            source: "FRED".to_string(),
+            as_of: "2026-12-16".to_string(),
+            score: Some(61),
+            label: Some("Neutral".to_string()),
+            net: Some(5.91e12),
+            trend: Some(4.2e10),
+            fed: Some(6.85e12),
+            tga: Some(7.4e11),
+            rrp: Some(2.0e11),
+        });
+
+        let mut ticks = HashMap::new();
+        ticks.insert(
+            "BTCUSDT_PERP".to_string(),
+            MarketTick {
+                s: "BTCUSDT_PERP".to_string(),
+                p: 95_420.5,
+                t: now_ms,
+                v: 1.5,
+                d: 1,
+                ..Default::default()
+            },
+        );
+        let symbols = vec!["BTCUSDT_PERP".to_string(), "ETHUSDT_PERP".to_string()];
+
+        for vw in [1080.0_f32, 1280.0, 1440.0, 1920.0] {
+            let ctx = egui::Context::default();
+            let mut inner_w_observed = 0.0_f32;
+            for _ in 0..2 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(vw, 800.0))),
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |ui| {
+                    egui::CentralPanel::default()
+                        .frame(
+                            Frame::NONE
+                                .fill(theme.bg())
+                                .inner_margin(Margin::symmetric(10, 6)),
+                        )
+                        .show(ui, |ui| {
+                            let _ = state.show(
+                                ui,
+                                &theme,
+                                &mut chart_panel,
+                                &ticks,
+                                &symbols,
+                                "BTCUSDT_PERP",
+                                "5",
+                                true,
+                                42,
+                                Some("PIA 200 bars · 5m"),
+                            );
+                            inner_w_observed = ui.min_rect().width();
+                        });
+                })
+                .drop_without_applying_deltas();
+            }
+            let budget = vw - 20.0;
+            assert!(
+                inner_w_observed <= budget + 0.5,
+                "horizontal overflow at viewport {vw}: min_rect width = {inner_w_observed}, budget = {budget}",
+            );
+        }
+        state.live_tv.shutdown();
     }
 
     #[test]
