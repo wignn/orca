@@ -2,6 +2,7 @@ mod app;
 mod charts;
 mod shell;
 mod theme;
+mod views;
 
 use app::OrcaApp;
 use eframe::egui;
