@@ -94,7 +94,7 @@ pub struct OrderBookView {
     pub best_bid: f64,
     pub best_ask: f64,
     pub spread: f64,
-    pub spread_bps: f64,
+    pub spread_bps: Option<f64>,
     pub mid: f64,
     pub wall_threshold: f64,
     pub max_level_size: f64,
@@ -610,7 +610,9 @@ pub fn compute_market_movers(
 
         let is_stale = row.stale
             || row.received_at_ms.is_some_and(|ts| {
-                ts <= 0 || now_ms - ts > MOVERS_MAX_AGE_MS || ts > now_ms + 1_000
+                ts <= 0
+                    || now_ms.saturating_sub(ts) > MOVERS_MAX_AGE_MS
+                    || ts > now_ms.saturating_add(1_000)
             });
         if is_stale {
             summary.stale += 1;
@@ -673,6 +675,15 @@ pub fn compute_market_movers(
     summary
 }
 
+fn finite_add(a: f64, b: f64) -> f64 {
+    let sum = a + b;
+    if sum.is_finite() {
+        sum
+    } else {
+        f64::MAX
+    }
+}
+
 fn parse_book_levels(raw_levels: &[Value], descending: bool) -> Vec<(f64, f64)> {
     let mut parsed: Vec<(f64, f64)> = raw_levels
         .iter()
@@ -705,7 +716,7 @@ fn parse_book_levels(raw_levels: &[Value], descending: bool) -> Vec<(f64, f64)> 
     for (price, size) in parsed {
         if let Some(last) = merged.last_mut() {
             if (last.0 - price).abs() <= f64::EPSILON * price.max(1.0) {
-                last.1 += size;
+                last.1 = finite_add(last.1, size);
                 continue;
             }
         }
@@ -745,31 +756,37 @@ pub fn decode_orderbook(payload: &Value) -> Result<OrderBookView, String> {
     }
 
     let spread = best_ask - best_bid;
-    let mid = (best_bid + best_ask) * 0.5;
+    let mid = best_bid + spread * 0.5;
     if !spread.is_finite() || spread <= 0.0 || !mid.is_finite() || mid <= 0.0 {
         return Err("Order book spread or mid is not finite".into());
     }
-    let spread_bps = (spread / best_bid) * 10_000.0;
+    let spread_bps = Some((spread / best_bid) * 10_000.0).filter(|v| v.is_finite());
 
     let level_count = raw_bids_sorted.len() + raw_asks_sorted.len();
-    let total_size: f64 = raw_bids_sorted
-        .iter()
-        .chain(raw_asks_sorted.iter())
-        .map(|(_, s)| *s)
-        .sum();
     let mean_size = if level_count > 0 {
-        total_size / level_count as f64
+        raw_bids_sorted
+            .iter()
+            .chain(raw_asks_sorted.iter())
+            .map(|(_, s)| *s / level_count as f64)
+            .fold(0.0_f64, finite_add)
     } else {
         0.0
     };
-    let wall_threshold = (mean_size * 2.5).max(f64::MIN_POSITIVE);
+    let wall_threshold = {
+        let w = mean_size * 2.5;
+        if w.is_finite() {
+            w.max(f64::MIN_POSITIVE)
+        } else {
+            f64::MAX
+        }
+    };
 
     let mut max_level_size = 0.0_f64;
     let mut bid_cum = 0.0_f64;
     let bids: Vec<OrderBookLevelView> = raw_bids_sorted
         .into_iter()
         .map(|(price, size)| {
-            bid_cum += size;
+            bid_cum = finite_add(bid_cum, size);
             max_level_size = max_level_size.max(size);
             OrderBookLevelView {
                 price,
@@ -784,7 +801,7 @@ pub fn decode_orderbook(payload: &Value) -> Result<OrderBookView, String> {
     let asks: Vec<OrderBookLevelView> = raw_asks_sorted
         .into_iter()
         .map(|(price, size)| {
-            ask_cum += size;
+            ask_cum = finite_add(ask_cum, size);
             max_level_size = max_level_size.max(size);
             OrderBookLevelView {
                 price,
@@ -823,7 +840,7 @@ pub fn decode_orderbook(payload: &Value) -> Result<OrderBookView, String> {
         is_live: payload
             .get("is_live")
             .and_then(Value::as_bool)
-            .unwrap_or(true),
+            .unwrap_or(false),
     })
 }
 
@@ -1237,14 +1254,14 @@ fn split_tz_suffix(raw: &str) -> Option<(&str, &str)> {
     if let Some(base) = raw.strip_suffix('Z').or_else(|| raw.strip_suffix('z')) {
         return Some((base, "Z"));
     }
-    if raw.len() >= 6 {
-        let split_at = raw.len() - 6;
-        let (base, suffix) = raw.split_at(split_at);
-        if (suffix.starts_with('+') || suffix.starts_with('-'))
-            && suffix.as_bytes()[3] == b':'
-            && base.contains('T')
-        {
-            return Some((base, suffix));
+    if let Some(split_at) = raw.len().checked_sub(6) {
+        if let (Some(base), Some(suffix)) = (raw.get(..split_at), raw.get(split_at..)) {
+            if (suffix.starts_with('+') || suffix.starts_with('-'))
+                && suffix.as_bytes().get(3) == Some(&b':')
+                && base.contains('T')
+            {
+                return Some((base, suffix));
+            }
         }
     }
     Some((raw, ""))
@@ -1671,6 +1688,8 @@ mod tests {
         // Spread & mid
         assert!((book.spread - 10.0).abs() < 1e-9);
         assert!((book.mid - 90_005.0).abs() < 1e-9);
+        assert!(book.is_live);
+        assert!(book.spread_bps.is_some());
 
         // Empty book
         let empty = json!({ "symbol": "BTCUSDT_PERP", "bids": [], "asks": [] });
@@ -1870,5 +1889,90 @@ mod tests {
         let us_high = filter_calendar_items(&events, Some("US"), Some(CalendarImpact::High));
         assert_eq!(us_high.len(), 1);
         assert_eq!(us_high[0].title, "US CPI YoY");
+    }
+
+    #[test]
+    fn decode_orderbook_guards_overflow_and_defaults_is_live_false() {
+        let omitted_live = json!({
+            "symbol": "BTCUSDT_PERP",
+            "bids": [[100.0, 1.0]],
+            "asks": [[101.0, 2.0]]
+        });
+        let book = decode_orderbook(&omitted_live).expect("book without is_live should decode");
+        assert!(!book.is_live);
+        assert!(book.spread_bps.is_some());
+
+        let coalesced_extreme = json!({
+            "symbol": "BTCUSDT_PERP",
+            "bids": [
+                [100.0_f64, 1e308],
+                [100.0_f64, 1e308]
+            ],
+            "asks": [
+                [101.0_f64, 1e308]
+            ]
+        });
+        let coalesced_book =
+            decode_orderbook(&coalesced_extreme).expect("coalesced extreme book should stay finite");
+        assert!(!coalesced_book.is_live);
+        assert_eq!(coalesced_book.bids.len(), 1);
+        assert!(coalesced_book.bids[0].size.is_finite());
+        assert!(coalesced_book.wall_threshold.is_finite());
+        assert!(coalesced_book.max_cumulative.is_finite());
+
+        let extreme = json!({
+            "symbol": "BTCUSDT_PERP",
+            "bids": [
+                [1e-308, 1e308],
+                [1e-308, 1e308]
+            ],
+            "asks": [
+                [1e305, 1e308],
+                [1.1e305, 1e308]
+            ]
+        });
+        let extreme_book = decode_orderbook(&extreme).expect("extreme book should stay finite");
+        assert!(!extreme_book.is_live);
+        assert_eq!(extreme_book.spread_bps, None);
+        assert!(extreme_book.spread.is_finite());
+        assert!(extreme_book.mid.is_finite());
+        assert!(extreme_book.wall_threshold.is_finite());
+        assert!(extreme_book.max_level_size.is_finite());
+        assert!(extreme_book.max_cumulative.is_finite());
+        for level in extreme_book.bids.iter().chain(extreme_book.asks.iter()) {
+            assert!(level.price.is_finite());
+            assert!(level.size.is_finite());
+            assert!(level.cumulative.is_finite());
+        }
+    }
+
+    #[test]
+    fn decode_calendar_handles_multibyte_utf8_timestamps_without_panic() {
+        let cal_payload = json!({
+            "data": {
+                "timezone": "UTC",
+                "events": [
+                    {
+                        "id": "utf8-1",
+                        "title": "Malformed TZ Offset 1",
+                        "country": "US",
+                        "date": "2026-12-16T13:30é-0:é",
+                        "time": "13:30",
+                        "impact": "high"
+                    },
+                    {
+                        "id": "utf8-2",
+                        "title": "Malformed TZ Offset 2",
+                        "country": "EU",
+                        "date": "2026-12-16",
+                        "time": "2026-12-16T13:30🔥+01:00",
+                        "impact": "medium"
+                    }
+                ]
+            }
+        });
+        let items = decode_calendar_items(&cal_payload)
+            .expect("multibyte utf8 malformed timestamps should not panic");
+        assert_eq!(items.len(), 2);
     }
 }
