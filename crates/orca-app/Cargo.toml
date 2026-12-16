@@ -1,0 +1,13 @@
+[package]
+name = "orca-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+orca-core = { path = "../orca-core" }
+egui = { workspace = true }
+eframe = { workspace = true }
+egui-charts = { workspace = true }
+chrono = { workspace = true }
+serde_json = { workspace = true }
