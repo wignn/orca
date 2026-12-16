@@ -15,6 +15,7 @@ src-tauri/binaries/
 src-tauri/resources/kronos-runtime/
 src-tauri/resources/
 .superpowers/
+.worktrees/
 
 # Python artifacts
 *.pyc
