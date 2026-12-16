@@ -219,7 +219,7 @@ fn history_page_from_pia_payload(
     if bars.is_empty() {
         if has_more == Some(true) {
             if let (Some(next_dt), Some(req_before)) = (next_before, request.before) {
-                if next_dt < req_before {
+                if next_dt < req_before && request.since.is_none_or(|since| next_dt >= since) {
                     return Ok(HistoryPage::new(Vec::new(), false).with_continue_before(next_dt));
                 }
             }
@@ -248,6 +248,12 @@ fn map_pia_error(err: &str) -> FeedError {
         || lower.contains("dns")
         || lower.contains("hyper")
         || lower.contains("error sending request")
+        || lower.contains("502")
+        || lower.contains("503")
+        || lower.contains("504")
+        || lower.contains("bad gateway")
+        || lower.contains("service unavailable")
+        || lower.contains("gateway timeout")
     {
         FeedError::Network(err.to_string())
     } else {
@@ -658,6 +664,26 @@ mod tests {
             DateTime::from_timestamp(1_699_999_000, 0)
         );
 
+        let mut since_bounded_req = bounded_req.clone();
+        since_bounded_req.since = DateTime::from_timestamp(1_699_999_500, 0);
+        let clamped_page =
+            history_page_from_pia_payload(&continue_payload, &since_bounded_req, 100)
+                .expect("clamped continue page ok");
+        assert!(clamped_page.bars.is_empty());
+        assert!(clamped_page.end_of_history);
+        assert_eq!(clamped_page.continue_before, None);
+
+        for transient_err in [
+            "HTTP 502 Bad Gateway",
+            "upstream 503 Service Unavailable",
+            "504 Gateway Timeout",
+        ] {
+            assert!(matches!(
+                map_pia_error(transient_err),
+                FeedError::Network(_)
+            ));
+        }
+
         let malformed_arr = history_page_from_pia_payload(
             &json!({"items": "not-an-array"}),
             &HistoryRequest::new("BTCUSDT_PERP", Timeframe::Min5, 100),
@@ -780,8 +806,9 @@ mod tests {
 
         assert_eq!(lock_or_recover(&feed.subs).len(), 2);
 
-        let now = Utc::now() - TimeDelta::seconds(10);
-        let ts_ms = now.timestamp_millis();
+        let base = BarClock::new(Timeframe::Min5).bar_open(Utc::now() - TimeDelta::minutes(5))
+            + TimeDelta::seconds(10);
+        let ts_ms = base.timestamp_millis();
         dispatch_realtime_event(
             &feed.subs,
             &*feed.repaint,

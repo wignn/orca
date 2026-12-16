@@ -31,6 +31,7 @@ pub struct OrcaChartPanel {
     timeframe: String,
     theme: OrcaTheme,
     using_sample_data: bool,
+    feed_paused: bool,
 }
 
 impl OrcaChartPanel {
@@ -76,6 +77,7 @@ impl OrcaChartPanel {
             timeframe: timeframe.to_string(),
             theme: theme.clone(),
             using_sample_data: false,
+            feed_paused: false,
         }
     }
 
@@ -94,6 +96,7 @@ impl OrcaChartPanel {
             timeframe: timeframe.to_string(),
             theme: theme.clone(),
             using_sample_data: false,
+            feed_paused: false,
         }
     }
 
@@ -102,12 +105,29 @@ impl OrcaChartPanel {
     pub fn attach_feed(&mut self, feed: Arc<OrcaDatafeed>) {
         self.chart.set_feed(feed);
         self.chart.set_feed_paused(false);
+        self.feed_paused = false;
         self.using_sample_data = false;
+    }
+
+    /// Resumes an attached [`OrcaDatafeed`] after offline sample preview and clears sample mode.
+    #[allow(dead_code)] // Wired into OrcaApp / MonitorState in Task 7.
+    pub fn resume_feed(&mut self) {
+        if self.has_feed() {
+            self.chart.set_feed_paused(false);
+            self.feed_paused = false;
+            self.using_sample_data = false;
+        }
     }
 
     /// Returns `true` when this chart panel is backed by a [`Datafeed`].
     pub fn has_feed(&self) -> bool {
         self.chart.feed().is_some()
+    }
+
+    /// Returns `true` when an attached feed is paused (for example during offline sample preview).
+    #[allow(dead_code)] // Wired into OrcaApp / MonitorState in Task 7.
+    pub fn is_feed_paused(&self) -> bool {
+        self.feed_paused
     }
 
     /// Attaches the default F1 Monitor studies: Volume histogram, EMA(20) amber, and EMA(50) cyan.
@@ -149,7 +169,7 @@ impl OrcaChartPanel {
             self.timeframe = timeframe.to_string();
             self.chart.set_timeframe(parse_timeframe(timeframe));
         }
-        if self.has_feed() {
+        if self.has_feed() && !self.feed_paused {
             self.using_sample_data = false;
         }
     }
@@ -160,6 +180,10 @@ impl OrcaChartPanel {
         let mut parsed: Vec<Bar> = bars.iter().filter_map(parse_candle_row).collect();
         parsed.sort_by_key(|bar| bar.time);
         self.using_sample_data = false;
+        if self.has_feed() {
+            self.chart.set_feed_paused(false);
+            self.feed_paused = false;
+        }
         self.chart.set_data(SeriesId::MAIN, parsed);
         self.chart.enable_tracking_mode();
     }
@@ -168,6 +192,7 @@ impl OrcaChartPanel {
     pub fn load_sample_bars(&mut self) {
         if self.has_feed() {
             self.chart.set_feed_paused(true);
+            self.feed_paused = true;
         }
         let rows = sample_candle_rows(&self.symbol, &self.timeframe, 120);
         let mut parsed: Vec<Bar> = rows.iter().filter_map(parse_candle_row).collect();
@@ -835,5 +860,51 @@ mod tests {
         offline_panel.attach_feed(feed2);
         assert!(offline_panel.has_feed());
         assert!(!offline_panel.is_sample_data());
+        assert!(!offline_panel.is_feed_paused());
+    }
+
+    #[test]
+    fn set_symbol_and_timeframe_while_feed_paused_preserves_sample_mode() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        let pia = Arc::new(orca_core::PiaService::default());
+        let feed = Arc::new(OrcaDatafeed::new(rt.handle().clone(), pia, Arc::new(|| {})));
+        let theme = OrcaTheme::default();
+
+        let mut panel = OrcaChartPanel::new_with_feed("BTCUSDT_PERP", "5", &theme, feed);
+        assert!(panel.has_feed());
+        assert!(!panel.is_feed_paused());
+        assert!(!panel.is_sample_data());
+
+        panel.load_sample_bars();
+        assert!(panel.is_feed_paused());
+        assert!(panel.is_sample_data());
+
+        panel.set_symbol_and_timeframe("ETHUSDT_PERP", "15");
+        assert_eq!(panel.symbol(), "ETHUSDT_PERP");
+        assert_eq!(panel.timeframe(), "15");
+        assert!(panel.is_feed_paused());
+        assert!(panel.is_sample_data());
+
+        panel.resume_feed();
+        assert!(!panel.is_feed_paused());
+        assert!(!panel.is_sample_data());
+
+        panel.load_sample_bars();
+        assert!(panel.is_feed_paused());
+        assert!(panel.is_sample_data());
+
+        panel.set_bars(&[json!({
+            "time": 1_700_000_100,
+            "open": 3_000.0,
+            "high": 3_050.0,
+            "low": 2_980.0,
+            "close": 3_020.0,
+            "volume": 12.0
+        })]);
+        assert!(!panel.is_feed_paused());
+        assert!(!panel.is_sample_data());
     }
 }
