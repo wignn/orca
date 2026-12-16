@@ -46,6 +46,16 @@ pub enum CoreEvent {
         source: String,
     },
     SymbolsLoaded(Vec<String>),
+    PricesLoaded(serde_json::Value),
+    OrderbookLoaded {
+        symbol: String,
+        payload: serde_json::Value,
+    },
+    NewsLoaded(serde_json::Value),
+    CalendarLoaded(serde_json::Value),
+    UsLiquidityLoaded(serde_json::Value),
+    FearGreedLoaded(serde_json::Value),
+    TreasuryLoaded(crate::treasury::TreasuryQuote),
     Error(String),
 }
 
@@ -97,9 +107,19 @@ fn map_realtime_event(event: &pia::RealtimeEvent) -> Option<CoreEvent> {
         pia::RealtimeEvent::TickBatch { ticks, .. } if !ticks.is_empty() => {
             Some(CoreEvent::TicksUpdated)
         }
-        pia::RealtimeEvent::TickBatch { .. }
-        | pia::RealtimeEvent::Orderbook(_)
-        | pia::RealtimeEvent::Status(_) => None,
+        pia::RealtimeEvent::Orderbook(payload) => {
+            let symbol = payload
+                .get("symbol")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)?;
+            Some(CoreEvent::OrderbookLoaded {
+                symbol,
+                payload: payload.clone(),
+            })
+        }
+        pia::RealtimeEvent::TickBatch { .. } | pia::RealtimeEvent::Status(_) => None,
     }
 }
 
@@ -385,6 +405,35 @@ mod tests {
             }),
             None
         );
+        let ob_payload = serde_json::json!({"symbol": "BTCUSDT_PERP", "bids": []});
+        assert_eq!(
+            map_realtime_event(&pia::RealtimeEvent::Orderbook(ob_payload.clone())),
+            Some(CoreEvent::OrderbookLoaded {
+                symbol: "BTCUSDT_PERP".into(),
+                payload: ob_payload.clone(),
+            })
+        );
+        assert_eq!(
+            map_realtime_event(&pia::RealtimeEvent::Orderbook(serde_json::json!({"bids": []}))),
+            None
+        );
+
+        let f1_events = vec![
+            CoreEvent::PricesLoaded(serde_json::json!({"items": []})),
+            CoreEvent::OrderbookLoaded {
+                symbol: "BTCUSDT_PERP".into(),
+                payload: ob_payload,
+            },
+            CoreEvent::NewsLoaded(serde_json::json!({"items": []})),
+            CoreEvent::CalendarLoaded(serde_json::json!({"items": []})),
+            CoreEvent::UsLiquidityLoaded(serde_json::json!({"net_liquidity": 6.1})),
+            CoreEvent::FearGreedLoaded(serde_json::json!({"score": 55})),
+            CoreEvent::TreasuryLoaded(treasury::TreasuryQuote::default()),
+        ];
+        for ev in &f1_events {
+            services.emit(ev.clone());
+        }
+        assert_eq!(services.drain_events(), f1_events);
 
         services.shutdown();
         services.shutdown();

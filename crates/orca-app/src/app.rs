@@ -361,6 +361,13 @@ impl OrcaApp {
                     self.set_cmd_hint(err.clone());
                     self.push_log("ERROR", err);
                 }
+                CoreEvent::PricesLoaded(_)
+                | CoreEvent::OrderbookLoaded { .. }
+                | CoreEvent::NewsLoaded(_)
+                | CoreEvent::CalendarLoaded(_)
+                | CoreEvent::UsLiquidityLoaded(_)
+                | CoreEvent::FearGreedLoaded(_)
+                | CoreEvent::TreasuryLoaded(_) => {}
             }
         }
 

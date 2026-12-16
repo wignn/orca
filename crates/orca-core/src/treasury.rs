@@ -13,7 +13,7 @@ const SYMBOL: &str = "TVC:US10Y";
 const SESSION: &str = "qs_orca_us10y";
 const FIRST_QUOTE_TIMEOUT: Duration = Duration::from_secs(8);
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct TreasuryQuote {
     pub symbol: &'static str,
     pub last: f64,
@@ -30,6 +30,26 @@ pub struct TreasuryQuote {
     received_ms: i64,
     #[serde(skip)]
     exchange_ms: Option<i64>,
+}
+
+impl Default for TreasuryQuote {
+    fn default() -> Self {
+        Self {
+            symbol: "US10Y",
+            last: 0.0,
+            pct: None,
+            source: "TradingView",
+            provider_symbol: SYMBOL,
+            update_mode: None,
+            delayed: None,
+            received_at: String::new(),
+            exchange_at: None,
+            stale: false,
+            error: None,
+            received_ms: 0,
+            exchange_ms: None,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
