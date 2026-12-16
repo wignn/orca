@@ -56,6 +56,11 @@ pub enum CoreEvent {
     UsLiquidityLoaded(serde_json::Value),
     FearGreedLoaded(serde_json::Value),
     TreasuryLoaded(crate::treasury::TreasuryQuote),
+    FootprintLoaded {
+        symbol: String,
+        resolution: String,
+        payload: serde_json::Value,
+    },
     Error(String),
 }
 

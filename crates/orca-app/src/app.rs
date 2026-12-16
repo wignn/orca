@@ -412,6 +412,7 @@ impl OrcaApp {
                 CoreEvent::TreasuryLoaded(quote) => {
                     self.monitor.on_treasury_loaded(&quote);
                 }
+                CoreEvent::FootprintLoaded { .. } => {}
             }
         }
 
