@@ -932,8 +932,22 @@ fn decode_single_entity(entity: &str) -> Option<String> {
     Some(named.to_string())
 }
 
+fn extract_news_array(payload: &Value) -> Option<Vec<Value>> {
+    if let Some(arr) = items_array(payload, &["items", "articles", "news", "results", "data"]) {
+        return Some(arr);
+    }
+    let data_obj = payload.get("data")?.as_object()?;
+    ["items", "articles", "news", "results"]
+        .iter()
+        .find_map(|k| data_obj.get(*k)?.as_array().cloned())
+}
+
+pub fn has_news_items_array(payload: &Value) -> bool {
+    extract_news_array(payload).is_some()
+}
+
 pub fn decode_news_items(payload: &Value) -> Vec<NewsWireItem> {
-    let Some(items) = items_array(payload, &["items", "articles", "data"]) else {
+    let Some(items) = extract_news_array(payload) else {
         return Vec::new();
     };
     let mut result = Vec::with_capacity(items.len());
@@ -2025,5 +2039,29 @@ mod tests {
             items[2].media_url.as_deref(),
             Some("https://cdn.example.com/pic3.png")
         );
+    }
+
+    #[test]
+    fn decode_news_items_supports_nested_data_envelope_and_sorts_newest_first() {
+        let payload = json!({
+            "data": {
+                "items": [
+                    {
+                        "id": "old-1",
+                        "title": "Older Headline",
+                        "published_at": 1_700_000_000
+                    },
+                    {
+                        "id": "new-2",
+                        "title": "Newest Headline",
+                        "published_at": 1_700_005_000
+                    }
+                ]
+            }
+        });
+        let items = decode_news_items(&payload);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, "new-2");
+        assert_eq!(items[1].id, "old-1");
     }
 }

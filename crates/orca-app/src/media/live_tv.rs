@@ -499,6 +499,8 @@ pub struct LiveTvPlayer {
     handles: Arc<Mutex<ChildHandles>>,
     stop_flag: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+    #[cfg(test)]
+    last_hdr_rects: Option<(egui::Rect, egui::Rect, egui::Rect)>,
 }
 
 impl LiveTvPlayer {
@@ -540,6 +542,8 @@ impl LiveTvPlayer {
             handles: Arc::new(Mutex::new(ChildHandles::default())),
             stop_flag: Arc::new(AtomicBool::new(false)),
             worker: None,
+            #[cfg(test)]
+            last_hdr_rects: None,
         }
     }
 
@@ -902,6 +906,21 @@ impl LiveTvPlayer {
         }
     }
 
+    fn compact_channel_label(&self, combo_w: f32) -> &str {
+        if combo_w < 72.0 {
+            match self.active_channel_id.as_str() {
+                "dw" => "DW",
+                "france24" => "F24",
+                "aljazeera" => "AJE",
+                "nhk" => "NHK",
+                "custom" => "CUST",
+                _ => self.active_label(),
+            }
+        } else {
+            self.active_label()
+        }
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, theme: &OrcaTheme, width: f32, height: f32) {
         let installed_opt = lock_or_recover(&self.installed_ytdlp).take();
         if let Some(installed_path) = installed_opt {
@@ -932,7 +951,6 @@ impl LiveTvPlayer {
             current_status,
             LiveTvStatus::Playing | LiveTvStatus::Resolving | LiveTvStatus::InstallingYtDlp
         );
-        let active_label = self.active_label().to_string();
 
         let mut select_preset: Option<&'static str> = None;
         let mut toggle_play = false;
@@ -975,7 +993,7 @@ impl LiveTvPlayer {
             ],
             Stroke::new(1.0, theme.line()),
         );
-        let code_w = 40.0_f32.min(inner_w);
+        let code_w = 28.0_f32.min(inner_w);
         let code_rect = egui::Rect::from_min_size(hdr_rect.min, egui::vec2(code_w, hdr_h));
         panel_ui
             .painter()
@@ -991,28 +1009,92 @@ impl LiveTvPlayer {
             code_rect.center(),
             egui::Align2::CENTER_CENTER,
             "TV",
-            egui::FontId::monospace(10.5),
+            egui::FontId::monospace(10.0),
             theme.amber(),
         );
 
-        let hdr_left = (code_rect.right() + 5.0).min(hdr_rect.right());
-        let hdr_right = (hdr_rect.right() - 6.0).max(hdr_left);
-        let inner_hdr = egui::Rect::from_min_max(
-            egui::Pos2::new(hdr_left, hdr_rect.top()),
-            egui::Pos2::new(hdr_right, hdr_rect.bottom()),
+        let (badge, badge_color) = match &current_status {
+            LiveTvStatus::Playing => ("LIVE", theme.up()),
+            LiveTvStatus::Resolving => ("CONN", theme.amber()),
+            LiveTvStatus::InstallingYtDlp => ("SETUP", theme.amber()),
+            LiveTvStatus::PausedHidden => ("PAUSED", theme.warn()),
+            LiveTvStatus::Unavailable(_) => ("NO BIN", theme.warn()),
+            LiveTvStatus::Error(_) => ("ERR", theme.down()),
+            LiveTvStatus::Idle => ("IDLE", theme.muted()),
+        };
+        let badge_galley = panel_ui.painter().layout_no_wrap(
+            badge.to_string(),
+            egui::FontId::monospace(9.5),
+            badge_color,
         );
+        let dot_w = if current_status == LiveTvStatus::Playing {
+            8.0
+        } else {
+            0.0
+        };
+        let badge_w = dot_w + badge_galley.size().x + 6.0;
+        let badge_right = hdr_rect.right() - 4.0;
+        let badge_left = (badge_right - badge_w).max(code_rect.right() + 4.0);
+        let badge_rect = egui::Rect::from_min_max(
+            egui::Pos2::new(badge_left, hdr_rect.top()),
+            egui::Pos2::new(badge_right.max(badge_left), hdr_rect.bottom()),
+        );
+        let badge_painter = panel_ui
+            .painter()
+            .with_clip_rect(badge_rect.intersect(panel_ui.clip_rect()));
+        if dot_w > 0.0 {
+            badge_painter.circle_filled(
+                egui::Pos2::new(badge_rect.left() + 4.0, badge_rect.center().y),
+                2.5,
+                badge_color,
+            );
+        }
+        badge_painter.galley(
+            egui::Pos2::new(
+                badge_rect.left() + 2.0 + dot_w,
+                badge_rect.center().y - badge_galley.size().y * 0.5,
+            ),
+            badge_galley,
+            badge_color,
+        );
+
+        let ctrl_left = (code_rect.right() + 4.0).min(hdr_rect.right());
+        let ctrl_right = (badge_rect.left() - 4.0).max(ctrl_left);
+        let controls_rect = egui::Rect::from_min_max(
+            egui::Pos2::new(ctrl_left, hdr_rect.top()),
+            egui::Pos2::new(ctrl_right, hdr_rect.bottom()),
+        );
+        #[cfg(test)]
+        {
+            self.last_hdr_rects = Some((panel_rect, controls_rect, badge_rect));
+        }
+
         let mut hdr_ui = panel_ui.new_child(
             egui::UiBuilder::new()
                 .id_salt("hdr")
-                .max_rect(inner_hdr)
+                .max_rect(controls_rect)
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        hdr_ui.set_clip_rect(inner_hdr.intersect(panel_ui.clip_rect()));
-        hdr_ui.spacing_mut().item_spacing.x = 4.0;
-        let combo_w = (inner_w - 160.0).clamp(50.0, 84.0);
+        hdr_ui.set_clip_rect(controls_rect.intersect(panel_ui.clip_rect()));
+        hdr_ui.spacing_mut().button_padding = egui::vec2(3.5, 1.0);
+        hdr_ui.spacing_mut().item_spacing.x = 3.0;
+
+        let stop_w = if is_playing {
+            (if controls_rect.width() >= 190.0 {
+                36.0
+            } else {
+                20.0
+            }) + 3.0
+        } else {
+            0.0
+        };
+        let fixed_w = 32.0 + 3.0 + 34.0 + 3.0 + stop_w + 6.0;
+        let combo_w = (controls_rect.width() - fixed_w).clamp(38.0, 92.0);
+        let combo_label = self.compact_channel_label(combo_w).to_string();
+
         egui::ComboBox::from_id_salt("f1_livetv_channel_combo")
             .selected_text(
-                RichText::new(&active_label)
+                RichText::new(&combo_label)
                     .size(9.5)
                     .monospace()
                     .color(theme.amber()),
@@ -1068,8 +1150,13 @@ impl LiveTvPlayer {
         }
 
         if is_playing {
+            let stop_lbl = if controls_rect.width() >= 190.0 {
+                "STOP"
+            } else {
+                "■"
+            };
             let stop_btn = egui::Button::new(
-                RichText::new("STOP")
+                RichText::new(stop_lbl)
                     .size(9.0)
                     .strong()
                     .monospace()
@@ -1077,29 +1164,10 @@ impl LiveTvPlayer {
             )
             .fill(theme.bar())
             .corner_radius(CornerRadius::same(2));
-            if hdr_ui.add(stop_btn).clicked() {
+            if hdr_ui.add(stop_btn).on_hover_text("Stop stream").clicked() {
                 toggle_play = true;
             }
         }
-
-        hdr_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let (badge, badge_color) = match &current_status {
-                LiveTvStatus::Playing => ("LIVE", theme.up()),
-                LiveTvStatus::Resolving => ("CONN", theme.amber()),
-                LiveTvStatus::InstallingYtDlp => ("SETUP", theme.amber()),
-                LiveTvStatus::PausedHidden => ("PAUSED", theme.warn()),
-                LiveTvStatus::Unavailable(_) => ("NO BIN", theme.warn()),
-                LiveTvStatus::Error(_) => ("ERR", theme.down()),
-                LiveTvStatus::Idle => ("STANDBY", theme.muted()),
-            };
-            ui.label(
-                RichText::new(badge)
-                    .size(9.5)
-                    .strong()
-                    .monospace()
-                    .color(badge_color),
-            );
-        });
 
         let body_rect = egui::Rect::from_min_max(
             egui::Pos2::new(inner_rect.left(), hdr_rect.bottom()),
@@ -1166,6 +1234,7 @@ impl LiveTvPlayer {
             }
         }
 
+        let active_label = self.active_label().to_string();
         if !drew_video {
             // Standby / connecting surface matching .tv-standby in LiveTV.tsx:187-197
             Frame::NONE
@@ -1517,5 +1586,43 @@ mod tests {
         let mut no_ytdlp = LiveTvPlayer::with_test_binaries(Arc::new(|| {}), true, false);
         no_ytdlp.play_custom_url("https://www.youtube.com/watch?v=9Auq9mYxFEE");
         assert!(matches!(no_ytdlp.status(), LiveTvStatus::Unavailable(_)));
+    }
+
+    #[test]
+    fn live_tv_header_controls_fit_without_overlap_while_playing() {
+        let theme = OrcaTheme::default();
+        for w in [210.0_f32, 265.0] {
+            let mut player = LiveTvPlayer::with_test_binaries(Arc::new(|| {}), true, true);
+            player.play_preset("dw");
+            assert_eq!(player.status(), LiveTvStatus::Playing);
+
+            let ctx = egui::Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(w, 250.0),
+                )),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default()
+                    .frame(Frame::NONE)
+                    .show(ui, |ui| {
+                        player.show(ui, &theme, w, 250.0);
+                    });
+            })
+            .drop_without_applying_deltas();
+
+            let (panel_rect, controls_rect, badge_rect) =
+                player.last_hdr_rects.expect("header rects recorded");
+            assert!(
+                controls_rect.right() < badge_rect.left(),
+                "controls and LIVE badge overlap at w={w}: ctrl={controls_rect:?}, badge={badge_rect:?}"
+            );
+            assert!(
+                badge_rect.right() <= panel_rect.right() + 0.5,
+                "badge exceeds panel at w={w}: badge={badge_rect:?}, panel={panel_rect:?}"
+            );
+        }
     }
 }

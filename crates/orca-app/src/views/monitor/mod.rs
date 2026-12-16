@@ -26,8 +26,9 @@ use self::feeds::{
 use self::heatmap::{render_market_map_panel, HeatmapPanelAction, HeatmapUniverse};
 use self::models::{
     apply_tick_to_row, decode_calendar_items, decode_fear_greed, decode_news_items,
-    decode_orderbook, decode_prices_rows, decode_us_liquidity, row_from_treasury, FearGreedView,
-    MacroCalendarItem, NewsWireItem, OrderBookView, TradeTapeEntry, UsLiquidityView, WatchlistRow,
+    decode_orderbook, decode_prices_rows, decode_us_liquidity, has_news_items_array,
+    row_from_treasury, FearGreedView, MacroCalendarItem, NewsWireItem, OrderBookView,
+    TradeTapeEntry, UsLiquidityView, WatchlistRow,
 };
 use self::orderbook::{render_orderbook_panel, render_trade_tape_panel};
 use self::pulse::{push_tick_pulse_point, render_tick_pulse_panel, TickPulsePoint};
@@ -42,6 +43,7 @@ const PRICES_DISCONNECTED_INTERVAL: Duration = Duration::from_secs(5);
 const PRICES_CONNECTED_INTERVAL: Duration = Duration::from_secs(30);
 const ORDERBOOK_INTERVAL: Duration = Duration::from_secs(3);
 const NEWS_INTERVAL: Duration = Duration::from_secs(60);
+const NEWS_RETRY_INTERVAL: Duration = Duration::from_secs(10);
 const CALENDAR_INTERVAL: Duration = Duration::from_secs(300);
 const US_LIQUIDITY_INTERVAL: Duration = Duration::from_secs(21_600);
 const US_LIQUIDITY_RETRY_INTERVAL: Duration = Duration::from_secs(900);
@@ -146,6 +148,7 @@ pub struct MonitorPollTimers {
     last_us_liquidity: Option<Instant>,
     last_fear_greed: Option<Instant>,
     last_treasury: Option<Instant>,
+    pub news_had_error: bool,
     pub us_liquidity_had_error: bool,
 }
 
@@ -177,10 +180,16 @@ impl MonitorPollTimers {
             US_LIQUIDITY_INTERVAL
         };
 
+        let news_interval = if self.news_had_error {
+            NEWS_RETRY_INTERVAL
+        } else {
+            NEWS_INTERVAL
+        };
+
         MonitorPollDue {
             prices: is_elapsed(self.last_prices, now, prices_interval),
             orderbook: is_monitor && is_elapsed(self.last_orderbook, now, ORDERBOOK_INTERVAL),
-            news: is_news_active && is_elapsed(self.last_news, now, NEWS_INTERVAL),
+            news: is_news_active && is_elapsed(self.last_news, now, news_interval),
             calendar: is_monitor && is_elapsed(self.last_calendar, now, CALENDAR_INTERVAL),
             us_liquidity: is_monitor && is_elapsed(self.last_us_liquidity, now, liquidity_interval),
             fear_greed: is_monitor && is_elapsed(self.last_fear_greed, now, FEAR_GREED_INTERVAL),
@@ -224,6 +233,10 @@ impl MonitorPollTimers {
         self.last_calendar = Some(now);
     }
 
+    pub fn set_news_error(&mut self, had_error: bool) {
+        self.news_had_error = had_error;
+    }
+
     pub fn set_us_liquidity_error(&mut self, had_error: bool) {
         self.us_liquidity_had_error = had_error;
     }
@@ -246,6 +259,7 @@ pub struct MonitorState {
     pub news: Vec<NewsWireItem>,
     pub news_filter: NewsPanelFilter,
     pub news_syncing: bool,
+    pub news_error: Option<String>,
     pub news_thumbs: NewsThumbCache,
     pub calendar: Vec<MacroCalendarItem>,
     pub calendar_filter: CalendarPanelFilter,
@@ -272,6 +286,7 @@ impl MonitorState {
             news: Vec::new(),
             news_filter: NewsPanelFilter::default(),
             news_syncing: false,
+            news_error: None,
             news_thumbs: NewsThumbCache::new(),
             calendar: Vec::new(),
             calendar_filter: CalendarPanelFilter::default(),
@@ -321,16 +336,19 @@ impl MonitorState {
 
     pub fn on_news_loaded(&mut self, payload: &Value) {
         self.news_syncing = false;
-        if payload.get("error").is_some()
-            && payload
-                .get("items")
-                .or_else(|| payload.get("articles"))
-                .or_else(|| payload.get("data"))
-                .is_none()
-        {
+        if payload.get("error").is_some() && !has_news_items_array(payload) {
+            let err = payload
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| "Failed to load news wire".to_string());
+            self.news_error = Some(err);
+            self.poll_timers.set_news_error(true);
             return;
         }
         self.news = decode_news_items(payload);
+        self.news_error = None;
+        self.poll_timers.set_news_error(false);
     }
 
     pub fn on_calendar_loaded(&mut self, payload: &Value) {
@@ -425,6 +443,7 @@ impl MonitorState {
         active_symbol: &str,
         active_tf: &str,
         ws_connected: bool,
+        signed_in: bool,
         tick_msg_count: u64,
         candles_summary: Option<&str>,
     ) -> Vec<MonitorAction> {
@@ -488,6 +507,8 @@ impl MonitorState {
                         active_symbol,
                         &mut self.news_filter,
                         self.news_syncing,
+                        self.news_error.as_deref(),
+                        signed_in,
                         &mut self.news_thumbs,
                         grid.col_widths[3],
                         grid.row1_h,
@@ -690,7 +711,7 @@ fn render_quick_chart_panel(
         true,
         24.0,
         &mut ctx,
-        |ui, (_, actions)| {
+        |ui, (chart_panel, actions)| {
             // Segmented quick symbols + UNIV button matching ChartHeader.tsx:484-503
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 1.0;
@@ -754,19 +775,31 @@ fn render_quick_chart_panel(
                 }
             });
 
-            // Inline EMA20 & EMA50 legend
+            // Dynamic active study badges synced from F2 indicators (empty when none configured)
             if width >= 580.0 {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    for (color, lbl) in [(theme.amber(), "EMA20"), (theme.s1(), "EMA50")] {
-                        let (sw, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
-                        ui.painter().line_segment(
-                            [Pos2::new(sw.left(), sw.center().y), Pos2::new(sw.right(), sw.center().y)],
-                            Stroke::new(2.0, color),
-                        );
-                        ui.label(RichText::new(lbl).size(10.0).monospace().color(theme.muted()));
-                    }
-                });
+                let badges = chart_panel.non_volume_study_badges();
+                if !badges.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        for (lbl, color) in badges.into_iter().take(3) {
+                            let (sw, _) =
+                                ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
+                            ui.painter().line_segment(
+                                [
+                                    Pos2::new(sw.left(), sw.center().y),
+                                    Pos2::new(sw.right(), sw.center().y),
+                                ],
+                                Stroke::new(2.0, color),
+                            );
+                            ui.label(
+                                RichText::new(lbl)
+                                    .size(10.0)
+                                    .monospace()
+                                    .color(theme.muted()),
+                            );
+                        }
+                    });
+                }
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1249,6 +1282,7 @@ mod tests {
                                 &symbols,
                                 "BTCUSDT_PERP",
                                 "5",
+                                true,
                                 true,
                                 42,
                                 Some("PIA 200 bars · 5m"),

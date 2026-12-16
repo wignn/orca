@@ -148,6 +148,8 @@ pub fn render_news_wire_panel(
     active_symbol: &str,
     filter: &mut NewsPanelFilter,
     syncing: bool,
+    news_error: Option<&str>,
+    signed_in: bool,
     thumbs: &mut NewsThumbCache,
     width: f32,
     height: f32,
@@ -273,16 +275,67 @@ pub fn render_news_wire_panel(
                     ui.spacing_mut().item_spacing.y = 0.0;
                     if filtered.is_empty() {
                         Frame::NONE.inner_margin(Margin::same(14)).show(ui, |ui| {
-                            ui.label(
-                                RichText::new(if items.is_empty() {
-                                    "Fetching live institutional wire… Click SYNC to refresh."
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            if !signed_in {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("Sign in to load live institutional news wire.")
+                                            .size(10.0)
+                                            .monospace()
+                                            .color(theme.muted()),
+                                    )
+                                    .wrap(),
+                                );
+                            } else if syncing {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("Fetching live institutional wire…")
+                                            .size(10.0)
+                                            .monospace()
+                                            .color(theme.amber()),
+                                    )
+                                    .wrap(),
+                                );
+                            } else if let Some(err) = news_error {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(err)
+                                            .size(10.0)
+                                            .monospace()
+                                            .color(theme.warn()),
+                                    )
+                                    .wrap(),
+                                );
+                                let retry_btn = egui::Button::new(
+                                    RichText::new("RETRY")
+                                        .size(9.5)
+                                        .strong()
+                                        .monospace()
+                                        .color(theme.on_amber()),
+                                )
+                                .fill(theme.amber())
+                                .corner_radius(CornerRadius::same(2));
+                                if ui.add(retry_btn).clicked() {
+                                    pick = Some(NewsPanelAction::Sync);
+                                }
+                            } else {
+                                let msg = if items.is_empty() {
+                                    "No headlines available yet. Click SYNC to refresh.".to_string()
+                                } else if filter.symbol_only && filter.query.is_empty() {
+                                    format!("No headlines matching {sym_base}. Switch to ALL NEWS.")
                                 } else {
-                                    "No headlines match active filter."
-                                })
-                                .size(10.0)
-                                .monospace()
-                                .color(theme.muted()),
-                            );
+                                    "No headlines match active filter.".to_string()
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(msg)
+                                            .size(10.0)
+                                            .monospace()
+                                            .color(theme.muted()),
+                                    )
+                                    .wrap(),
+                                );
+                            }
                         });
                         return;
                     }

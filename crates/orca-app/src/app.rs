@@ -80,7 +80,6 @@ impl OrcaApp {
         let initial_symbols: Vec<String> =
             PRIORITY_SYMBOLS.iter().map(|s| (*s).to_string()).collect();
         let mut chart_panel = OrcaChartPanel::new(&initial_symbol, &initial_tf, &theme);
-        chart_panel.enable_default_monitor_studies();
         chart_panel.load_sample_bars();
         let initial_summary = format!(
             "{initial_symbol} ({initial_tf}) · {} bars [SAMPLE]",
@@ -123,6 +122,7 @@ impl OrcaApp {
             runtime_error: None,
         };
 
+        app.sync_chart_indicators_from_db();
         app.push_log("INFO", "ORCA Enterprise native shell initialized");
         app
     }
@@ -297,7 +297,7 @@ impl OrcaApp {
                             }
                         };
                         self.chart_panel.attach_feed(feed);
-                        self.chart_panel.enable_default_monitor_studies();
+                        self.sync_chart_indicators_from_db();
                         self.monitor.poll_timers.reset();
                         self.push_log("INFO", "Authenticated with ORCA Enterprise");
                         self.start_realtime_and_catalog();
@@ -397,6 +397,9 @@ impl OrcaApp {
                         .on_orderbook_loaded(&symbol, &self.active_symbol, &payload);
                 }
                 CoreEvent::NewsLoaded(payload) => {
+                    if let Some(err) = payload.get("error").and_then(serde_json::Value::as_str) {
+                        self.push_log("WARN", format!("News wire fetch error: {err}"));
+                    }
                     self.monitor.on_news_loaded(&payload);
                 }
                 CoreEvent::CalendarLoaded(payload) => {
@@ -585,6 +588,15 @@ impl OrcaApp {
         });
     }
 
+    fn sync_chart_indicators_from_db(&mut self) {
+        let stored = self
+            .core
+            .db()
+            .load_symbol_indicators(&self.active_symbol)
+            .unwrap_or_default();
+        self.chart_panel.sync_indicators_from_stored(&stored);
+    }
+
     fn select_symbol(&mut self, symbol: String) {
         let clean = symbol.trim().to_ascii_uppercase();
         if clean.is_empty() {
@@ -595,6 +607,7 @@ impl OrcaApp {
         self.clear_cmd_hint();
         self.push_log("INFO", format!("Active instrument -> {clean}"));
         self.persist_last_chart_async();
+        self.sync_chart_indicators_from_db();
         self.fetch_active_candles();
 
         if self.auth.is_some() {
@@ -896,9 +909,15 @@ impl OrcaApp {
             if cancel.load(Ordering::SeqCst) {
                 return;
             }
-            let payload = match pia.get_news(Some(80), None, None, None, None).await {
-                Ok(val) => val,
-                Err(err) => serde_json::json!({ "error": err }),
+            let payload = match tokio::time::timeout(
+                Duration::from_secs(12),
+                pia.get_news(Some(40), None, None, None, None),
+            )
+            .await
+            {
+                Ok(Ok(val)) => val,
+                Ok(Err(err)) => serde_json::json!({ "error": err }),
+                Err(_) => serde_json::json!({ "error": "News request timed out (12s)" }),
             };
             if !cancel.load(Ordering::SeqCst) {
                 events.emit(CoreEvent::NewsLoaded(payload));
@@ -1034,6 +1053,7 @@ impl OrcaApp {
     }
 
     fn render_monitor_view(&mut self, ui: &mut egui::Ui) {
+        self.chart_panel.set_monitor_readonly(true);
         let actions = self.monitor.show(
             ui,
             &self.theme,
@@ -1043,6 +1063,7 @@ impl OrcaApp {
             &self.active_symbol,
             &self.active_tf,
             self.ws_connected,
+            self.auth.is_some(),
             self.tick_msg_count,
             self.last_candles_summary.as_deref(),
         );
@@ -1129,6 +1150,7 @@ impl OrcaApp {
     }
 
     fn render_alpha_view(&mut self, ui: &mut egui::Ui) {
+        self.chart_panel.set_monitor_readonly(false);
         let placeholder_reserve = 96.0;
         let chart_height = (ui.available_height() - placeholder_reserve).max(280.0);
         ui.allocate_ui(egui::vec2(ui.available_width(), chart_height), |ui| {
@@ -1608,6 +1630,7 @@ impl eframe::App for OrcaApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.drain_backend();
+        self.poll_f1_feeds();
         self.handle_global_shortcuts(&ctx);
 
         let mut pending_topbar_action = None;

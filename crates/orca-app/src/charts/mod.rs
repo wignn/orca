@@ -13,15 +13,17 @@ use std::sync::Arc;
 use chrono::{DateTime, TimeDelta, Utc};
 use egui_charts::{
     Chart, ChartBuilder,
-    config::{ChartConfig, DrawingToolType},
+    config::{ChartConfig, DrawingToolType, NavigationButtons},
     data::Datafeed,
     drawings::Drawing,
     model::{Bar, BarClock, ChartType, Marker, PriceLine, Timeframe},
-    studies::{CustomIndicator, EMA, Indicator, IndicatorFactory, InputValue, Volume},
+    studies::{CustomIndicator, Indicator, IndicatorFactory, InputValue, Volume},
     theme::Theme,
     widget::{ImageExportOptions, SeriesId},
 };
-use orca_core::market_ipc::MarketTick;
+#[cfg(test)]
+use egui_charts::studies::EMA;
+use orca_core::{db::StoredIndicator, market_ipc::MarketTick};
 use serde_json::{Value, json};
 
 use self::datafeed::OrcaDatafeed;
@@ -37,6 +39,8 @@ pub struct OrcaChartPanel {
     theme: OrcaTheme,
     using_sample_data: bool,
     feed_paused: bool,
+    monitor_readonly: bool,
+    pre_readonly_unlocked_ids: Vec<usize>,
 }
 
 impl OrcaChartPanel {
@@ -50,11 +54,11 @@ impl OrcaChartPanel {
         let parsed_tf = parse_timeframe(timeframe);
         let mut config = ChartConfig::default();
         config.show_volume = true;
-        config.show_ohlc_info = true;
+        config.show_ohlc_info = false;
         config.show_grid = true;
         config.show_right_axis = true;
         config.show_time_labels = true;
-        config.show_watermark = true;
+        config.show_watermark = false;
         config.show_countdown = true;
         let config = config.with_theme(&chart_theme);
 
@@ -70,20 +74,55 @@ impl OrcaChartPanel {
             builder = builder.with_feed(datafeed).with_initial_bars(300);
         }
 
-        builder.build()
+        let mut chart = builder.build();
+        chart.set_watermark(None);
+        chart
+    }
+
+    fn apply_view_mode(&mut self, readonly: bool) {
+        let cfg = self.chart.config_mut();
+        cfg.show_watermark = false;
+        cfg.show_quote_boxes = false;
+        cfg.show_plus_button = false;
+        if readonly {
+            cfg.show_ohlc_info = false;
+            cfg.show_scale_mode_buttons = false;
+            cfg.navigation_buttons = NavigationButtons::Never;
+            cfg.pane_buttons = NavigationButtons::Never;
+            cfg.show_realtime_btn = false;
+            cfg.show_symbol_labels = false;
+            cfg.show_indicator_labels = false;
+            cfg.show_indicator_last_val = false;
+            cfg.show_symbol_last_val = true;
+            cfg.show_countdown = true;
+        } else {
+            cfg.show_ohlc_info = true;
+            cfg.show_scale_mode_buttons = true;
+            cfg.navigation_buttons = NavigationButtons::OnHover;
+            cfg.pane_buttons = NavigationButtons::OnHover;
+            cfg.show_realtime_btn = true;
+            cfg.show_indicator_labels = true;
+            cfg.show_indicator_last_val = true;
+        }
+        self.chart.set_watermark(None);
+        self.chart.set_settings_buttons_visible(!readonly);
     }
 
     /// Creates a new [`OrcaChartPanel`] styled to `theme` for `symbol` and `timeframe`.
     pub fn new(symbol: &str, timeframe: &str, theme: &OrcaTheme) -> Self {
         let chart = Self::build_chart(symbol, timeframe, theme, None);
-        Self {
+        let mut panel = Self {
             chart,
             symbol: symbol.to_string(),
             timeframe: timeframe.to_string(),
             theme: theme.clone(),
             using_sample_data: false,
             feed_paused: false,
-        }
+            monitor_readonly: true,
+            pre_readonly_unlocked_ids: Vec::new(),
+        };
+        panel.apply_view_mode(true);
+        panel
     }
 
     /// Creates a new [`OrcaChartPanel`] connected to an async [`OrcaDatafeed`].
@@ -95,13 +134,58 @@ impl OrcaChartPanel {
         feed: Arc<OrcaDatafeed>,
     ) -> Self {
         let chart = Self::build_chart(symbol, timeframe, theme, Some(feed));
-        Self {
+        let mut panel = Self {
             chart,
             symbol: symbol.to_string(),
             timeframe: timeframe.to_string(),
             theme: theme.clone(),
             using_sample_data: false,
             feed_paused: false,
+            monitor_readonly: true,
+            pre_readonly_unlocked_ids: Vec::new(),
+        };
+        panel.apply_view_mode(true);
+        panel
+    }
+
+    /// Switches between read-only F1 Monitor view (clean plot, pan/zoom/crosshair only, locked drawings)
+    /// and interactive F2 Alpha view.
+    pub fn set_monitor_readonly(&mut self, readonly: bool) {
+        let prev = self.monitor_readonly;
+        self.monitor_readonly = readonly;
+        self.apply_view_mode(readonly);
+        if prev != readonly {
+            if readonly {
+                let unlocked: Vec<usize> = self
+                    .chart
+                    .drawings()
+                    .drawings
+                    .iter()
+                    .filter(|d| !d.locked)
+                    .map(|d| d.id)
+                    .collect();
+                self.pre_readonly_unlocked_ids = unlocked;
+                let dm = self.chart.drawings_mut();
+                dm.set_active_tool(None);
+                dm.set_eraser_mode(false);
+                dm.deselect();
+                for d in &mut dm.drawings {
+                    d.locked = true;
+                }
+            } else {
+                let to_restore = std::mem::take(&mut self.pre_readonly_unlocked_ids);
+                let dm = self.chart.drawings_mut();
+                for d in &mut dm.drawings {
+                    if to_restore.contains(&d.id) {
+                        d.locked = false;
+                    }
+                }
+            }
+        } else if readonly {
+            let dm = self.chart.drawings_mut();
+            dm.set_active_tool(None);
+            dm.set_eraser_mode(false);
+            dm.deselect();
         }
     }
 
@@ -134,6 +218,7 @@ impl OrcaChartPanel {
     }
 
     /// Attaches the default F1 Monitor studies: Volume histogram, EMA(20) amber, and EMA(50) cyan.
+    #[cfg(test)]
     pub fn enable_default_monitor_studies(&mut self) {
         self.chart.config_mut().show_volume = true;
         let factory = IndicatorFactory::new();
@@ -159,6 +244,86 @@ impl OrcaChartPanel {
             let ema50 = build_ema_indicator(&factory, 50, self.theme.s1());
             self.chart.add_indicator(ema50);
         }
+    }
+
+    /// Synchronizes non-volume studies from F2's persisted `indicators` rows for the active symbol.
+    pub fn sync_indicators_from_stored(&mut self, stored: &[StoredIndicator]) {
+        self.chart.config_mut().show_volume = true;
+        let factory = IndicatorFactory::new();
+        if !self.chart.indicators().any(|(_, s)| s.is_volume()) {
+            let chart_theme = to_egui_charts_theme(&self.theme);
+            let mut volume = factory
+                .create("Volume")
+                .unwrap_or_else(|| Box::new(Volume::default()));
+            volume.set_colors(vec![
+                chart_theme.chart.volume_up(),
+                chart_theme.chart.volume_down(),
+            ]);
+            self.chart.add_indicator(volume);
+        }
+
+        let existing_non_vol: Vec<SeriesId> = self
+            .chart
+            .indicators()
+            .filter(|(_, s)| !s.is_volume())
+            .map(|(id, _)| id)
+            .collect();
+        for id in existing_non_vol {
+            let _ = self.chart.remove_series(id);
+        }
+
+        let catalog = factory.list();
+        for item in stored.iter().filter(|ind| ind.visible) {
+            let trimmed = item.name.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("volume") {
+                continue;
+            }
+            let Some(canonical_name) = catalog
+                .iter()
+                .find(|name| name.eq_ignore_ascii_case(trimmed))
+                .cloned()
+            else {
+                continue;
+            };
+            let Some(mut study) = factory.create(&canonical_name) else {
+                continue;
+            };
+
+            if let Ok(params_val) = serde_json::from_str::<Value>(&item.calc_params_json) {
+                apply_stored_indicator_params(&mut *study, &params_val);
+            }
+            if let Some(styles_raw) = item.styles_json.as_deref() {
+                if let Ok(styles_val) = serde_json::from_str::<Value>(styles_raw) {
+                    if let Some(hex) = styles_val.get("color").and_then(Value::as_str) {
+                        if let Some(color) = parse_hex_color(hex) {
+                            study.set_colors(vec![color]);
+                        }
+                    }
+                }
+            }
+            self.chart.add_indicator(study);
+        }
+    }
+
+    /// Returns active non-volume studies as `(label, color)` badges for the panel header.
+    pub fn non_volume_study_badges(&self) -> Vec<(String, egui::Color32)> {
+        self.chart
+            .indicators()
+            .filter(|(_, s)| !s.is_volume())
+            .map(|(_, s)| {
+                let lbl = s
+                    .line_names()
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| s.name().to_string());
+                let col = s
+                    .colors()
+                    .first()
+                    .copied()
+                    .unwrap_or_else(|| self.theme.amber());
+                (lbl, col)
+            })
+            .collect()
     }
 
     /// Updates the displayed symbol and timeframe metadata.
@@ -324,14 +489,26 @@ impl OrcaChartPanel {
 
     /// Renders the interactive `egui-charts` widget in `ui` and drains pending chart events.
     pub fn show(&mut self, ui: &mut egui::Ui) {
+        if self.monitor_readonly {
+            let dm = self.chart.drawings_mut();
+            dm.set_active_tool(None);
+            dm.set_eraser_mode(false);
+            dm.deselect();
+            for d in &mut dm.drawings {
+                d.locked = true;
+            }
+        }
         let size = egui::vec2(
-            ui.available_width().max(240.0),
-            ui.available_height().max(260.0),
+            ui.available_width().max(1.0),
+            ui.available_height().max(1.0),
         );
         ui.allocate_ui(size, |ui| {
             self.chart.show(ui);
         });
         for _ in self.chart.drain_events() {}
+        if self.monitor_readonly {
+            let _ = self.chart.take_right_click();
+        }
     }
 
     /// Returns the currently loaded main-series bars (oldest first).
@@ -515,6 +692,82 @@ impl OrcaChartPanel {
 pub(crate) const THREE_MIN_SECS: NonZeroU64 = NonZeroU64::new(180).expect("180 is non-zero");
 pub(crate) const TWO_HOUR_SECS: NonZeroU64 = NonZeroU64::new(7_200).expect("7200 is non-zero");
 
+fn parse_hex_color(raw: &str) -> Option<egui::Color32> {
+    let hex = raw.trim().strip_prefix('#')?;
+    if hex.len() == 6 {
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        Some(egui::Color32::from_rgb(r, g, b))
+    } else if hex.len() == 8 {
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        let a = u8::from_str_radix(&hex[6..8], 16).ok()?;
+        Some(egui::Color32::from_rgba_unmultiplied(r, g, b, a))
+    } else {
+        None
+    }
+}
+
+fn coerce_input_value(template: &InputValue, raw: &Value) -> Option<InputValue> {
+    match template {
+        InputValue::Length(_) => raw
+            .as_u64()
+            .or_else(|| raw.as_f64().filter(|f| *f >= 0.0).map(|f| f as u64))
+            .map(|n| InputValue::Length(n as usize)),
+        InputValue::Integer(_) => raw
+            .as_i64()
+            .or_else(|| raw.as_f64().map(|f| f as i64))
+            .map(|n| InputValue::Integer(n as i32)),
+        InputValue::Number(_) => raw
+            .as_f64()
+            .filter(|f| f.is_finite())
+            .map(InputValue::Number),
+        InputValue::Toggle(_) => raw.as_bool().map(InputValue::Toggle),
+        InputValue::Text(_) => raw.as_str().map(|s| InputValue::Text(s.to_string())),
+        _ => None,
+    }
+}
+
+fn apply_stored_indicator_params(study: &mut dyn Indicator, params_val: &Value) {
+    let existing: Vec<(String, InputValue)> = study
+        .inputs()
+        .iter()
+        .map(|inp| (inp.id.to_string(), inp.value.clone()))
+        .collect();
+
+    match params_val {
+        Value::Array(arr) => {
+            let numeric_slots: Vec<(String, InputValue)> = existing
+                .into_iter()
+                .filter(|(_, val)| {
+                    matches!(
+                        val,
+                        InputValue::Length(_) | InputValue::Integer(_) | InputValue::Number(_)
+                    )
+                })
+                .collect();
+            for ((id, tpl), val) in numeric_slots.into_iter().zip(arr.iter()) {
+                if let Some(coerced) = coerce_input_value(&tpl, val) {
+                    let _ = study.set_input(&id, coerced);
+                }
+            }
+        }
+        Value::Object(map) => {
+            for (id, tpl) in existing {
+                if let Some(val) = map.get(&id) {
+                    if let Some(coerced) = coerce_input_value(&tpl, val) {
+                        let _ = study.set_input(&id, coerced);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
 fn build_ema_indicator(
     factory: &IndicatorFactory,
     period: usize,
@@ -528,6 +781,7 @@ fn build_ema_indicator(
     ema
 }
 
+#[cfg(test)]
 fn has_ema_period(chart: &Chart, period: usize) -> bool {
     chart
         .indicators()
@@ -1113,5 +1367,75 @@ mod tests {
 
         panel.set_markers(vec![Marker::new(bar_time)]);
         panel.set_price_lines(vec![PriceLine::new(95_500.0, theme.amber())]);
+    }
+
+    #[test]
+    fn monitor_readonly_mode_disables_watermark_and_overlays_and_locks_drawings() {
+        let theme = OrcaTheme::default();
+        let mut panel = OrcaChartPanel::new("BTCUSDT_PERP", "5", &theme);
+        panel.load_sample_bars();
+        assert!(!panel.chart().config().show_watermark);
+        assert!(!panel.chart().config().show_ohlc_info);
+        assert!(!panel.chart().config().show_realtime_btn);
+        assert_eq!(
+            panel.chart().config().navigation_buttons,
+            NavigationButtons::Never
+        );
+
+        let bar_time = panel.bars().last().expect("sample bars").time;
+        panel.set_monitor_readonly(false);
+        assert!(panel.chart().config().show_ohlc_info);
+        assert_eq!(
+            panel.chart().config().navigation_buttons,
+            NavigationButtons::OnHover
+        );
+
+        panel
+            .create_drawing(DrawingToolType::HorizontalLine, &[(bar_time, 95_000.0)])
+            .expect("create_drawing");
+        panel.set_drawing_tool(Some(DrawingToolType::TrendLine));
+        assert!(!panel.chart().drawings().drawings[0].locked);
+
+        panel.set_monitor_readonly(true);
+        assert!(panel.active_drawing_tool().is_none());
+        assert!(panel.chart().drawings().drawings[0].locked);
+
+        panel.set_monitor_readonly(false);
+        assert!(!panel.chart().drawings().drawings[0].locked);
+    }
+
+    #[test]
+    fn sync_indicators_from_stored_loads_visible_f2_studies_and_clears_when_empty() {
+        let theme = OrcaTheme::default();
+        let mut panel = OrcaChartPanel::new("BTCUSDT_PERP", "5", &theme);
+        assert!(panel.non_volume_study_badges().is_empty());
+
+        let stored = vec![
+            StoredIndicator {
+                id: "ind-ema".to_string(),
+                symbol: "BTCUSDT_PERP".to_string(),
+                name: "EMA".to_string(),
+                pane_id: "main".to_string(),
+                calc_params_json: "[21]".to_string(),
+                visible: true,
+                styles_json: Some(r##"{"color":"#ffaa00"}"##.to_string()),
+            },
+            StoredIndicator {
+                id: "ind-hidden".to_string(),
+                symbol: "BTCUSDT_PERP".to_string(),
+                name: "RSI".to_string(),
+                pane_id: "sub".to_string(),
+                calc_params_json: "[14]".to_string(),
+                visible: false,
+                styles_json: None,
+            },
+        ];
+        panel.sync_indicators_from_stored(&stored);
+        let badges = panel.non_volume_study_badges();
+        assert_eq!(badges.len(), 1);
+        assert_eq!(badges[0].0, "EMA(21)");
+
+        panel.sync_indicators_from_stored(&[]);
+        assert!(panel.non_volume_study_badges().is_empty());
     }
 }
