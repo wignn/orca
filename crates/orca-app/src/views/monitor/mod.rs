@@ -3,6 +3,7 @@ pub mod heatmap;
 pub mod models;
 pub mod orderbook;
 pub mod pulse;
+pub mod thumbs;
 pub mod watchlist;
 
 use std::collections::{HashMap, VecDeque};
@@ -30,6 +31,7 @@ use self::models::{
 };
 use self::orderbook::{render_orderbook_panel, render_trade_tape_panel};
 use self::pulse::{push_tick_pulse_point, render_tick_pulse_panel, TickPulsePoint};
+use self::thumbs::NewsThumbCache;
 use self::watchlist::{
     render_market_breadth_panel, render_market_movers_panel, render_watchlist_panel,
     WatchlistPanelAction, WatchlistTab,
@@ -56,6 +58,7 @@ pub enum MonitorAction {
     DetachChart { symbol: String, timeframe: String },
     OpenUniverse,
     OpenHeatmap,
+    FetchNewsThumbnails(Vec<String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -243,6 +246,7 @@ pub struct MonitorState {
     pub news: Vec<NewsWireItem>,
     pub news_filter: NewsPanelFilter,
     pub news_syncing: bool,
+    pub news_thumbs: NewsThumbCache,
     pub calendar: Vec<MacroCalendarItem>,
     pub calendar_filter: CalendarPanelFilter,
     pub us_liquidity: Option<UsLiquidityView>,
@@ -268,6 +272,7 @@ impl MonitorState {
             news: Vec::new(),
             news_filter: NewsPanelFilter::default(),
             news_syncing: false,
+            news_thumbs: NewsThumbCache::new(),
             calendar: Vec::new(),
             calendar_filter: CalendarPanelFilter::default(),
             us_liquidity: None,
@@ -425,6 +430,7 @@ impl MonitorState {
     ) -> Vec<MonitorAction> {
         let mut actions = Vec::new();
         let now_ms = Utc::now().timestamp_millis();
+        self.news_thumbs.poll_uploads(ui.ctx());
 
         egui::ScrollArea::both()
             .id_salt("f1_monitor_workspace_scroll")
@@ -473,16 +479,21 @@ impl MonitorState {
                         &mut actions,
                     );
 
-                    if let Some(news_action) = render_news_wire_panel(
+                    let (news_action, missing_thumbs) = render_news_wire_panel(
                         ui,
                         theme,
                         &self.news,
                         active_symbol,
                         &mut self.news_filter,
                         self.news_syncing,
+                        &mut self.news_thumbs,
                         grid.col_widths[3],
                         grid.row1_h,
-                    ) {
+                    );
+                    if !missing_thumbs.is_empty() {
+                        actions.push(MonitorAction::FetchNewsThumbnails(missing_thumbs));
+                    }
+                    if let Some(news_action) = news_action {
                         match news_action {
                             NewsPanelAction::Sync => {
                                 self.news_syncing = true;

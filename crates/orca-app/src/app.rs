@@ -1052,6 +1052,7 @@ impl OrcaApp {
                 MonitorAction::SelectTimeframe(tf) => self.select_timeframe(tf),
                 MonitorAction::RefreshNews => {
                     self.monitor.news_syncing = true;
+                    self.monitor.news_thumbs.clear_failed();
                     self.monitor.poll_timers.mark_news_dispatched(Instant::now());
                     self.spawn_news_fetch();
                 }
@@ -1083,6 +1084,45 @@ impl OrcaApp {
                 }
                 MonitorAction::OpenHeatmap => {
                     self.set_active_view(ViewId::Heatmap);
+                }
+                MonitorAction::FetchNewsThumbnails(urls) => {
+                    for url in urls {
+                        let tx = self.monitor.news_thumbs.sender();
+                        let cancel = self.core.cancel_flag();
+                        let repaint = Arc::clone(&self.repaint);
+                        self.core.spawn(async move {
+                            if cancel.load(Ordering::SeqCst) {
+                                return;
+                            }
+                            let outcome =
+                                match orca_core::news_reader::fetch_image_bytes(&url).await {
+                                    Ok(bytes) => {
+                                        if cancel.load(Ordering::SeqCst) {
+                                            return;
+                                        }
+                                        match tokio::task::spawn_blocking(move || {
+                                            crate::views::monitor::thumbs::decode_cover_thumbnail(
+                                                &bytes,
+                                                crate::views::monitor::thumbs::THUMB_DECODE_W,
+                                                crate::views::monitor::thumbs::THUMB_DECODE_H,
+                                            )
+                                        })
+                                        .await
+                                        {
+                                            Ok(res) => res,
+                                            Err(err) => {
+                                                Err(format!("Thumbnail decode task failed: {err}"))
+                                            }
+                                        }
+                                    }
+                                    Err(err) => Err(err),
+                                };
+                            if !cancel.load(Ordering::SeqCst) {
+                                let _ = tx.send((url, outcome));
+                                repaint();
+                            }
+                        });
+                    }
                 }
             }
         }

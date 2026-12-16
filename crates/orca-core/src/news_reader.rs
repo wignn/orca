@@ -8,10 +8,21 @@ use url::{form_urlencoded, Url};
 
 const LOCALE_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 const MAX_ARTICLE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_IMAGE_BYTES: usize = 3 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 
 static LOCALE_CACHE: LazyLock<Mutex<Option<(DetectedLocale, Instant)>>> =
     LazyLock::new(|| Mutex::new(None));
+static IMAGE_HTTP_CLIENT: LazyLock<Result<reqwest::Client, String>> = LazyLock::new(|| {
+    crate::tls::initialize();
+    reqwest::Client::builder()
+        .use_rustls_tls()
+        .timeout(Duration::from_secs(8))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("ORCA-Enterprise/2.0 (ImageLoader)")
+        .build()
+        .map_err(|e| e.to_string())
+});
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -762,6 +773,31 @@ pub fn extract_readable_article(html: &str) -> (Option<String>, Option<String>, 
     (title, description, content)
 }
 
+async fn resolve_redirect_url(
+    current_url: &Url,
+    response: &reqwest::Response,
+) -> Result<Option<Url>, String> {
+    if !matches!(
+        response.status(),
+        StatusCode::MOVED_PERMANENTLY
+            | StatusCode::FOUND
+            | StatusCode::SEE_OTHER
+            | StatusCode::TEMPORARY_REDIRECT
+            | StatusCode::PERMANENT_REDIRECT
+    ) {
+        return Ok(None);
+    }
+    let loc = response
+        .headers()
+        .get(LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| "Redirect missing Location header".to_string())?;
+    let next = current_url
+        .join(loc)
+        .map_err(|e| format!("Invalid redirect target: {e}"))?;
+    Ok(Some(validate_safe_url(next.as_str()).await?))
+}
+
 pub async fn news_fetch_article(url: String) -> Result<FetchedArticle, String> {
     let mut current_url = validate_safe_url(&url).await?;
     crate::tls::initialize();
@@ -785,26 +821,11 @@ pub async fn news_fetch_article(url: String) -> Result<FetchedArticle, String> {
             .await
             .map_err(|e| format!("Failed to reach article source: {e}"))?;
 
-        let status = response.status();
-        if matches!(
-            status,
-            StatusCode::MOVED_PERMANENTLY
-                | StatusCode::FOUND
-                | StatusCode::SEE_OTHER
-                | StatusCode::TEMPORARY_REDIRECT
-                | StatusCode::PERMANENT_REDIRECT
-        ) {
-            let loc = response
-                .headers()
-                .get(LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .ok_or_else(|| "Redirect missing Location header".to_string())?;
-            let next = current_url
-                .join(loc)
-                .map_err(|e| format!("Invalid redirect target: {e}"))?;
-            current_url = validate_safe_url(next.as_str()).await?;
+        if let Some(next) = resolve_redirect_url(&current_url, &response).await? {
+            current_url = next;
             continue;
         }
+        let status = response.status();
 
         if matches!(
             status,
@@ -885,6 +906,53 @@ pub async fn news_fetch_article(url: String) -> Result<FetchedArticle, String> {
         content: None,
         description: None,
     })
+}
+
+pub async fn fetch_image_bytes(raw_url: &str) -> Result<Vec<u8>, String> {
+    let mut current_url = validate_safe_url(raw_url).await?;
+    let client = IMAGE_HTTP_CLIENT.as_ref().map_err(Clone::clone)?;
+
+    for _hop in 0..=MAX_REDIRECTS {
+        let mut response = client
+            .get(current_url.clone())
+            .header(
+                ACCEPT,
+                "image/webp,image/png,image/jpeg,image/gif,*/*;q=0.8",
+            )
+            .send()
+            .await
+            .map_err(|e| format!("Failed to reach image source: {e}"))?;
+
+        if let Some(next_url) = resolve_redirect_url(&current_url, &response).await? {
+            current_url = next_url;
+            continue;
+        }
+
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("Image source returned HTTP {}", status.as_u16()));
+        }
+
+        if let Some(len) = response.content_length() {
+            if len > MAX_IMAGE_BYTES as u64 {
+                return Err(format!("Image exceeds {MAX_IMAGE_BYTES} byte limit"));
+            }
+        }
+
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+            if bytes.len().saturating_add(chunk.len()) > MAX_IMAGE_BYTES {
+                return Err(format!("Image exceeds {MAX_IMAGE_BYTES} byte limit"));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if bytes.is_empty() {
+            return Err("Image response body was empty".to_string());
+        }
+        return Ok(bytes);
+    }
+
+    Err("Too many redirects while loading image".to_string())
 }
 
 #[cfg(test)]
@@ -978,5 +1046,24 @@ mod tests {
         assert!(!body.contains("Home Menu Navigation"));
         assert!(!body.contains("Subscribe to our newsletter"));
         assert!(!body.contains("All Rights Reserved"));
+    }
+
+    #[tokio::test]
+    async fn fetch_image_bytes_rejects_local_and_non_http_urls() {
+        for bad in [
+            "",
+            "file:///etc/passwd",
+            "ftp://example.com/a.png",
+            "http://127.0.0.1/a.png",
+            "http://localhost/a.png",
+            "https://169.254.169.254/latest/a.png",
+            "http://192.168.1.10/a.png",
+            "https://service.internal/a.png",
+        ] {
+            let err = fetch_image_bytes(bad)
+                .await
+                .expect_err("expected unsafe or non-http url rejection");
+            assert!(!err.is_empty());
+        }
     }
 }

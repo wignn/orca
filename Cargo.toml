@@ -26,6 +26,7 @@ tradingview-rs = { git = "https://github.com/vnquants/tradingview-rs.git", rev =
 egui = "0.37"
 eframe = "0.37"
 egui-charts = { git = "https://github.com/userFRM/egui-charts", branch = "main" }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 
 [profile.dev.package."*"]
 debug = false

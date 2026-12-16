@@ -9,6 +9,7 @@ use super::models::{
     NewsWireItem, UsLiquidityView,
 };
 use super::render_monitor_panel;
+use super::thumbs::NewsThumbCache;
 use crate::theme::OrcaTheme;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,8 +72,13 @@ fn format_news_ts(ts_secs: Option<i64>) -> String {
         .unwrap_or_else(|| "Time unavailable".to_string())
 }
 
-fn draw_news_fallback_thumb(ui: &mut egui::Ui, theme: &OrcaTheme, source: &str) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(56.0, 40.0), Sense::hover());
+fn draw_news_fallback_thumb(
+    ui: &mut egui::Ui,
+    theme: &OrcaTheme,
+    source: &str,
+    thumb_size: egui::Vec2,
+) {
+    let (rect, _) = ui.allocate_exact_size(thumb_size, Sense::hover());
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(2), theme.bar_2());
     p.rect_stroke(
@@ -81,10 +87,11 @@ fn draw_news_fallback_thumb(ui: &mut egui::Ui, theme: &OrcaTheme, source: &str) 
         Stroke::new(1.0, theme.line()),
         egui::StrokeKind::Inside,
     );
+    let chart_h = (rect.height() - 20.0).max(12.0);
     let to_pt = |x: f32, y: f32| {
         Pos2::new(
-            rect.left() + 6.0 + (x / 26.0) * (rect.width() - 12.0),
-            rect.top() + 5.0 + (y / 18.0) * 18.0,
+            rect.left() + 8.0 + (x / 26.0) * (rect.width() - 16.0).max(8.0),
+            rect.top() + 6.0 + (y / 18.0) * chart_h,
         )
     };
     p.add(egui::Shape::line(
@@ -107,6 +114,32 @@ fn draw_news_fallback_thumb(ui: &mut egui::Ui, theme: &OrcaTheme, source: &str) 
     );
 }
 
+fn draw_news_thumb(
+    ui: &mut egui::Ui,
+    theme: &OrcaTheme,
+    tex: Option<&egui::TextureHandle>,
+    source: &str,
+    thumb_size: egui::Vec2,
+) {
+    if let Some(tex) = tex {
+        let (rect, _) = ui.allocate_exact_size(thumb_size, Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(2), theme.bar_2());
+        egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), thumb_size))
+            .fit_to_exact_size(thumb_size)
+            .corner_radius(CornerRadius::same(2))
+            .paint_at(ui, rect);
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(2),
+            Stroke::new(1.0, theme.line()),
+            egui::StrokeKind::Inside,
+        );
+    } else {
+        draw_news_fallback_thumb(ui, theme, source, thumb_size);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_news_wire_panel(
     ui: &mut egui::Ui,
@@ -115,13 +148,20 @@ pub fn render_news_wire_panel(
     active_symbol: &str,
     filter: &mut NewsPanelFilter,
     syncing: bool,
+    thumbs: &mut NewsThumbCache,
     width: f32,
     height: f32,
-) -> Option<NewsPanelAction> {
+) -> (Option<NewsPanelAction>, Vec<String>) {
     let filtered = filtered_news_for_panel(items, active_symbol, filter);
     let (sym_base, _) = split_symbol_label(active_symbol);
+    let thumb_size = if width >= 260.0 {
+        egui::vec2(84.0, 58.0)
+    } else {
+        egui::vec2(64.0, 44.0)
+    };
+    let mut panel_ctx = (filter, thumbs);
 
-    let (hdr_act, body_act) = render_monitor_panel(
+    let (hdr_act, (body_act, to_fetch)) = render_monitor_panel(
         ui,
         theme,
         width,
@@ -130,7 +170,7 @@ pub fn render_news_wire_panel(
         false,
         false,
         24.0,
-        filter,
+        &mut panel_ctx,
         |ui, _| {
             let mut act = None;
             ui.label(
@@ -163,8 +203,9 @@ pub fn render_news_wire_panel(
             });
             act
         },
-        |ui, filter, body_h| {
+        |ui, (filter, thumbs), body_h| {
             let mut pick = None;
+            let mut missing_urls: Vec<&str> = Vec::new();
             let body_w = ui.available_width().max(180.0);
 
             // Context toggle strip (ALL NEWS | SYMBOL) matching .news-context-filter
@@ -251,7 +292,16 @@ pub fn render_news_wire_panel(
                             .show(ui, |ui| {
                                 ui.horizontal_top(|ui| {
                                     ui.spacing_mut().item_spacing.x = 8.0;
-                                    draw_news_fallback_thumb(ui, theme, &item.source);
+                                    let tex = item
+                                        .media_url
+                                        .as_deref()
+                                        .and_then(|url| thumbs.texture_for(url));
+                                    if tex.is_none() {
+                                        if let Some(url) = item.media_url.as_deref() {
+                                            missing_urls.push(url);
+                                        }
+                                    }
+                                    draw_news_thumb(ui, theme, tex, &item.source, thumb_size);
                                     ui.vertical(|ui| {
                                         ui.spacing_mut().item_spacing.y = 2.0;
                                         ui.horizontal_wrapped(|ui| {
@@ -325,11 +375,12 @@ pub fn render_news_wire_panel(
                         }
                     }
                 });
-            pick
+            let to_fetch = thumbs.request_missing(missing_urls);
+            (pick, to_fetch)
         },
     );
 
-    body_act.or(hdr_act)
+    (body_act.or(hdr_act), to_fetch)
 }
 
 pub fn render_macro_calendar_panel(

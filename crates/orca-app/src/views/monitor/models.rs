@@ -957,8 +957,24 @@ pub fn decode_news_items(payload: &Value) -> Vec<NewsWireItem> {
         let source = json_first_str(&item, &["source_name", "source"])
             .unwrap_or_else(|| "Unknown source".to_string());
         let url = json_first_str(&item, &["url", "original_url"]).unwrap_or_default();
-        let media_url =
-            json_first_str(&item, &["media_url", "image", "image_url", "thumbnail"]);
+        let media_url = json_first_str(
+            &item,
+            &[
+                "media_url",
+                "image_url",
+                "imageUrl",
+                "image",
+                "thumbnail",
+                "urlToImage",
+            ],
+        )
+        .map(|u| {
+            if let Some(rest) = u.strip_prefix("//") {
+                format!("https://{rest}")
+            } else {
+                u
+            }
+        });
 
         let published_at = item
             .get("published_at")
@@ -1972,5 +1988,42 @@ mod tests {
         let items = decode_calendar_items(&cal_payload)
             .expect("multibyte utf8 malformed timestamps should not panic");
         assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn decode_news_items_normalizes_media_fields_and_protocol_relative_urls() {
+        let payload = json!({
+            "items": [
+                {
+                    "id": "n-1",
+                    "title": "CamelCase URL",
+                    "imageUrl": "//cdn.example.com/pic.jpg"
+                },
+                {
+                    "id": "n-2",
+                    "title": "UrlToImage field",
+                    "urlToImage": "//cdn.example.com/pic2.jpg"
+                },
+                {
+                    "id": "n-3",
+                    "title": "Standard field",
+                    "media_url": "https://cdn.example.com/pic3.png"
+                }
+            ]
+        });
+        let items = decode_news_items(&payload);
+        assert_eq!(items.len(), 3);
+        assert_eq!(
+            items[0].media_url.as_deref(),
+            Some("https://cdn.example.com/pic.jpg")
+        );
+        assert_eq!(
+            items[1].media_url.as_deref(),
+            Some("https://cdn.example.com/pic2.jpg")
+        );
+        assert_eq!(
+            items[2].media_url.as_deref(),
+            Some("https://cdn.example.com/pic3.png")
+        );
     }
 }
