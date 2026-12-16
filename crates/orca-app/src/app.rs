@@ -11,6 +11,7 @@ use orca_core::{
     private_analytics, CoreEvent, CoreServices, RepaintHook,
 };
 
+use crate::charts::OrcaChartPanel;
 use crate::shell::{
     command_bar_id, format_price, parse_command_with_symbols, render_command_bar, render_fkeys,
     render_status_line, render_tick_ticker_bar, render_world_clocks, CommandAction, StatusAction,
@@ -46,6 +47,8 @@ pub struct OrcaApp {
     show_universe_modal: bool,
     show_auth_modal: bool,
     universe_filter: String,
+    pub offline_preview: bool,
+    pub chart_panel: OrcaChartPanel,
     last_candles_summary: Option<String>,
     ws_notice: Option<String>,
     runtime_error: Option<String>,
@@ -69,6 +72,12 @@ impl OrcaApp {
         let (initial_symbol, initial_tf) = load_last_chart_from_db(&core);
         let initial_symbols: Vec<String> =
             PRIORITY_SYMBOLS.iter().map(|s| (*s).to_string()).collect();
+        let mut chart_panel = OrcaChartPanel::new(&initial_symbol, &initial_tf, &theme);
+        chart_panel.load_sample_bars();
+        let initial_summary = format!(
+            "{initial_symbol} ({initial_tf}) · {} bars [SAMPLE]",
+            chart_panel.bars().len()
+        );
 
         let mut app = Self {
             core,
@@ -95,7 +104,9 @@ impl OrcaApp {
             show_universe_modal: false,
             show_auth_modal: false,
             universe_filter: String::new(),
-            last_candles_summary: None,
+            offline_preview: false,
+            chart_panel,
+            last_candles_summary: Some(initial_summary),
             ws_notice: None,
             runtime_error: None,
         };
@@ -206,17 +217,20 @@ impl OrcaApp {
                     let signed_in = profile.is_some();
                     self.auth = profile;
                     if signed_in {
+                        self.offline_preview = false;
                         self.show_auth_modal = false;
                         self.ws_notice = None;
                         self.runtime_error = None;
                         self.push_log("INFO", "Authenticated with ORCA Enterprise");
                         self.start_realtime_and_catalog();
+                        self.fetch_active_candles();
                     } else {
                         self.ws_connected = false;
                         self.realtime_started = false;
                         self.research_enabled = false;
                         self.ws_notice = None;
                         self.runtime_error = None;
+                        self.reset_to_sample_bars("SAMPLE");
                         self.push_log("INFO", "Signed out of ORCA Enterprise");
                     }
                 }
@@ -245,10 +259,19 @@ impl OrcaApp {
                     bars,
                     source,
                 } => {
-                    self.last_candles_summary = Some(format!(
-                        "{symbol} ({timeframe}) · {} bars [{source}]",
-                        bars.len()
-                    ));
+                    if symbol.eq_ignore_ascii_case(&self.active_symbol)
+                        && timeframe == self.active_tf
+                    {
+                        self.chart_panel.set_bars(&bars);
+                        let loaded_count = self.chart_panel.bars().len();
+                        if loaded_count == 0 {
+                            self.reset_to_sample_bars("SAMPLE FALLBACK");
+                        } else {
+                            self.last_candles_summary = Some(format!(
+                                "{symbol} ({timeframe}) · {loaded_count} bars [{source}]"
+                            ));
+                        }
+                    }
                     self.push_log(
                         "INFO",
                         format!("Loaded {} bars for {symbol} tf={timeframe} ({source})", bars.len()),
@@ -256,6 +279,7 @@ impl OrcaApp {
                 }
                 CoreEvent::SymbolsLoaded(syms) => {
                     let count = syms.len();
+                    let previous_symbol = self.active_symbol.clone();
                     self.symbols = syms;
                     if (self.active_symbol.is_empty()
                         || !self.symbols.iter().any(|s| s == &self.active_symbol))
@@ -269,6 +293,9 @@ impl OrcaApp {
                         } else {
                             self.active_symbol = self.symbols[0].clone();
                         }
+                    }
+                    if self.active_symbol != previous_symbol {
+                        self.fetch_active_candles();
                     }
                     self.push_log("INFO", format!("Loaded {count} instruments from PIA catalog"));
                 }
@@ -295,6 +322,9 @@ impl OrcaApp {
         let drained_ticks = self.core.ticks().drain();
         if !drained_ticks.is_empty() {
             for tick in drained_ticks {
+                if tick.s.eq_ignore_ascii_case(&self.active_symbol) {
+                    self.chart_panel.apply_tick(&tick);
+                }
                 self.ticks.insert(tick.s.clone(), tick);
                 self.tick_msg_count = self.tick_msg_count.saturating_add(1);
             }
@@ -376,6 +406,59 @@ impl OrcaApp {
         self.cmd_hint_until = None;
     }
 
+    fn reset_to_sample_bars(&mut self, tag: &str) {
+        self.chart_panel.load_sample_bars();
+        self.last_candles_summary = Some(format!(
+            "{} ({}) · {} bars [{tag}]",
+            self.active_symbol,
+            self.active_tf,
+            self.chart_panel.bars().len()
+        ));
+    }
+
+    fn fetch_active_candles(&mut self) {
+        self.chart_panel
+            .set_symbol_and_timeframe(&self.active_symbol, &self.active_tf);
+        self.reset_to_sample_bars("SAMPLE");
+        if self.auth.is_none() {
+            return;
+        }
+
+        let symbol = self.active_symbol.clone();
+        let tf = self.active_tf.clone();
+        self.last_candles_summary = Some(format!("{symbol} ({tf}) · Loading…"));
+        let core = Arc::clone(&self.core);
+        self.core.runtime().spawn(async move {
+            match core
+                .pia()
+                .get_candles_with_fallback(&symbol, &tf, Some(300), None)
+                .await
+            {
+                Ok(payload) => {
+                    let rows = orca_core::market_ipc::candle_rows(&payload)
+                        .map(|s| s.to_vec())
+                        .unwrap_or_default();
+                    let source = payload
+                        .get("source")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("PIA")
+                        .to_string();
+                    core.emit(CoreEvent::CandlesLoaded {
+                        symbol,
+                        timeframe: tf,
+                        bars: rows,
+                        source,
+                    });
+                }
+                Err(err) => {
+                    core.emit(CoreEvent::Error(format!(
+                        "Candle load failed for {symbol} ({tf}): {err}"
+                    )));
+                }
+            }
+        });
+    }
+
     fn select_symbol(&mut self, symbol: String) {
         let clean = symbol.trim().to_ascii_uppercase();
         if clean.is_empty() {
@@ -385,6 +468,7 @@ impl OrcaApp {
         self.clear_cmd_hint();
         self.push_log("INFO", format!("Active instrument -> {clean}"));
         self.persist_last_chart_async();
+        self.fetch_active_candles();
 
         if self.auth.is_some() {
             let core = Arc::clone(&self.core);
@@ -402,6 +486,7 @@ impl OrcaApp {
         self.set_cmd_hint(format!("TF: {tf}"));
         self.push_log("INFO", format!("Timeframe -> {tf}"));
         self.persist_last_chart_async();
+        self.fetch_active_candles();
     }
 
     fn persist_last_chart_async(&self) {
@@ -426,6 +511,7 @@ impl OrcaApp {
 
     fn apply_theme_and_persist(&mut self, ctx: &egui::Context) {
         self.theme.apply_to_egui(ctx);
+        self.chart_panel.set_theme(&self.theme);
         self.persist_theme_async();
     }
 
@@ -513,6 +599,22 @@ impl OrcaApp {
                                 self.trigger_google_login();
                             }
 
+                            let preview_btn = egui::Button::new(
+                                RichText::new("PREVIEW OFFLINE CHART (SAMPLE DATA)")
+                                    .size(11.5)
+                                    .monospace()
+                                    .color(self.theme.text_2()),
+                            )
+                            .fill(self.theme.bar())
+                            .stroke(Stroke::new(1.0, self.theme.line()))
+                            .min_size(egui::vec2(220.0, 28.0))
+                            .corner_radius(CornerRadius::same(3));
+
+                            if ui.add(preview_btn).clicked() {
+                                self.offline_preview = true;
+                                self.fetch_active_candles();
+                            }
+
                             if let Some(err) = &self.auth_error {
                                 ui.label(
                                     RichText::new(err)
@@ -574,7 +676,7 @@ impl OrcaApp {
             });
     }
 
-    /// Cleanly isolated chart workspace slot ready for Task 8 (`OrcaChartPanel`).
+    /// Isolated chart workspace slot rendering the interactive `egui-charts` widget.
     fn render_chart_slot(&mut self, ui: &mut egui::Ui, workspace_label: &str) {
         Frame::NONE
             .fill(self.theme.panel())
@@ -582,13 +684,25 @@ impl OrcaApp {
             .corner_radius(CornerRadius::same(3))
             .inner_margin(Margin::same(10))
             .show(ui, |ui| {
+                let status_badge = if self.chart_panel.is_sample_data() {
+                    "SAMPLE · egui-charts"
+                } else if self.ws_connected {
+                    "LIVE · egui-charts"
+                } else {
+                    "HISTORY · egui-charts"
+                };
                 self.render_panel_header(
                     ui,
                     "CHART",
-                    &format!("{} · {} ({})", workspace_label, self.active_symbol, self.active_tf),
-                    Some("egui-charts slot (M0 Task 8)"),
+                    &format!(
+                        "{} · {} ({})",
+                        workspace_label,
+                        self.chart_panel.symbol(),
+                        self.chart_panel.timeframe()
+                    ),
+                    Some(status_badge),
                 );
-                ui.add_space(8.0);
+                ui.add_space(6.0);
 
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -617,8 +731,8 @@ impl OrcaApp {
                         }
                     }
 
-                    if let Some(tick) = self.ticks.get(&self.active_symbol) {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if let Some(tick) = self.ticks.get(&self.active_symbol) {
                             let color = if tick.d > 0 {
                                 self.theme.up()
                             } else if tick.d < 0 {
@@ -633,39 +747,20 @@ impl OrcaApp {
                                     .monospace()
                                     .color(color),
                             );
-                        });
-                    }
+                        }
+                        if let Some(summary) = &self.last_candles_summary {
+                            ui.label(
+                                RichText::new(summary)
+                                    .size(10.5)
+                                    .monospace()
+                                    .color(self.theme.muted()),
+                            );
+                        }
+                    });
                 });
 
-                ui.add_space(12.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "Active Symbol: {}  |  Resolution: {}  |  Feed: {}",
-                            self.active_symbol,
-                            self.active_tf,
-                            if self.ws_connected { "LIVE" } else { "STANDBY" }
-                        ))
-                        .size(12.0)
-                        .monospace()
-                        .color(self.theme.text_2()),
-                    );
-                    if let Some(summary) = &self.last_candles_summary {
-                        ui.label(
-                            RichText::new(summary)
-                                .size(11.0)
-                                .monospace()
-                                .color(self.theme.muted()),
-                        );
-                    }
-                    ui.label(
-                        RichText::new(
-                            "Candlestick, EMA20/50, and overlay painter mount here in Task 8.",
-                        )
-                        .size(11.0)
-                        .color(self.theme.muted()),
-                    );
-                });
+                ui.add_space(6.0);
+                self.chart_panel.show(ui);
             });
     }
 
@@ -774,7 +869,11 @@ impl OrcaApp {
     }
 
     fn render_alpha_view(&mut self, ui: &mut egui::Ui) {
-        self.render_chart_slot(ui, "ORCA ALPHA");
+        let placeholder_reserve = 96.0;
+        let chart_height = (ui.available_height() - placeholder_reserve).max(280.0);
+        ui.allocate_ui(egui::vec2(ui.available_width(), chart_height), |ui| {
+            self.render_chart_slot(ui, "ORCA ALPHA");
+        });
         ui.add_space(8.0);
         self.render_placeholder_card(
             ui,
@@ -1066,7 +1165,7 @@ impl OrcaApp {
     }
 
     fn render_active_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if self.auth.is_none() {
+        if self.auth.is_none() && !self.offline_preview {
             self.render_sign_in_view(ui);
             return;
         }
@@ -1241,6 +1340,7 @@ impl eframe::App for OrcaApp {
             && self.theme.sync_system_theme(ctx.system_theme())
         {
             self.theme.apply_to_egui(ctx);
+            self.chart_panel.set_theme(&self.theme);
         }
     }
 
@@ -1543,6 +1643,51 @@ mod tests {
         let app = OrcaApp::with_core(core, &ctx);
         assert_eq!(app.active_symbol, "XAUUSD");
         assert_eq!(app.active_tf, "60");
+
+        app.core.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn drain_backend_candles_loaded_and_ticks_update_chart_panel() {
+        let (mut app, dir, _ctx) = test_app();
+        app.core.emit(CoreEvent::CandlesLoaded {
+            symbol: "BTCUSDT_PERP".to_string(),
+            timeframe: "5".to_string(),
+            bars: vec![
+                serde_json::json!({"time": 1_699_999_800, "open": 95_000.0, "high": 95_100.0, "low": 94_900.0, "close": 95_050.0, "volume": 10.0}),
+                serde_json::json!({"time": 1_700_000_100, "open": 95_050.0, "high": 95_200.0, "low": 95_000.0, "close": 95_150.0, "volume": 12.0}),
+            ],
+            source: "PIA".to_string(),
+        });
+        // Stale event for another symbol should be ignored.
+        app.core.emit(CoreEvent::CandlesLoaded {
+            symbol: "XAUUSD".to_string(),
+            timeframe: "5".to_string(),
+            bars: vec![
+                serde_json::json!({"time": 1_700_000_100, "open": 2_600.0, "high": 2_610.0, "low": 2_590.0, "close": 2_605.0}),
+            ],
+            source: "PIA".to_string(),
+        });
+        app.drain_backend();
+
+        assert!(!app.chart_panel.is_sample_data());
+        assert_eq!(app.chart_panel.bars().len(), 2);
+
+        app.core.ticks().push(MarketTick {
+            s: "BTCUSDT_PERP".to_string(),
+            p: 95_325.0,
+            t: 1_700_000_250_000,
+            v: 3.0,
+            d: 1,
+            ..Default::default()
+        });
+        app.drain_backend();
+
+        let last = app.chart_panel.bars().last().expect("last chart bar");
+        assert_eq!(last.high, 95_325.0);
+        assert_eq!(last.close, 95_325.0);
+        assert_eq!(last.volume, 15.0);
 
         app.core.shutdown();
         let _ = std::fs::remove_dir_all(dir);
