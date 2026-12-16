@@ -1,19 +1,23 @@
 //! `egui-charts` wrapper widget and PIA data adapter for ORCA Enterprise.
 
 pub mod datafeed;
+#[allow(dead_code)] // Wired into AlphaWorkspaceState in Step 6.
+pub mod replay;
 
 use std::num::NonZeroU64;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use egui_charts::{
     Chart, ChartBuilder,
-    config::ChartConfig,
+    config::{ChartConfig, DrawingToolType},
     data::Datafeed,
-    model::{Bar, BarClock, ChartType, Timeframe},
-    studies::{EMA, Indicator, IndicatorFactory, InputValue, Volume, palette},
+    drawings::Drawing,
+    model::{Bar, BarClock, ChartType, Marker, PriceLine, Timeframe},
+    studies::{CustomIndicator, EMA, Indicator, IndicatorFactory, InputValue, Volume, palette},
     theme::Theme,
-    widget::SeriesId,
+    widget::{ImageExportOptions, SeriesId},
 };
 use orca_core::market_ipc::MarketTick;
 use serde_json::{Value, json};
@@ -339,6 +343,157 @@ impl OrcaChartPanel {
     #[cfg(test)]
     pub(crate) fn chart(&self) -> &Chart {
         &self.chart
+    }
+}
+
+#[allow(dead_code)] // Wired in Alpha Steps 3-6.
+impl OrcaChartPanel {
+    pub fn chart_type(&self) -> ChartType {
+        self.chart.chart_type()
+    }
+
+    pub fn set_chart_type(&mut self, chart_type: ChartType) {
+        self.chart.set_chart_type(chart_type);
+    }
+
+    pub fn available_studies() -> Vec<String> {
+        let mut names = IndicatorFactory::new().list();
+        names.sort();
+        names
+    }
+
+    pub fn active_studies(&self) -> Vec<(SeriesId, String)> {
+        self.chart
+            .indicators()
+            .map(|(id, study)| (id, study.name().to_string()))
+            .collect()
+    }
+
+    pub fn add_study_by_name(&mut self, name: &str) -> Option<SeriesId> {
+        let factory = IndicatorFactory::new();
+        let mut study = factory.create(name)?;
+        if study.is_volume() {
+            let chart_theme = to_egui_charts_theme(&self.theme);
+            study.set_colors(vec![
+                chart_theme.chart.volume_up(),
+                chart_theme.chart.volume_down(),
+            ]);
+        }
+        Some(self.chart.add_indicator(study))
+    }
+
+    pub fn add_custom_indicator(&mut self, indicator: CustomIndicator) -> SeriesId {
+        self.chart.add_indicator(Box::new(indicator))
+    }
+
+    pub fn remove_study(&mut self, id: SeriesId) -> bool {
+        self.chart.remove_series(id)
+    }
+
+    pub fn active_drawing_tool(&self) -> Option<DrawingToolType> {
+        self.chart.drawings().active_tool()
+    }
+
+    pub fn set_drawing_tool(&mut self, tool: Option<DrawingToolType>) {
+        self.chart.drawings_mut().set_active_tool(tool);
+    }
+
+    pub fn create_drawing(
+        &mut self,
+        tool: DrawingToolType,
+        points: &[(DateTime<Utc>, f64)],
+    ) -> Result<usize, String> {
+        let drawing = Drawing::new(0, tool);
+        self.chart
+            .create_drawing(drawing, points)
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    pub fn drawing_count(&self) -> usize {
+        self.chart.drawings().drawings.len()
+    }
+
+    pub fn clear_chart_drawings(&mut self) -> usize {
+        let ids: Vec<usize> = self
+            .chart
+            .drawings()
+            .drawings
+            .iter()
+            .filter(|d| !d.locked)
+            .map(|d| d.id)
+            .collect();
+        let count = ids.len();
+        if !ids.is_empty() {
+            self.chart.drawings_mut().delete_drawings(&ids);
+        }
+        count
+    }
+
+    pub fn export_drawings_json(&self) -> Result<String, String> {
+        let storage = self.chart.save_drawings().map_err(|e| format!("{e:?}"))?;
+        storage.to_json().map_err(|e| format!("{e:?}"))
+    }
+
+    pub fn import_drawings_json(&mut self, json: &str) -> Result<usize, String> {
+        let skipped = self.chart.load_drawings(json).map_err(|e| format!("{e:?}"))?;
+        Ok(skipped.len())
+    }
+
+    pub fn set_markers(&mut self, markers: Vec<Marker>) {
+        self.chart.set_markers(SeriesId::MAIN, markers);
+    }
+
+    pub fn set_price_lines(&mut self, lines: Vec<PriceLine>) {
+        self.chart.set_price_lines(SeriesId::MAIN, lines);
+    }
+
+    pub fn set_replay_slice(&mut self, bars: &[Bar]) {
+        if self.has_feed() {
+            self.chart.set_feed_paused(true);
+            self.feed_paused = true;
+        }
+        self.using_sample_data = false;
+        self.chart.set_data(SeriesId::MAIN, bars.to_vec());
+        self.chart.enable_tracking_mode();
+    }
+
+    pub fn restore_after_replay(&mut self, bars: Vec<Bar>) {
+        self.chart.set_data(SeriesId::MAIN, bars);
+        if self.has_feed() {
+            self.chart.set_feed_paused(false);
+            self.feed_paused = false;
+        }
+        self.chart.enable_tracking_mode();
+    }
+
+    pub fn export_snapshot_png(&self, ctx: &egui::Context, save_dir: &Path) -> Result<PathBuf, String> {
+        std::fs::create_dir_all(save_dir)
+            .map_err(|e| format!("failed to create snapshot directory: {e}"))?;
+        let png_bytes = self
+            .chart
+            .export_png(ctx, &ImageExportOptions::default())
+            .map_err(|e| format!("chart PNG export failed: {e:?}"))?;
+        let clean_sym: String = self
+            .symbol
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let clean_tf: String = self
+            .timeframe
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let ts = Utc::now().format("%Y%m%d-%H%M%S");
+        let path = save_dir.join(format!("{clean_sym}_{clean_tf}_{ts}.png"));
+        std::fs::write(&path, &png_bytes)
+            .map_err(|e| format!("failed to write PNG snapshot {}: {e}", path.display()))?;
+        Ok(path)
     }
 }
 
@@ -900,5 +1055,45 @@ mod tests {
         })]);
         assert!(!panel.is_feed_paused());
         assert!(!panel.is_sample_data());
+    }
+
+    #[test]
+    fn chart_panel_supports_types_studies_drawings_persistence_markers_and_price_lines() {
+        let theme = OrcaTheme::default();
+        let mut panel = OrcaChartPanel::new("BTCUSDT_PERP", "5", &theme);
+        panel.load_sample_bars();
+
+        assert_eq!(panel.chart_type(), ChartType::Candles);
+        panel.set_chart_type(ChartType::Heikin);
+        assert_eq!(panel.chart_type(), ChartType::Heikin);
+
+        let studies = OrcaChartPanel::available_studies();
+        assert!(studies.len() > 50, "expected built-in study catalogue, got {}", studies.len());
+        let rsi_id = panel.add_study_by_name("RSI").expect("RSI study should exist");
+        assert!(panel.active_studies().iter().any(|(id, name)| *id == rsi_id && name == "RSI"));
+        assert!(panel.remove_study(rsi_id));
+        assert!(!panel.active_studies().iter().any(|(id, _)| *id == rsi_id));
+
+        panel.set_drawing_tool(Some(DrawingToolType::TrendLine));
+        assert_eq!(panel.active_drawing_tool(), Some(DrawingToolType::TrendLine));
+        panel.set_drawing_tool(None);
+        assert_eq!(panel.active_drawing_tool(), None);
+
+        let bar_time = panel.bars().last().expect("sample bars").time;
+        panel
+            .create_drawing(DrawingToolType::HorizontalLine, &[(bar_time, 95_000.0)])
+            .expect("create_drawing should succeed");
+        assert_eq!(panel.drawing_count(), 1);
+
+        let exported = panel.export_drawings_json().expect("export drawings json");
+        assert_eq!(panel.clear_chart_drawings(), 1);
+        assert_eq!(panel.drawing_count(), 0);
+        let _skipped = panel
+            .import_drawings_json(&exported)
+            .expect("import drawings json");
+        assert_eq!(panel.drawing_count(), 1);
+
+        panel.set_markers(vec![Marker::new(bar_time)]);
+        panel.set_price_lines(vec![PriceLine::new(95_500.0, theme.amber())]);
     }
 }
