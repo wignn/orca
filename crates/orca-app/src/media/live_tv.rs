@@ -1010,13 +1010,13 @@ impl LiveTvPlayer {
             egui::Align2::CENTER_CENTER,
             "TV",
             egui::FontId::monospace(10.0),
-            theme.amber(),
+            theme.accent(),
         );
 
         let (badge, badge_color) = match &current_status {
             LiveTvStatus::Playing => ("LIVE", theme.up()),
-            LiveTvStatus::Resolving => ("CONN", theme.amber()),
-            LiveTvStatus::InstallingYtDlp => ("SETUP", theme.amber()),
+            LiveTvStatus::Resolving => ("CONN", theme.warn()),
+            LiveTvStatus::InstallingYtDlp => ("SETUP", theme.warn()),
             LiveTvStatus::PausedHidden => ("PAUSED", theme.warn()),
             LiveTvStatus::Unavailable(_) => ("NO BIN", theme.warn()),
             LiveTvStatus::Error(_) => ("ERR", theme.down()),
@@ -1097,7 +1097,7 @@ impl LiveTvPlayer {
                 RichText::new(&combo_label)
                     .size(9.5)
                     .monospace()
-                    .color(theme.amber()),
+                    .color(theme.accent()),
             )
             .width(combo_w)
             .show_ui(&mut hdr_ui, |ui| {
@@ -1117,13 +1117,13 @@ impl LiveTvPlayer {
                 .strong()
                 .monospace()
                 .color(if self.show_custom_input {
-                    theme.on_amber()
+                    theme.on_accent()
                 } else {
                     theme.text_2()
                 }),
         )
         .fill(if self.show_custom_input {
-            theme.amber()
+            theme.accent()
         } else {
             theme.bar()
         })
@@ -1195,7 +1195,7 @@ impl LiveTvPlayer {
                             RichText::new("URL:")
                                 .size(9.5)
                                 .strong()
-                                .color(theme.amber()),
+                                .color(theme.accent()),
                         );
                         let input_w = (inner_w - 86.0).max(40.0);
                         let resp = ui.add_sized(
@@ -1248,7 +1248,7 @@ impl LiveTvPlayer {
                     ui.vertical_centered(|ui| {
                         ui.add_space(((surf_h - 90.0) * 0.45).max(6.0));
                         Frame::NONE
-                            .stroke(Stroke::new(1.0, theme.amber()))
+                            .stroke(Stroke::new(1.0, theme.accent()))
                             .inner_margin(Margin::symmetric(6, 2))
                             .show(ui, |ui| {
                                 ui.label(
@@ -1256,7 +1256,7 @@ impl LiveTvPlayer {
                                         .size(9.5)
                                         .strong()
                                         .monospace()
-                                        .color(theme.amber()),
+                                        .color(theme.accent()),
                                 );
                             });
                         ui.add_space(6.0);
@@ -1267,15 +1267,15 @@ impl LiveTvPlayer {
                             ),
                             LiveTvStatus::Resolving => (
                                 "Connecting HLS broadcast stream…",
-                                theme.amber(),
+                                theme.accent(),
                             ),
                             LiveTvStatus::InstallingYtDlp => (
                                 "Downloading official yt-dlp helper (SHA-256 verified)…",
-                                theme.amber(),
+                                theme.accent(),
                             ),
                             LiveTvStatus::Playing => (
                                 "Buffering initial video frames…",
-                                theme.amber(),
+                                theme.accent(),
                             ),
                             LiveTvStatus::PausedHidden => (
                                 "Muted LiveTV paused while Monitor is hidden",
@@ -1303,9 +1303,9 @@ impl LiveTvPlayer {
                                         .size(9.5)
                                         .strong()
                                         .monospace()
-                                        .color(theme.on_amber()),
+                                        .color(theme.on_accent()),
                                 )
-                                .fill(theme.amber())
+                                .fill(theme.accent())
                                 .corner_radius(CornerRadius::same(2));
                                 if ui.add(install_btn).clicked() {
                                     install_ytdlp = true;
@@ -1339,9 +1339,9 @@ impl LiveTvPlayer {
                                     .size(10.0)
                                     .strong()
                                     .monospace()
-                                    .color(theme.on_amber()),
+                                    .color(theme.on_accent()),
                             )
-                            .fill(theme.amber())
+                            .fill(theme.accent())
                             .corner_radius(CornerRadius::same(2));
                             if ui.add(load_btn).clicked() {
                                 toggle_play = true;

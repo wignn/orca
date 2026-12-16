@@ -835,7 +835,7 @@ pub fn render_paper_trading_panel(
                 .size(11.0)
                 .strong()
                 .monospace()
-                .color(theme.amber()),
+                .color(theme.accent()),
         );
         ui.label(
             RichText::new(format!(
@@ -908,7 +908,7 @@ pub fn render_paper_trading_panel(
                 .size(10.0)
                 .strong()
                 .monospace()
-                .color(theme.on_amber()),
+                .color(theme.on_accent()),
         )
         .fill(theme.up())
         .corner_radius(CornerRadius::same(2));
@@ -930,7 +930,7 @@ pub fn render_paper_trading_panel(
                 .size(10.0)
                 .strong()
                 .monospace()
-                .color(theme.on_amber()),
+                .color(theme.on_accent()),
         )
         .fill(theme.down())
         .corner_radius(CornerRadius::same(2));
@@ -985,7 +985,7 @@ pub fn render_paper_trading_panel(
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             if ui
-                                .selectable_label(false, RichText::new(&pos.symbol).size(10.5).strong().monospace().color(theme.amber()))
+                                .selectable_label(false, RichText::new(&pos.symbol).size(10.5).strong().monospace().color(theme.accent()))
                                 .clicked()
                             {
                                 action = Some(PaperPanelAction::FocusSymbol(pos.symbol.clone()));

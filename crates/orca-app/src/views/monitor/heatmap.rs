@@ -586,7 +586,7 @@ pub fn render_market_map_panel(
                         RichText::new(universe.label())
                             .size(10.0)
                             .monospace()
-                            .color(theme.amber()),
+                            .color(theme.accent()),
                     )
                     .width(108.0)
                     .show_ui(ui, |ui| {
@@ -639,7 +639,7 @@ pub fn render_market_map_panel(
                     CornerRadius::ZERO,
                     Stroke::new(
                         if is_selected { 2.0 } else { 1.0 },
-                        if is_selected { theme.amber() } else { border },
+                        if is_selected { theme.accent() } else { border },
                     ),
                     egui::StrokeKind::Inside,
                 );

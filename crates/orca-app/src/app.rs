@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use egui::{Align, CentralPanel, CornerRadius, Frame, Key, Layout, Margin, Panel, RichText, Stroke};
+use egui::{
+    Align, CentralPanel, CornerRadius, Frame, Key, Layout, Margin, Panel, RichText, Stroke,
+};
 use orca_core::{
     auth::{self, AuthProfile},
     market_ipc::MarketTick,
@@ -12,13 +14,32 @@ use orca_core::{
     private_analytics, CoreEvent, CoreServices, PiaService, RepaintHook,
 };
 
-use crate::charts::{datafeed::OrcaDatafeed, OrcaChartPanel};
+use crate::charts::{datafeed::OrcaDatafeed, replay::ReplayController, OrcaChartPanel};
 use crate::shell::{
-    command_bar_id, format_price, parse_command_with_symbols, render_command_bar, render_fkeys,
+    command_bar_id, parse_command_with_symbols, render_command_bar, render_fkeys,
     render_status_line, CommandAction, StatusAction, TopBarAction, ViewId, PRIORITY_SYMBOLS,
 };
 use crate::theme::{DarkSurface, OrcaTheme, ThemePreference};
+use crate::views::alpha::{
+    alerts::{render_alerts_panel, AlertsPanelAction, AlertsState, TriggeredAlert},
+    paper::{
+        render_import_export_modal, render_paper_trading_panel, PaperPanelAction, PaperTradingState,
+    },
+    piascript::{
+        bars_to_pia_candles, pia_plot_to_indicator, pia_signals_to_markers, render_piascript_panel,
+        PiaScriptPanelAction, PiaScriptPanelState,
+    },
+    screener::{render_screener_panel, ScreenerFilter},
+    workspace::{self, Action as AlphaAction, AlphaPanel, Range as AlphaRange},
+};
 use crate::views::monitor::{MonitorAction, MonitorState};
+use egui_charts::widget::SeriesId;
+use egui_charts::{
+    config::DrawingToolType,
+    icons::icons,
+    model::{Marker, PriceLine},
+};
+use orca_core::piascript::PiaScriptEngine;
 
 const MAX_LOG_LINES: usize = 500;
 const LAST_CHART_KEY: &str = "orca_last_chart";
@@ -53,19 +74,40 @@ pub struct OrcaApp {
     pub offline_preview: bool,
     pub chart_panel: OrcaChartPanel,
     pub monitor: MonitorState,
+    alpha_alerts: AlertsState,
+    alpha_paper: PaperTradingState,
+    alpha_piascript: PiaScriptPanelState,
+    alpha_screener: ScreenerFilter,
+    alpha_panel: Option<AlphaPanel>,
+    alpha_study_catalog: Vec<String>,
+    alpha_loaded_drawings: std::collections::HashSet<String>,
+    alpha_range: Option<AlphaRange>,
+    alpha_command_open: bool,
+    alpha_date_open: bool,
+    alpha_date_input: String,
+    alpha_replay: ReplayController,
+    alpha_script_series: Vec<SeriesId>,
     last_candles_summary: Option<String>,
     ws_notice: Option<String>,
     runtime_error: Option<String>,
 }
 
 impl OrcaApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Result<Self, String> {
+    pub fn new(cc: &eframe::CreationContext<'_>, offline_preview: bool) -> Result<Self, String> {
         let paths = AppPaths::resolve()?;
         let egui_ctx = cc.egui_ctx.clone();
         let repaint: RepaintHook = Arc::new(move || egui_ctx.request_repaint());
         let core = Arc::new(CoreServices::new(paths, repaint)?);
-        let app = Self::with_core(core, &cc.egui_ctx);
-        app.spawn_auth_check();
+        let mut app = Self::with_core(core, &cc.egui_ctx);
+        if offline_preview {
+            app.auth_checked = true;
+            app.offline_preview = true;
+            app.active_tf = "1".to_owned();
+            app.fetch_active_candles();
+            app.set_active_view(ViewId::Alpha);
+        } else {
+            app.spawn_auth_check();
+        }
         Ok(app)
     }
 
@@ -86,6 +128,17 @@ impl OrcaApp {
             chart_panel.bars().len()
         );
         let monitor = MonitorState::new(Arc::clone(&repaint));
+        let alpha_alerts = AlertsState {
+            alerts: core.db().list_alerts().unwrap_or_default(),
+            ..AlertsState::default()
+        };
+        let alpha_paper = core
+            .db()
+            .load_paper_account("default")
+            .ok()
+            .flatten()
+            .and_then(|raw| PaperTradingState::from_json(&raw).ok())
+            .unwrap_or_default();
 
         let mut app = Self {
             core,
@@ -117,6 +170,19 @@ impl OrcaApp {
             offline_preview: false,
             chart_panel,
             monitor,
+            alpha_alerts,
+            alpha_paper,
+            alpha_piascript: PiaScriptPanelState::default(),
+            alpha_screener: ScreenerFilter::default(),
+            alpha_panel: None,
+            alpha_study_catalog: OrcaChartPanel::available_studies(),
+            alpha_loaded_drawings: std::collections::HashSet::new(),
+            alpha_range: None,
+            alpha_command_open: false,
+            alpha_date_open: false,
+            alpha_date_input: String::new(),
+            alpha_replay: ReplayController::new(),
+            alpha_script_series: Vec::new(),
             last_candles_summary: Some(initial_summary),
             ws_notice: None,
             runtime_error: None,
@@ -221,7 +287,10 @@ impl OrcaApp {
             initial_symbols.insert(0, self.active_symbol.clone());
         }
 
-        self.push_log("INFO", "Starting PIA realtime WebSocket and loading symbols...");
+        self.push_log(
+            "INFO",
+            "Starting PIA realtime WebSocket and loading symbols...",
+        );
         let pia = Arc::clone(self.core.pia());
         let ticks = Arc::clone(self.core.ticks());
         let events = self.core.event_sink();
@@ -232,7 +301,9 @@ impl OrcaApp {
             }
             if let Err(err) = pia.start_realtime(initial_symbols).await {
                 if !cancel.load(Ordering::SeqCst) {
-                    events.emit(CoreEvent::Error(format!("PIA realtime start failed: {err}")));
+                    events.emit(CoreEvent::Error(format!(
+                        "PIA realtime start failed: {err}"
+                    )));
                 }
             }
 
@@ -274,6 +345,7 @@ impl OrcaApp {
         for event in self.core.drain_events() {
             match event {
                 CoreEvent::AuthChanged(profile) => {
+                    self.stop_alpha_replay();
                     self.auth_checked = true;
                     self.auth_busy = false;
                     self.auth_error = None;
@@ -319,7 +391,10 @@ impl OrcaApp {
                     self.ws_notice = if connected {
                         None
                     } else if self.realtime_started {
-                        Some("PIA realtime feed disconnected — reconnecting in background".to_string())
+                        Some(
+                            "PIA realtime feed disconnected — reconnecting in background"
+                                .to_string(),
+                        )
                     } else {
                         None
                     };
@@ -339,7 +414,8 @@ impl OrcaApp {
                     bars,
                     source,
                 } => {
-                    if symbol.eq_ignore_ascii_case(&self.active_symbol)
+                    if !self.alpha_replay.is_active()
+                        && symbol.eq_ignore_ascii_case(&self.active_symbol)
                         && timeframe == self.active_tf
                     {
                         self.chart_panel.set_bars(&bars);
@@ -354,7 +430,10 @@ impl OrcaApp {
                     }
                     self.push_log(
                         "INFO",
-                        format!("Loaded {} bars for {symbol} tf={timeframe} ({source})", bars.len()),
+                        format!(
+                            "Loaded {} bars for {symbol} tf={timeframe} ({source})",
+                            bars.len()
+                        ),
                     );
                 }
                 CoreEvent::SymbolsLoaded(syms) => {
@@ -377,7 +456,10 @@ impl OrcaApp {
                     if self.active_symbol != previous_symbol {
                         self.fetch_active_candles();
                     }
-                    self.push_log("INFO", format!("Loaded {count} instruments from PIA catalog"));
+                    self.push_log(
+                        "INFO",
+                        format!("Loaded {count} instruments from PIA catalog"),
+                    );
                 }
                 CoreEvent::Error(err) => {
                     self.auth_busy = false;
@@ -429,7 +511,8 @@ impl OrcaApp {
         if !drained_ticks.is_empty() {
             for tick in drained_ticks {
                 self.monitor.on_tick(&tick, &self.active_symbol);
-                if !self.chart_panel.is_sample_data()
+                if !self.alpha_replay.is_active()
+                    && !self.chart_panel.is_sample_data()
                     && !self.chart_panel.has_feed()
                     && !tick.s.trim().is_empty()
                     && tick.s.trim().eq_ignore_ascii_case(&self.active_symbol)
@@ -440,6 +523,130 @@ impl OrcaApp {
                 self.tick_msg_count = self.tick_msg_count.saturating_add(1);
             }
         }
+
+        if !self.ticks.is_empty() {
+            let closed = self.alpha_paper.update_marks(&self.ticks);
+            if !closed.is_empty() {
+                self.save_paper_account();
+            }
+            for trade in closed {
+                self.push_log(
+                    "INFO",
+                    format!(
+                        "Paper position {} closed at {} ({})",
+                        trade.symbol,
+                        crate::shell::format_price(trade.exit_price),
+                        trade.exit_reason
+                    ),
+                );
+            }
+            let now_ms = Utc::now().timestamp_millis();
+            let triggered = self.alpha_alerts.evaluate_ticks(&self.ticks, now_ms);
+            for alert in &triggered {
+                self.persist_triggered_alert(alert);
+            }
+            if !triggered.is_empty() {
+                self.alpha_alerts.alerts = self
+                    .core
+                    .db()
+                    .list_alerts()
+                    .unwrap_or_else(|_| self.alpha_alerts.alerts.clone());
+            }
+            self.sync_alpha_chart_overlays();
+        }
+    }
+
+    fn persist_triggered_alert(&mut self, triggered: &TriggeredAlert) {
+        if let Err(err) = self
+            .core
+            .db()
+            .mark_alert_triggered(&triggered.id, Utc::now().timestamp_millis())
+        {
+            self.push_log("WARN", format!("Failed to persist triggered alert: {err}"));
+        }
+        self.push_log(
+            "WARN",
+            format!(
+                "PRICE ALERT {} {} @ {}",
+                triggered.symbol,
+                triggered.direction.as_str().to_ascii_uppercase(),
+                crate::shell::format_price(triggered.triggered_price)
+            ),
+        );
+    }
+
+    fn sync_alpha_chart_overlays(&mut self) {
+        let symbol = self.active_symbol.clone();
+        let theme = self.theme.clone();
+        let mut lines: Vec<PriceLine> = self.alpha_alerts.build_alert_price_lines(&symbol, &theme);
+        lines.extend(self.alpha_paper.build_chart_price_lines(&symbol, &theme));
+        self.chart_panel.set_price_lines(lines);
+    }
+
+    fn focus_alpha_symbol(&mut self, symbol: String) {
+        self.select_symbol(symbol);
+    }
+
+    fn save_paper_account(&mut self) {
+        match self.alpha_paper.to_json() {
+            Ok(payload) => {
+                if let Err(err) = self.core.db().save_paper_account("default", &payload) {
+                    self.push_log("WARN", format!("Failed to save paper account: {err}"));
+                }
+            }
+            Err(err) => self.push_log("WARN", err),
+        }
+    }
+
+    fn handle_alert_action(&mut self, action: AlertsPanelAction) {
+        match action {
+            AlertsPanelAction::Upsert(alert) => {
+                if let Err(err) = self.core.db().upsert_alert(&alert) {
+                    self.push_log("WARN", format!("Failed to save alert: {err}"));
+                }
+            }
+            AlertsPanelAction::Delete(id) => {
+                if let Err(err) = self.core.db().delete_alert(&id) {
+                    self.push_log("WARN", format!("Failed to delete alert: {err}"));
+                }
+            }
+            AlertsPanelAction::FocusSymbol(symbol) => self.focus_alpha_symbol(symbol),
+        }
+        self.sync_alpha_chart_overlays();
+    }
+
+    fn run_piascript(&mut self, script: String, initial_capital: f64) {
+        self.alpha_piascript.running = false;
+        let candles = bars_to_pia_candles(self.chart_panel.bars());
+        let result = PiaScriptEngine::new(&candles).execute(&script, Some(initial_capital));
+        for id in std::mem::take(&mut self.alpha_script_series) {
+            self.chart_panel.remove_study(id);
+        }
+        self.chart_panel.set_markers(Vec::<Marker>::new());
+        self.alpha_piascript.overlay_error = result.error.clone();
+        if result.success {
+            let times = self
+                .chart_panel
+                .bars()
+                .iter()
+                .map(|bar| bar.time)
+                .collect::<Vec<_>>();
+            self.alpha_script_series = result
+                .plots
+                .iter()
+                .map(|plot| {
+                    self.chart_panel.add_custom_indicator(pia_plot_to_indicator(
+                        plot,
+                        &times,
+                        self.theme.accent(),
+                    ))
+                })
+                .collect();
+            self.chart_panel
+                .set_markers(pia_signals_to_markers(&result.signals, &self.theme));
+        }
+        self.alpha_piascript.last_result = Some(result);
+        self.alpha_piascript.script = script;
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
@@ -487,21 +694,34 @@ impl OrcaApp {
             self.show_help_modal = false;
             self.show_universe_modal = false;
             self.show_auth_modal = false;
+            if self.alpha_date_open || self.alpha_command_open {
+                self.alpha_date_open = false;
+                self.alpha_command_open = false;
+            } else if !any_modal_open && self.active_view == ViewId::Alpha {
+                self.alpha_panel = None;
+            }
         }
 
         if focus_cmd {
+            if self.active_view == ViewId::Alpha {
+                self.alpha_command_open = true;
+            }
             self.focus_cmd_requested = true;
             ctx.memory_mut(|mem| mem.request_focus(command_bar_id()));
             ctx.input_mut(|input| {
-                input.events.retain(|ev| {
-                    !matches!(ev, egui::Event::Text(text) if text == "/" || text == "`")
-                });
+                input.events.retain(
+                    |ev| !matches!(ev, egui::Event::Text(text) if text == "/" || text == "`"),
+                );
             });
         }
     }
 
     fn set_active_view(&mut self, view: ViewId) {
         if self.active_view != view {
+            if self.active_view == ViewId::Alpha {
+                self.stop_alpha_replay();
+                self.chart_panel.set_alpha_workspace(false);
+            }
             self.active_view = view;
             self.monitor
                 .live_tv
@@ -602,6 +822,8 @@ impl OrcaApp {
         if clean.is_empty() {
             return;
         }
+        self.stop_alpha_replay();
+        self.alpha_range = None;
         self.active_symbol = clean.clone();
         self.monitor.on_symbol_changed(&clean);
         self.clear_cmd_hint();
@@ -619,6 +841,8 @@ impl OrcaApp {
     }
 
     fn select_timeframe(&mut self, tf: String) {
+        self.stop_alpha_replay();
+        self.alpha_range = None;
         self.active_tf = tf.clone();
         self.set_cmd_hint(format!("TF: {tf}"));
         self.push_log("INFO", format!("Timeframe -> {tf}"));
@@ -699,7 +923,7 @@ impl OrcaApp {
                             RichText::new("ORCA ENTERPRISE TERMINAL")
                                 .size(20.0)
                                 .strong()
-                                .color(self.theme.amber()),
+                                .color(self.theme.accent()),
                         );
                         if !self.auth_checked {
                             ui.label(
@@ -725,9 +949,9 @@ impl OrcaApp {
                                 RichText::new(btn_label)
                                     .size(13.0)
                                     .strong()
-                                    .color(self.theme.on_amber()),
+                                    .color(self.theme.on_accent()),
                             )
-                            .fill(self.theme.amber())
+                            .fill(self.theme.accent())
                             .stroke(Stroke::NONE)
                             .min_size(egui::vec2(220.0, 34.0))
                             .corner_radius(CornerRadius::same(3));
@@ -766,13 +990,7 @@ impl OrcaApp {
         });
     }
 
-    fn render_panel_header(
-        &self,
-        ui: &mut egui::Ui,
-        code: &str,
-        title: &str,
-        right: Option<&str>,
-    ) {
+    fn render_panel_header(&self, ui: &mut egui::Ui, code: &str, title: &str, right: Option<&str>) {
         Frame::NONE
             .fill(self.theme.bar())
             .stroke(Stroke::new(1.0, self.theme.line()))
@@ -790,7 +1008,7 @@ impl OrcaApp {
                                     .size(10.5)
                                     .strong()
                                     .monospace()
-                                    .color(self.theme.amber()),
+                                    .color(self.theme.accent()),
                             );
                         });
                     ui.label(
@@ -810,94 +1028,6 @@ impl OrcaApp {
                         });
                     }
                 });
-            });
-    }
-
-    /// Isolated chart workspace slot rendering the interactive `egui-charts` widget.
-    fn render_chart_slot(&mut self, ui: &mut egui::Ui, workspace_label: &str) {
-        Frame::NONE
-            .fill(self.theme.panel())
-            .stroke(Stroke::new(1.0, self.theme.line()))
-            .corner_radius(CornerRadius::same(3))
-            .inner_margin(Margin::same(10))
-            .show(ui, |ui| {
-                let status_badge = if self.chart_panel.is_sample_data() {
-                    "SAMPLE · egui-charts"
-                } else if self.ws_connected {
-                    "LIVE · egui-charts"
-                } else {
-                    "HISTORY · egui-charts"
-                };
-                self.render_panel_header(
-                    ui,
-                    "CHART",
-                    &format!(
-                        "{} · {} ({})",
-                        workspace_label,
-                        self.chart_panel.symbol(),
-                        self.chart_panel.timeframe()
-                    ),
-                    Some(status_badge),
-                );
-                ui.add_space(6.0);
-
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    for (label, tf_val) in
-                        [("1M", "1"), ("5M", "5"), ("15M", "15"), ("1H", "60"), ("4H", "240")]
-                    {
-                        let active = self.active_tf == tf_val;
-                        let btn = egui::Button::new(
-                            RichText::new(label)
-                                .size(11.0)
-                                .strong()
-                                .monospace()
-                                .color(if active {
-                                    self.theme.on_amber()
-                                } else {
-                                    self.theme.text_2()
-                                }),
-                        )
-                        .fill(if active {
-                            self.theme.amber()
-                        } else {
-                            self.theme.bar()
-                        });
-                        if ui.add(btn).clicked() {
-                            self.select_timeframe(tf_val.to_string());
-                        }
-                    }
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if let Some(tick) = self.ticks.get(&self.active_symbol) {
-                            let color = if tick.d > 0 {
-                                self.theme.up()
-                            } else if tick.d < 0 {
-                                self.theme.down()
-                            } else {
-                                self.theme.text()
-                            };
-                            ui.label(
-                                RichText::new(format!("LAST {}", format_price(tick.p)))
-                                    .size(13.0)
-                                    .strong()
-                                    .monospace()
-                                    .color(color),
-                            );
-                        }
-                        if let Some(summary) = &self.last_candles_summary {
-                            ui.label(
-                                RichText::new(summary)
-                                    .size(10.5)
-                                    .monospace()
-                                    .color(self.theme.muted()),
-                            );
-                        }
-                    });
-                });
-
-                ui.add_space(6.0);
-                self.chart_panel.show(ui);
             });
     }
 
@@ -1074,7 +1204,9 @@ impl OrcaApp {
                 MonitorAction::RefreshNews => {
                     self.monitor.news_syncing = true;
                     self.monitor.news_thumbs.clear_failed();
-                    self.monitor.poll_timers.mark_news_dispatched(Instant::now());
+                    self.monitor
+                        .poll_timers
+                        .mark_news_dispatched(Instant::now());
                     self.spawn_news_fetch();
                 }
                 MonitorAction::RefreshCalendar => {
@@ -1149,20 +1281,473 @@ impl OrcaApp {
         }
     }
 
-    fn render_alpha_view(&mut self, ui: &mut egui::Ui) {
-        self.chart_panel.set_monitor_readonly(false);
-        let placeholder_reserve = 96.0;
-        let chart_height = (ui.available_height() - placeholder_reserve).max(280.0);
-        ui.allocate_ui(egui::vec2(ui.available_width(), chart_height), |ui| {
-            self.render_chart_slot(ui, "ORCA ALPHA");
+    fn render_alpha_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.chart_panel.set_alpha_workspace(true);
+        if self
+            .alpha_loaded_drawings
+            .insert(self.active_symbol.clone())
+        {
+            let stored = self.core.db().load_egui_drawings_json(&self.active_symbol);
+            if let Err(err) = stored.and_then(|json| {
+                json.map(|json| self.chart_panel.import_drawings_json(&json))
+                    .transpose()
+            }) {
+                self.set_cmd_hint(format!("Could not restore drawings: {err}"));
+            }
+        }
+        self.sync_alpha_chart_overlays();
+        let theme = self.theme.clone();
+        let mut actions = Vec::new();
+        let mut show_command = self.alpha_command_open;
+        Panel::top("alpha_toolbar")
+            .exact_size(workspace::TOOLBAR_HEIGHT)
+            .show_separator_line(true)
+            .frame(Frame::NONE.fill(theme.canvas()))
+            .show(ui, |ui| {
+                let active_studies = self.chart_panel.user_studies(&self.alpha_script_series);
+                actions.extend(workspace::toolbar(
+                    ui,
+                    &theme,
+                    workspace::Toolbar {
+                        symbol: &self.active_symbol,
+                        timeframe: &self.active_tf,
+                        chart_type: self.chart_panel.chart_type(),
+                        active_studies: &active_studies,
+                        available_studies: &self.alpha_study_catalog,
+                        preset: self.chart_panel.alpha_preset(),
+                        panel: self.alpha_panel,
+                        replay: self.alpha_replay.is_active(),
+                        research_enabled: self.research_enabled,
+                    },
+                ));
+            });
+        if show_command {
+            Panel::top("alpha_command_bar")
+                .show_separator_line(true)
+                .frame(Frame::NONE.fill(theme.bar_2()))
+                .show(ui, |ui| {
+                    match render_command_bar(
+                        ui,
+                        &theme,
+                        &self.active_symbol,
+                        &mut self.cmd_input,
+                        self.cmd_hint.as_deref(),
+                        self.auth.as_ref(),
+                        &mut self.focus_cmd_requested,
+                    ) {
+                        Some(TopBarAction::SubmitCommand(command)) => {
+                            show_command = false;
+                            self.execute_command(ctx, &command);
+                        }
+                        Some(TopBarAction::OpenUniverse) => self.show_universe_modal = true,
+                        Some(TopBarAction::OpenAuth) => self.show_auth_modal = true,
+                        None => {}
+                    }
+                });
+            self.alpha_command_open = show_command;
+        }
+        self.render_alert_banner(ui);
+        let rail_frame = Frame::NONE.fill(theme.canvas());
+        Panel::left("alpha_drawing_rail")
+            .exact_size(workspace::DRAWING_RAIL_WIDTH)
+            .frame(rail_frame)
+            .show_separator_line(true)
+            .show(ui, |ui| {
+                let (tool, magnet, locked, hidden) = self.chart_panel.drawing_toolbar_state();
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        actions.extend(workspace::drawing_rail(ui, tool, magnet, locked, hidden));
+                    });
+            });
+        Panel::right("alpha_tools_rail")
+            .exact_size(workspace::TOOLS_RAIL_WIDTH)
+            .frame(rail_frame)
+            .show_separator_line(true)
+            .show(ui, |ui| {
+                actions.extend(workspace::tools_rail(ui, self.alpha_panel));
+            });
+        Panel::bottom("alpha_range_bar")
+            .exact_size(workspace::RANGE_HEIGHT)
+            .show_separator_line(true)
+            .frame(rail_frame)
+            .show(ui, |ui| {
+                let bars = self.chart_panel.bars();
+                let span = bars
+                    .first()
+                    .zip(bars.last())
+                    .map_or(0, |(first, last)| (last.time - first.time).num_seconds());
+                let status = if self.alpha_replay.is_active() {
+                    "Replay"
+                } else if self.chart_panel.is_sample_data() {
+                    "Sample data"
+                } else if self.ws_connected {
+                    "Live"
+                } else {
+                    "History"
+                };
+                actions.extend(workspace::range_bar(
+                    ui,
+                    &theme,
+                    self.alpha_range,
+                    span,
+                    status,
+                    (!self.alpha_command_open)
+                        .then_some(self.cmd_hint.as_deref())
+                        .flatten(),
+                ));
+            });
+        if let Some(panel) = self.alpha_panel {
+            let dock_height = (ui.available_height() * 0.42).clamp(160.0, 285.0);
+            Panel::bottom("alpha_tool_dock")
+                .exact_size(dock_height)
+                .show_separator_line(true)
+                .frame(Frame::NONE.fill(theme.panel()))
+                .show(ui, |ui| self.render_alpha_dock(ui, ctx, panel));
+        }
+        if self.alpha_replay.is_active() {
+            Panel::bottom("alpha_replay_controls")
+                .exact_size(34.0)
+                .show_separator_line(true)
+                .frame(rail_frame)
+                .show(ui, |ui| self.render_alpha_replay(ui, ctx));
+        }
+        CentralPanel::default()
+            .frame(rail_frame)
+            .show(ui, |ui| self.chart_panel.show(ui));
+        for action in actions {
+            self.handle_alpha_action(ctx, action);
+        }
+        self.render_alpha_date_picker(ctx);
+    }
+
+    fn render_alpha_dock(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, panel: AlphaPanel) {
+        Frame::NONE
+            .fill(self.theme.panel())
+            .stroke(Stroke::new(1.0, self.theme.line()))
+            .corner_radius(CornerRadius::same(3))
+            .inner_margin(Margin::same(8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for (entry, label) in AlphaPanel::ALL {
+                        if ui.selectable_label(panel == entry, label).clicked() {
+                            self.alpha_panel = Some(entry);
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if workspace::icon_button(ui, icons::CLOSE, "Close tool panel", false, 26.0)
+                            .clicked()
+                        {
+                            self.alpha_panel = None;
+                        }
+                    });
+                });
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .id_salt(panel as u8)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| match panel {
+                        AlphaPanel::PiaScript => {
+                            if let Some(action) =
+                                render_piascript_panel(ui, &self.theme, &mut self.alpha_piascript)
+                            {
+                                match action {
+                                    PiaScriptPanelAction::Run {
+                                        script,
+                                        initial_capital,
+                                    } => {
+                                        self.run_piascript(script, initial_capital);
+                                    }
+                                    PiaScriptPanelAction::ClearOverlays => {
+                                        for id in std::mem::take(&mut self.alpha_script_series) {
+                                            self.chart_panel.remove_study(id);
+                                        }
+                                        self.chart_panel.set_markers(Vec::new());
+                                        self.alpha_piascript.last_result = None;
+                                        self.alpha_piascript.overlay_error = None;
+                                    }
+                                }
+                            }
+                        }
+                        AlphaPanel::Screener => {
+                            if let Some(symbol) = render_screener_panel(
+                                ui,
+                                &self.theme,
+                                &self.monitor.watchlist_rows,
+                                &mut self.alpha_screener,
+                                &self.active_symbol,
+                            ) {
+                                self.focus_alpha_symbol(symbol);
+                            }
+                        }
+                        AlphaPanel::Paper => {
+                            let price = self.ticks.get(&self.active_symbol).map(|tick| tick.p);
+                            if let Some(action) = render_paper_trading_panel(
+                                ui,
+                                &self.theme,
+                                &mut self.alpha_paper,
+                                &self.active_symbol,
+                                price,
+                            ) {
+                                match action {
+                                    PaperPanelAction::Changed => self.save_paper_account(),
+                                    PaperPanelAction::FocusSymbol(symbol) => {
+                                        self.focus_alpha_symbol(symbol)
+                                    }
+                                }
+                            }
+                            if render_import_export_modal(ctx, &self.theme, &mut self.alpha_paper) {
+                                self.save_paper_account();
+                            }
+                        }
+                        AlphaPanel::Alerts => {
+                            let price = self.ticks.get(&self.active_symbol).map(|tick| tick.p);
+                            if let Some(action) = render_alerts_panel(
+                                ui,
+                                &self.theme,
+                                &mut self.alpha_alerts,
+                                &self.active_symbol,
+                                price,
+                            ) {
+                                self.handle_alert_action(action);
+                            }
+                        }
+                    });
+            });
+    }
+
+    fn handle_alpha_action(&mut self, ctx: &egui::Context, action: AlphaAction) {
+        match action {
+            AlphaAction::Navigate(view) => self.set_active_view(view),
+            AlphaAction::Command => {
+                self.alpha_command_open = true;
+                self.focus_cmd_requested = true;
+            }
+            AlphaAction::Symbols => self.show_universe_modal = true,
+            AlphaAction::Account => self.show_auth_modal = true,
+            AlphaAction::Help => self.show_help_modal = true,
+            AlphaAction::Timeframe(tf) => self.select_timeframe(tf.to_owned()),
+            AlphaAction::ChartType(kind) => self.chart_panel.set_chart_type(kind),
+            AlphaAction::AddStudy(name) => {
+                self.chart_panel.add_study_by_name(&name);
+            }
+            AlphaAction::RemoveStudy(id) => {
+                self.chart_panel.remove_study(id);
+            }
+            AlphaAction::Preset(enabled) => self.chart_panel.set_alpha_preset(enabled),
+            AlphaAction::Panel(panel) => {
+                self.alpha_panel = (self.alpha_panel != Some(panel)).then_some(panel);
+            }
+            AlphaAction::Drawing(tool) => self.chart_panel.set_drawing_tool(tool),
+            AlphaAction::Erase => {
+                let tool = (self.chart_panel.active_drawing_tool()
+                    != Some(DrawingToolType::Eraser))
+                .then_some(DrawingToolType::Eraser);
+                self.chart_panel.set_drawing_tool(tool);
+            }
+            AlphaAction::RemoveDrawing => self.chart_panel.delete_selected_drawings(),
+            AlphaAction::Magnet => self.chart_panel.toggle_drawing_magnet(),
+            AlphaAction::LockDrawings => self.chart_panel.toggle_drawings_lock(),
+            AlphaAction::HideDrawings => self.chart_panel.toggle_drawings_hidden(),
+            AlphaAction::Undo => {
+                self.chart_panel.undo();
+            }
+            AlphaAction::Redo => {
+                self.chart_panel.redo();
+            }
+            AlphaAction::Replay if self.alpha_replay.is_active() => self.stop_alpha_replay(),
+            AlphaAction::Replay => {
+                let bars = self.chart_panel.bars().to_vec();
+                let start = (bars.len() / 2).max(1);
+                if let Some(slice) = self.alpha_replay.start(bars, start) {
+                    self.chart_panel.set_replay_slice(slice);
+                    self.alpha_range = None;
+                } else {
+                    self.set_cmd_hint("Load at least two candles to replay");
+                }
+            }
+            AlphaAction::Save => self.save_alpha_chart(),
+            AlphaAction::Snapshot => {
+                let directory = self.core.paths().app_data_dir().join("screenshots");
+                match self.chart_panel.export_snapshot_png(ctx, &directory) {
+                    Ok(path) => self.set_cmd_hint(format!("Saved {}", path.display())),
+                    Err(err) => self.set_cmd_hint(err),
+                }
+            }
+            AlphaAction::Fullscreen => {
+                let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+            }
+            AlphaAction::Range(range) => self.select_alpha_range(range),
+            AlphaAction::GoToDate => self.alpha_date_open = true,
+            AlphaAction::Latest => {
+                self.chart_panel.reset_time_scale();
+                self.alpha_range = None;
+            }
+            AlphaAction::Zoom => {
+                self.chart_panel.zoom_chart(1);
+                self.alpha_range = None;
+            }
+            AlphaAction::ToggleTheme => {
+                self.theme.toggle_light_dark();
+                self.apply_theme_and_persist(ctx);
+            }
+        }
+    }
+
+    fn save_alpha_chart(&mut self) {
+        let result = self.chart_panel.export_drawings_json().and_then(|json| {
+            self.core
+                .db()
+                .save_egui_drawings_json(&self.active_symbol, &json)?;
+            let mut studies = self
+                .chart_panel
+                .stored_user_indicators(&self.alpha_script_series);
+            let db = self.core.db();
+            let previously_stored = db.load_symbol_indicators(&self.active_symbol)?;
+            // F1 filters hidden studies out, and older database versions can contain studies
+            // that aren't available in this renderer. Don't discard either during Save.
+            for row in previously_stored {
+                let known = self
+                    .alpha_study_catalog
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(&row.name));
+                if (!row.visible || !known) && !studies.iter().any(|study| study.id == row.id) {
+                    studies.push(row);
+                }
+            }
+            db.save_symbol_indicators(&self.active_symbol, &studies)
         });
-        ui.add_space(8.0);
-        self.render_placeholder_card(
-            ui,
-            "ALPHA",
-            "PIASCRIPT · KRONOS · PAPER TRADING · AI AGENT (M2–M3)",
-            "Multi-tab supercharts, PiaScript evaluator, pure-Rust Kronos Candle forecasts, footprint canvas, and AI Agent tool execution will dock around the chart here.",
-        );
+        match result {
+            Ok(()) => self.set_cmd_hint(format!("Saved chart for {}", self.active_symbol)),
+            Err(err) => self.set_cmd_hint(format!("Could not save chart: {err}")),
+        }
+    }
+
+    fn select_alpha_range(&mut self, range: AlphaRange) {
+        use chrono::Datelike;
+        let bars = self.chart_panel.bars();
+        let Some((first, last)) = bars.first().zip(bars.last()) else {
+            return;
+        };
+        let to = last.time;
+        let from = match range {
+            AlphaRange::Days(days) => to - chrono::TimeDelta::days(days),
+            AlphaRange::YearToDate => first.time.max(
+                chrono::NaiveDate::from_ymd_opt(to.year(), 1, 1)
+                    .unwrap()
+                    .and_hms_opt(0, 0, 0)
+                    .unwrap()
+                    .and_utc(),
+            ),
+            AlphaRange::All => first.time,
+        };
+        if from >= first.time && self.chart_panel.set_visible_time_range(from, to) {
+            self.alpha_range = Some(range);
+        }
+    }
+
+    fn render_alpha_date_picker(&mut self, ctx: &egui::Context) {
+        if !self.alpha_date_open {
+            return;
+        }
+        let mut open = true;
+        let mut jump = false;
+        egui::Window::new("Go to date")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut self.alpha_date_input).hint_text("YYYY-MM-DD"),
+                );
+                jump = ui.button("Go to date (UTC)").clicked()
+                    || (response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+            });
+        if jump {
+            let date = chrono::NaiveDate::parse_from_str(self.alpha_date_input.trim(), "%Y-%m-%d");
+            if let Ok(date) = date {
+                let bars = self.chart_panel.bars();
+                let start = bars.partition_point(|bar| bar.time.date_naive() < date);
+                if let Some(bar) = bars.get(start).filter(|bar| bar.time.date_naive() == date) {
+                    let before = bars[start.saturating_sub(35)].time;
+                    let after = bars[(start + 35).min(bars.len() - 1)].time;
+                    if self
+                        .chart_panel
+                        .set_visible_time_range(before.min(bar.time), after)
+                    {
+                        self.alpha_range = None;
+                        open = false;
+                    }
+                }
+                if open {
+                    self.set_cmd_hint("No candles loaded for that date");
+                }
+            } else {
+                self.set_cmd_hint("Enter a date as YYYY-MM-DD");
+            }
+        }
+        self.alpha_date_open = open;
+    }
+
+    fn stop_alpha_replay(&mut self) {
+        if self.alpha_replay.is_active() {
+            let bars = self.alpha_replay.stop();
+            self.chart_panel.restore_after_replay(bars);
+            self.alpha_range = None;
+        }
+    }
+
+    fn render_alpha_replay(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let mut recall = false;
+        ui.horizontal_centered(|ui| {
+            ui.add_space(6.0);
+            if workspace::icon_button(ui, icons::MEDIA_SKIP_BACK, "Previous candle", false, 29.0)
+                .clicked()
+            {
+                if let Some(slice) = self.alpha_replay.step_back() {
+                    self.chart_panel.set_replay_slice(slice);
+                }
+            }
+            let playing = self.alpha_replay.is_playing();
+            let (icon, label) = if playing {
+                (icons::MEDIA_PAUSE, "Pause replay")
+            } else {
+                (icons::MEDIA_PLAY, "Play replay")
+            };
+            if workspace::icon_button(ui, icon, label, false, 29.0).clicked() {
+                self.alpha_replay.set_playing(!playing);
+            }
+            if workspace::icon_button(ui, icons::MEDIA_SKIP_FORWARD, "Next candle", false, 29.0)
+                .clicked()
+            {
+                if let Some(slice) = self.alpha_replay.step_forward() {
+                    self.chart_panel.set_replay_slice(slice);
+                }
+            }
+            recall =
+                workspace::icon_button(ui, icons::MEDIA_STOP, "Exit replay", false, 29.0).clicked();
+            let (mut cursor, total) = self.alpha_replay.progress();
+            if ui
+                .add(egui::Slider::new(&mut cursor, 1..=total).text("Candle"))
+                .changed()
+            {
+                if let Some(slice) = self.alpha_replay.seek(cursor) {
+                    self.chart_panel.set_replay_slice(slice);
+                }
+            }
+            ui.label(format!("/ {total}"));
+        });
+        if recall {
+            self.stop_alpha_replay();
+        }
+        if let Some(slice) = self.alpha_replay.tick(Instant::now()) {
+            self.chart_panel.set_replay_slice(slice);
+        }
+        if self.alpha_replay.is_playing() {
+            ctx.request_repaint_after(Duration::from_millis(35));
+        }
     }
 
     fn render_placeholder_card(
@@ -1200,7 +1785,7 @@ impl OrcaApp {
                         RichText::new("SYSTEM LOG")
                             .size(13.0)
                             .strong()
-                            .color(self.theme.amber()),
+                            .color(self.theme.accent()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("CLEAR").clicked() {
@@ -1235,10 +1820,7 @@ impl OrcaApp {
                                         self.theme.text_2()
                                     };
                                     ui.label(
-                                        RichText::new(line)
-                                            .size(11.0)
-                                            .monospace()
-                                            .color(color),
+                                        RichText::new(line).size(11.0).monospace().color(color),
                                     );
                                 }
                             });
@@ -1257,7 +1839,7 @@ impl OrcaApp {
                     RichText::new("TERMINAL APPEARANCE & THEME")
                         .size(13.5)
                         .strong()
-                        .color(self.theme.amber()),
+                        .color(self.theme.accent()),
                 );
                 ui.add_space(6.0);
 
@@ -1274,13 +1856,13 @@ impl OrcaApp {
                                 .size(11.0)
                                 .strong()
                                 .color(if active {
-                                    self.theme.on_amber()
+                                    self.theme.on_accent()
                                 } else {
                                     self.theme.text_2()
                                 }),
                         )
                         .fill(if active {
-                            self.theme.amber()
+                            self.theme.accent()
                         } else {
                             self.theme.bar()
                         });
@@ -1301,13 +1883,13 @@ impl OrcaApp {
                                 .size(11.0)
                                 .strong()
                                 .color(if active {
-                                    self.theme.on_amber()
+                                    self.theme.on_accent()
                                 } else {
                                     self.theme.text_2()
                                 }),
                         )
                         .fill(if active {
-                            self.theme.amber()
+                            self.theme.accent()
                         } else {
                             self.theme.bar()
                         });
@@ -1325,7 +1907,7 @@ impl OrcaApp {
                     RichText::new("ORCA ENTERPRISE ACCOUNT")
                         .size(13.5)
                         .strong()
-                        .color(self.theme.amber()),
+                        .color(self.theme.accent()),
                 );
                 ui.add_space(6.0);
                 if let Some(profile) = &self.auth {
@@ -1358,10 +1940,10 @@ impl OrcaApp {
                             !self.auth_busy,
                             egui::Button::new(
                                 RichText::new("SIGN IN WITH GOOGLE")
-                                    .color(self.theme.on_amber())
+                                    .color(self.theme.on_accent())
                                     .strong(),
                             )
-                            .fill(self.theme.amber()),
+                            .fill(self.theme.accent()),
                         )
                         .clicked()
                     {
@@ -1376,7 +1958,7 @@ impl OrcaApp {
                     RichText::new("LOCAL STORAGE & ENGINE")
                         .size(13.5)
                         .strong()
-                        .color(self.theme.amber()),
+                        .color(self.theme.accent()),
                 );
                 ui.label(
                     RichText::new(format!(
@@ -1454,7 +2036,7 @@ impl OrcaApp {
 
         match self.active_view {
             ViewId::Monitor => self.render_monitor_view(ui),
-            ViewId::Alpha => self.render_alpha_view(ui),
+            ViewId::Alpha => self.render_alpha_view(ui, ctx),
             ViewId::Heatmap => self.render_placeholder_card(
                 ui,
                 "HEAT",
@@ -1496,8 +2078,14 @@ impl OrcaApp {
                     for (cmd, desc) in [
                         ("BTC · ETH · SOL · GOLD · NAS", "Switch active symbol"),
                         ("1M · 5M · 15M · 1H · 4H", "Change candle timeframe"),
-                        ("MON · ALPHA · HEATMAP · MAP · NEWS · LOG · SET", "Navigate views (F1–F7)"),
-                        ("DARK · LIGHT · SYSTEM · PITCHBLACK · OBSIDIAN", "Switch Bloomberg theme"),
+                        (
+                            "MON · ALPHA · HEATMAP · MAP · NEWS · LOG · SET",
+                            "Navigate views (F1–F7)",
+                        ),
+                        (
+                            "DARK · LIGHT · SYSTEM · PITCHBLACK · OBSIDIAN",
+                            "Switch terminal theme",
+                        ),
                         ("LOGIN / UNIV / HELP", "Open Account, Symbols, or Help"),
                         ("/ or `", "Focus command bar when not typing"),
                     ] {
@@ -1506,7 +2094,7 @@ impl OrcaApp {
                                 RichText::new(cmd)
                                     .monospace()
                                     .strong()
-                                    .color(self.theme.amber()),
+                                    .color(self.theme.accent()),
                             );
                             ui.label(RichText::new(desc).color(self.theme.text_2()));
                         });
@@ -1536,7 +2124,8 @@ impl OrcaApp {
                         .max_height(320.0)
                         .show(ui, |ui| {
                             for sym in &self.symbols {
-                                if !filter.is_empty() && !sym.to_ascii_uppercase().contains(&filter) {
+                                if !filter.is_empty() && !sym.to_ascii_uppercase().contains(&filter)
+                                {
                                     continue;
                                 }
                                 let is_active = sym == &self.active_symbol;
@@ -1571,7 +2160,7 @@ impl OrcaApp {
                         ui.label(
                             RichText::new(format!("SIGNED IN · {ident}"))
                                 .strong()
-                                .color(self.theme.amber()),
+                                .color(self.theme.accent()),
                         );
                         if let Some(email) = &profile.email {
                             ui.label(RichText::new(email).color(self.theme.text_2()));
@@ -1587,7 +2176,7 @@ impl OrcaApp {
                         ui.label(
                             RichText::new("SIGN IN TO ACCESS MARKET DATA")
                                 .strong()
-                                .color(self.theme.amber()),
+                                .color(self.theme.accent()),
                         );
                         ui.add_space(8.0);
                         let btn = egui::Button::new(
@@ -1597,9 +2186,9 @@ impl OrcaApp {
                                 "SIGN IN WITH GOOGLE"
                             })
                             .strong()
-                            .color(self.theme.on_amber()),
+                            .color(self.theme.on_accent()),
                         )
-                        .fill(self.theme.amber());
+                        .fill(self.theme.accent());
                         if ui.add_enabled(!self.auth_busy, btn).clicked() {
                             self.trigger_google_login();
                         }
@@ -1632,6 +2221,13 @@ impl eframe::App for OrcaApp {
         self.drain_backend();
         self.poll_f1_feeds();
         self.handle_global_shortcuts(&ctx);
+
+        if self.active_view == ViewId::Alpha && (self.auth.is_some() || self.offline_preview) {
+            self.render_alpha_view(ui, &ctx);
+            self.render_modals(&ctx);
+            ctx.request_repaint_after(Duration::from_secs(1));
+            return;
+        }
 
         let mut pending_topbar_action = None;
         Panel::top("orca_command_bar_panel")
@@ -1811,11 +2407,115 @@ mod tests {
     }
 
     #[test]
+    fn alpha_workspace_renders_each_integrated_panel() {
+        let (mut app, dir, ctx) = test_app();
+        app.active_view = ViewId::Alpha;
+
+        let mut draw = |size: egui::Vec2, panel| {
+            app.alpha_panel = panel;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| app.render_alpha_view(ui, &ctx))
+                .drop_without_applying_deltas();
+            app.chart_panel.chart().get_rendered_price_rect()
+        };
+        for size in [egui::vec2(1280.0, 720.0), egui::vec2(1080.0, 680.0)] {
+            let full = draw(size, None);
+            assert!(
+                (full.left() - workspace::DRAWING_RAIL_WIDTH).abs() < 4.0,
+                "{full:?}"
+            );
+            assert!(
+                (full.top() - workspace::TOOLBAR_HEIGHT).abs() < 4.0,
+                "{full:?}"
+            );
+            assert!(full.width() > size.x - 220.0, "{full:?}");
+            assert!(full.height() > 410.0, "{full:?}");
+            for panel in AlphaPanel::ALL.map(|(panel, _)| panel) {
+                let docked = draw(size, Some(panel));
+                assert!(
+                    docked.height() < full.height() && docked.height() > 140.0,
+                    "{panel:?} {docked:?}"
+                );
+            }
+        }
+
+        app.core.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn alpha_actions_open_tools_save_only_user_studies_and_restore_sample_after_replay() {
+        let (mut app, dir, ctx) = test_app();
+        app.set_active_view(ViewId::Alpha);
+        app.chart_panel.set_alpha_workspace(true);
+        app.handle_alpha_action(&ctx, AlphaAction::Panel(AlphaPanel::Alerts));
+        assert_eq!(app.alpha_panel, Some(AlphaPanel::Alerts));
+        app.handle_alpha_action(&ctx, AlphaAction::Panel(AlphaPanel::Alerts));
+        assert_eq!(app.alpha_panel, None);
+
+        let before = app.chart_panel.bars().to_vec();
+        app.handle_alpha_action(&ctx, AlphaAction::Range(AlphaRange::All));
+        assert_eq!(app.alpha_range, Some(AlphaRange::All));
+        app.handle_alpha_action(&ctx, AlphaAction::Replay);
+        assert!(app.alpha_replay.is_active());
+        assert!(app.chart_panel.bars().len() < before.len());
+        app.handle_alpha_action(&ctx, AlphaAction::Replay);
+        assert!(app.chart_panel.is_sample_data());
+        assert_eq!(app.chart_panel.bars(), before);
+
+        app.handle_alpha_action(&ctx, AlphaAction::AddStudy("SMA".to_owned()));
+        app.run_piascript("plot(close, title=\"Close\")".to_owned(), 10_000.0);
+        app.handle_alpha_action(&ctx, AlphaAction::Save);
+        let stored = app
+            .core
+            .db()
+            .load_symbol_indicators(&app.active_symbol)
+            .unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].name, "SMA");
+
+        app.set_active_view(ViewId::Monitor);
+        assert_eq!(
+            app.chart_panel.user_studies(&app.alpha_script_series).len(),
+            1
+        );
+        assert!(!app
+            .chart_panel
+            .active_studies()
+            .iter()
+            .any(|(_, name)| name == "MA Ribbon"));
+        app.core.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn piascript_run_updates_chart_indicators_and_markers() {
+        let (mut app, dir, _ctx) = test_app();
+        let script = "plot(close, title=\"Close\", color=\"#ff9e32\")".to_string();
+        app.run_piascript(script, 10_000.0);
+
+        let result = app
+            .alpha_piascript
+            .last_result
+            .as_ref()
+            .expect("script result");
+        assert!(result.success, "PiaScript failed: {:?}", result.error);
+        assert_eq!(result.plots.len(), 1);
+        assert_eq!(app.alpha_script_series.len(), 1);
+
+        app.core.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn theme_resolved_dark_surface_matches_clear_color() {
         let mut theme = OrcaTheme::default();
         assert_eq!(
             theme.bg().to_normalized_gamma_f32(),
-            Color32::from_rgb(0x08, 0x09, 0x0b).to_normalized_gamma_f32()
+            Color32::from_gray(0x0a).to_normalized_gamma_f32()
         );
         theme.set_dark_surface(DarkSurface::PitchBlack);
         assert_eq!(
@@ -1849,10 +2549,7 @@ mod tests {
         assert!(app.ws_connected);
         assert_eq!(app.symbols, vec!["XAUUSD", "BTCUSDT_PERP"]);
         assert_eq!(app.tick_msg_count, 1);
-        assert_eq!(
-            app.ticks.get("BTCUSDT_PERP").map(|t| t.p),
-            Some(98_500.0)
-        );
+        assert_eq!(app.ticks.get("BTCUSDT_PERP").map(|t| t.p), Some(98_500.0));
         assert!(!app.log_lines.is_empty());
 
         app.core.shutdown();
@@ -1900,10 +2597,7 @@ mod tests {
             CoreServices::new(paths, Arc::new(|| {})).expect("CoreServices::new should succeed"),
         );
         core.db()
-            .set_setting(
-                LAST_CHART_KEY,
-                r#"{"symbol":"XAUUSD","tf":"60"}"#,
-            )
+            .set_setting(LAST_CHART_KEY, r#"{"symbol":"XAUUSD","tf":"60"}"#)
             .expect("persist last chart");
 
         let app = OrcaApp::with_core(core, &ctx);
@@ -1979,10 +2673,7 @@ mod tests {
 
         assert!(app.chart_panel.is_sample_data());
         assert_eq!(app.tick_msg_count, 1);
-        assert_eq!(
-            app.ticks.get(&active_symbol).map(|t| t.p),
-            Some(199_999.5)
-        );
+        assert_eq!(app.ticks.get(&active_symbol).map(|t| t.p), Some(199_999.5));
         assert_eq!(app.chart_panel.bars(), before_bars.as_slice());
 
         app.core.shutdown();
@@ -2001,7 +2692,11 @@ mod tests {
         app.realtime_started = true;
         app.ws_connected = true;
         app.core
-            .block_on(app.core.pia().start_realtime(vec!["BTCUSDT_PERP".to_string()]))
+            .block_on(
+                app.core
+                    .pia()
+                    .start_realtime(vec!["BTCUSDT_PERP".to_string()]),
+            )
             .expect("core runtime should be active")
             .expect("start_realtime");
         assert!(app.core.pia().is_realtime_running());
@@ -2040,7 +2735,11 @@ mod tests {
         app.realtime_started = true;
         app.ws_connected = true;
         app.core
-            .block_on(app.core.pia().start_realtime(vec!["BTCUSDT_PERP".to_string()]))
+            .block_on(
+                app.core
+                    .pia()
+                    .start_realtime(vec!["BTCUSDT_PERP".to_string()]),
+            )
             .expect("core runtime should be active")
             .expect("start_realtime");
         assert!(app.core.pia().is_realtime_running());
@@ -2113,19 +2812,20 @@ mod tests {
                 ]
             }
         })));
-        app.core.emit(CoreEvent::UsLiquidityLoaded(serde_json::json!({
-            "provider": {
-                "score": 68,
-                "label": "Expanding",
-                "net_liquidity": 6.18,
-                "trend": 1.25,
-                "components": [
-                    { "series": "WALCL", "unit": "T", "value": 7.05, "date": "2026-12-16" },
-                    { "series": "WTREGEN", "unit": "T", "value": 0.72, "date": "2026-12-16" },
-                    { "series": "RRPONTSYD", "unit": "T", "value": 0.15, "date": "2026-12-16" }
-                ]
-            }
-        })));
+        app.core
+            .emit(CoreEvent::UsLiquidityLoaded(serde_json::json!({
+                "provider": {
+                    "score": 68,
+                    "label": "Expanding",
+                    "net_liquidity": 6.18,
+                    "trend": 1.25,
+                    "components": [
+                        { "series": "WALCL", "unit": "T", "value": 7.05, "date": "2026-12-16" },
+                        { "series": "WTREGEN", "unit": "T", "value": 0.72, "date": "2026-12-16" },
+                        { "series": "RRPONTSYD", "unit": "T", "value": 0.15, "date": "2026-12-16" }
+                    ]
+                }
+            })));
         app.core.emit(CoreEvent::FearGreedLoaded(serde_json::json!({
             "score": 71.0,
             "label": "Greed",

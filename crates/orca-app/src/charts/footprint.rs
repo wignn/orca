@@ -347,7 +347,7 @@ pub fn render_footprint_canvas(
                         .size(10.5)
                         .strong()
                         .monospace()
-                        .color(theme.amber()),
+                        .color(theme.accent()),
                 );
                 if let Some(snap) = snapshot {
                     let status_color = match snap.status.as_str() {
@@ -545,7 +545,7 @@ pub fn render_footprint_canvas(
                 .clamp(0.08, 0.55) as f32;
 
             let bg = if buy_imb && sell_imb {
-                theme.amber().gamma_multiply(0.32)
+                theme.accent().gamma_multiply(0.32)
             } else if buy_imb {
                 theme.up().gamma_multiply(0.28)
             } else if sell_imb {
@@ -559,7 +559,7 @@ pub fn render_footprint_canvas(
                 plot_painter.rect_stroke(
                     cell_rect,
                     CornerRadius::same(1),
-                    Stroke::new(1.2, theme.amber()),
+                    Stroke::new(1.2, theme.accent()),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -674,7 +674,7 @@ pub fn render_footprint_canvas(
                 Vec2::new(bar_w, (row_h - 2.0).max(2.0)),
             );
             let color = if lvl.sell.saturating_add(lvl.buy) == profile.peak {
-                theme.amber()
+                theme.accent()
             } else if lvl.buy >= lvl.sell {
                 Color32::from_rgba_unmultiplied(theme.up().r(), theme.up().g(), theme.up().b(), 145)
             } else {

@@ -195,7 +195,7 @@ pub fn render_screener_panel(
                         .size(10.0)
                         .strong()
                         .monospace()
-                        .color(theme.amber()),
+                        .color(theme.accent()),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
@@ -223,7 +223,7 @@ pub fn render_screener_panel(
             for row in filtered.into_iter().take(120) {
                 let is_active = row.symbol.eq_ignore_ascii_case(active_symbol);
                 let fill = if is_active { theme.sel() } else { theme.panel() };
-                let stroke_color = if is_active { theme.amber() } else { theme.line() };
+                let stroke_color = if is_active { theme.accent() } else { theme.line() };
                 let resp = Frame::NONE
                     .fill(fill)
                     .stroke(Stroke::new(0.8, stroke_color))
@@ -236,7 +236,7 @@ pub fn render_screener_panel(
                                     .size(10.5)
                                     .strong()
                                     .monospace()
-                                    .color(if is_active { theme.amber() } else { theme.text() }),
+                                    .color(if is_active { theme.accent() } else { theme.text() }),
                             );
                             ui.label(
                                 RichText::new(format!("{:<11}", row.category))

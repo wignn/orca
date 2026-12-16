@@ -722,12 +722,12 @@ fn render_quick_chart_panel(
                             .size(10.0)
                             .strong()
                             .monospace()
-                            .color(if active { theme.on_amber() } else { theme.muted() }),
+                            .color(if active { theme.on_accent() } else { theme.muted() }),
                     )
-                    .fill(if active { theme.amber() } else { theme.panel() })
+                    .fill(if active { theme.accent() } else { theme.panel() })
                     .stroke(Stroke::new(
                         1.0,
-                        if active { theme.amber() } else { theme.line() },
+                        if active { theme.accent() } else { theme.line() },
                     ))
                     .corner_radius(CornerRadius::ZERO);
                     if ui.add(btn).on_hover_text(format!("Switch chart to {sym}")).clicked() {
@@ -761,12 +761,12 @@ fn render_quick_chart_panel(
                             .size(10.0)
                             .strong()
                             .monospace()
-                            .color(if active { theme.on_amber() } else { theme.muted() }),
+                            .color(if active { theme.on_accent() } else { theme.muted() }),
                     )
-                    .fill(if active { theme.amber() } else { theme.panel() })
+                    .fill(if active { theme.accent() } else { theme.panel() })
                     .stroke(Stroke::new(
                         1.0,
-                        if active { theme.amber() } else { theme.line() },
+                        if active { theme.accent() } else { theme.line() },
                     ))
                     .corner_radius(CornerRadius::ZERO);
                     if ui.add(btn).clicked() {
@@ -817,7 +817,7 @@ fn render_quick_chart_panel(
                         .size(9.5)
                         .strong()
                         .monospace()
-                        .color(theme.amber()),
+                        .color(theme.accent()),
                 )
                 .fill(theme.panel())
                 .stroke(Stroke::new(1.0, theme.line()))
@@ -847,13 +847,13 @@ fn render_quick_chart_panel(
                             ] {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 3.0;
-                                    ui.label(RichText::new(lbl).size(10.0).strong().monospace().color(theme.amber_dim()));
+                                    ui.label(RichText::new(lbl).size(10.0).strong().monospace().color(theme.accent_dim()));
                                     ui.label(RichText::new(val).size(10.0).monospace().color(theme.text_2()));
                                 });
                             }
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 3.0;
-                                ui.label(RichText::new("V").size(10.0).strong().monospace().color(theme.amber_dim()));
+                                ui.label(RichText::new("V").size(10.0).strong().monospace().color(theme.accent_dim()));
                                 ui.label(RichText::new(format!("{:.0}", last_bar.volume)).size(10.0).monospace().color(theme.text_2()));
                             });
                         }
@@ -912,15 +912,15 @@ pub(crate) fn render_filter_chip(
             .strong()
             .monospace()
             .color(if active {
-                theme.on_amber()
+                theme.on_accent()
             } else {
                 theme.text_2()
             }),
     )
-    .fill(if active { theme.amber() } else { theme.bar() })
+    .fill(if active { theme.accent() } else { theme.bar() })
     .stroke(Stroke::new(
         1.0,
-        if active { theme.amber() } else { theme.line() },
+        if active { theme.accent() } else { theme.line() },
     ))
     .corner_radius(CornerRadius::same(2));
     ui.add(btn)
@@ -966,7 +966,7 @@ pub(crate) fn render_monitor_panel<S, H, B>(
             panel_ui.allocate_exact_size(egui::vec2(inner_w, accent_h), Sense::hover());
         panel_ui
             .painter()
-            .rect_filled(accent_rect, CornerRadius::ZERO, theme.amber());
+            .rect_filled(accent_rect, CornerRadius::ZERO, theme.accent());
     }
 
     // Flush panel header (.ph)
@@ -988,7 +988,7 @@ pub(crate) fn render_monitor_panel<S, H, B>(
     let code_galley = panel_ui.painter().layout_no_wrap(
         code.to_string(),
         egui::FontId::monospace(10.5),
-        theme.amber(),
+        theme.accent(),
     );
     let code_w = (code_galley.size().x + 14.0).max(40.0).min(inner_w);
     let code_rect = Rect::from_min_size(hdr_rect.min, egui::vec2(code_w, header_height));
@@ -1008,7 +1008,7 @@ pub(crate) fn render_monitor_panel<S, H, B>(
             code_rect.center().y - code_galley.size().y * 0.5,
         ),
         code_galley,
-        theme.amber(),
+        theme.accent(),
     );
 
     let hdr_left = (code_rect.right() + 6.0).min(hdr_rect.right());

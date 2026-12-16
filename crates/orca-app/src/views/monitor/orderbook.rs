@@ -231,7 +231,7 @@ fn render_ladder_row(
     );
 
     let is_wall = is_wall_level(level, wall_threshold);
-    let size_color = if is_wall { theme.amber() } else { theme.text() };
+    let size_color = if is_wall { theme.accent() } else { theme.text() };
     p.with_clip_rect(c1.intersect(base_clip)).text(
         Pos2::new(c1.right(), cy),
         egui::Align2::RIGHT_CENTER,
@@ -402,21 +402,21 @@ pub fn render_orderbook_panel(
                 egui::Align2::LEFT_CENTER,
                 "PRICE",
                 egui::FontId::monospace(9.5),
-                theme.amber_dim(),
+                theme.accent_dim(),
             );
             p.with_clip_rect(h1.intersect(base_clip)).text(
                 Pos2::new(h1.right(), cy),
                 egui::Align2::RIGHT_CENTER,
                 size_hdr,
                 egui::FontId::monospace(9.5),
-                theme.amber_dim(),
+                theme.accent_dim(),
             );
             p.with_clip_rect(h2.intersect(base_clip)).text(
                 Pos2::new(h2.right(), cy),
                 egui::Align2::RIGHT_CENTER,
                 "TOTAL",
                 egui::FontId::monospace(9.5),
-                theme.amber_dim(),
+                theme.accent_dim(),
             );
 
             let spread_h = 20.0;
@@ -460,7 +460,7 @@ pub fn render_orderbook_panel(
                 let spread_galley = mp.layout_no_wrap(
                     spread_txt,
                     egui::FontId::monospace(9.5),
-                    theme.amber(),
+                    theme.accent(),
                 );
                 let spread_left =
                     (mid_rect.right() - 6.0 - spread_galley.size().x).max(mid_rect.left() + 6.0);
@@ -485,7 +485,7 @@ pub fn render_orderbook_panel(
                         mid_rect.center().y - spread_galley.size().y * 0.5,
                     ),
                     spread_galley,
-                    theme.amber(),
+                    theme.accent(),
                 );
             } else {
                 mp.with_clip_rect(mid_rect.intersect(base_clip)).text(
@@ -493,7 +493,7 @@ pub fn render_orderbook_panel(
                     egui::Align2::CENTER_CENTER,
                     spread_txt,
                     egui::FontId::monospace(9.5),
-                    theme.amber(),
+                    theme.accent(),
                 );
             }
 
@@ -585,10 +585,10 @@ pub fn render_trade_tape_panel(
             let x_c4_r = hdr_rect.right() - 8.0;
 
             let p = ui.painter();
-            p.text(Pos2::new(x_time, cy), egui::Align2::LEFT_CENTER, "TIME", egui::FontId::monospace(9.5), theme.amber_dim());
-            p.text(Pos2::new(x_c2, cy), egui::Align2::LEFT_CENTER, if trade_mode { "SIDE" } else { "BID" }, egui::FontId::monospace(9.5), theme.amber_dim());
-            p.text(Pos2::new(x_c3_r, cy), egui::Align2::RIGHT_CENTER, if trade_mode { "SIZE" } else { "ASK" }, egui::FontId::monospace(9.5), theme.amber_dim());
-            p.text(Pos2::new(x_c4_r, cy), egui::Align2::RIGHT_CENTER, if trade_mode { "PRICE" } else { "SPREAD / LAST" }, egui::FontId::monospace(9.5), theme.amber_dim());
+            p.text(Pos2::new(x_time, cy), egui::Align2::LEFT_CENTER, "TIME", egui::FontId::monospace(9.5), theme.accent_dim());
+            p.text(Pos2::new(x_c2, cy), egui::Align2::LEFT_CENTER, if trade_mode { "SIDE" } else { "BID" }, egui::FontId::monospace(9.5), theme.accent_dim());
+            p.text(Pos2::new(x_c3_r, cy), egui::Align2::RIGHT_CENTER, if trade_mode { "SIZE" } else { "ASK" }, egui::FontId::monospace(9.5), theme.accent_dim());
+            p.text(Pos2::new(x_c4_r, cy), egui::Align2::RIGHT_CENTER, if trade_mode { "PRICE" } else { "SPREAD / LAST" }, egui::FontId::monospace(9.5), theme.accent_dim());
 
             let scroll_h = (body_h - hdr_h).max(40.0);
             egui::ScrollArea::vertical()

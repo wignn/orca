@@ -151,7 +151,7 @@ impl AlertsState {
                     Some(n) => format!("ALERT {} ({n})", dir.as_str().to_ascii_uppercase()),
                     None => format!("ALERT {}", dir.as_str().to_ascii_uppercase()),
                 };
-                PriceLine::new(a.target_price, theme.amber())
+                PriceLine::new(a.target_price, theme.warn())
                     .with_style(LineStyle::Dotted)
                     .with_width(1.2)
                     .with_title(title)
@@ -177,7 +177,7 @@ pub fn render_alerts_panel(
                 .size(11.0)
                 .strong()
                 .monospace()
-                .color(theme.amber()),
+                .color(theme.accent()),
         );
         ui.label(RichText::new("TARGET").size(10.0).monospace().color(theme.muted()));
         ui.add_sized(
@@ -214,9 +214,9 @@ pub fn render_alerts_panel(
                 .size(10.0)
                 .strong()
                 .monospace()
-                .color(theme.on_amber()),
+                .color(theme.on_accent()),
         )
-        .fill(theme.amber())
+        .fill(theme.accent())
         .corner_radius(CornerRadius::same(2));
         if ui.add(add_btn).clicked() {
             match state
@@ -283,7 +283,7 @@ pub fn render_alerts_panel(
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             if ui
-                                .selectable_label(false, RichText::new(&alert.symbol).size(10.5).strong().monospace().color(theme.amber()))
+                                .selectable_label(false, RichText::new(&alert.symbol).size(10.5).strong().monospace().color(theme.accent()))
                                 .clicked()
                             {
                                 action = Some(AlertsPanelAction::FocusSymbol(alert.symbol.clone()));

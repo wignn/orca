@@ -1,5 +1,6 @@
 //! `egui-charts` wrapper widget and PIA data adapter for ORCA Enterprise.
 
+mod alpha;
 pub mod datafeed;
 #[allow(dead_code)] // Wired into AlphaWorkspaceState in Step 6.
 pub mod footprint;
@@ -11,20 +12,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, TimeDelta, Utc};
+#[cfg(test)]
+use egui_charts::studies::EMA;
 use egui_charts::{
-    Chart, ChartBuilder,
     config::{ChartConfig, DrawingToolType, NavigationButtons},
     data::Datafeed,
     drawings::Drawing,
     model::{Bar, BarClock, ChartType, Marker, PriceLine, Timeframe},
-    studies::{CustomIndicator, Indicator, IndicatorFactory, InputValue, Volume},
+    studies::{CustomIndicator, Indicator, IndicatorFactory, InputValue, StudyTemplate, Volume},
     theme::Theme,
     widget::{ImageExportOptions, SeriesId},
+    Chart, ChartBuilder,
 };
-#[cfg(test)]
-use egui_charts::studies::EMA;
 use orca_core::{db::StoredIndicator, market_ipc::MarketTick};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use self::datafeed::OrcaDatafeed;
 use crate::theme::{OrcaTheme, ResolvedTheme};
@@ -41,6 +42,10 @@ pub struct OrcaChartPanel {
     feed_paused: bool,
     monitor_readonly: bool,
     pre_readonly_unlocked_ids: Vec<usize>,
+    alpha_workspace: bool,
+    alpha_preset: bool,
+    alpha_studies: Vec<SeriesId>,
+    replay_restore_state: Option<(bool, bool)>,
 }
 
 impl OrcaChartPanel {
@@ -120,6 +125,10 @@ impl OrcaChartPanel {
             feed_paused: false,
             monitor_readonly: true,
             pre_readonly_unlocked_ids: Vec::new(),
+            alpha_workspace: false,
+            alpha_preset: true,
+            alpha_studies: Vec::new(),
+            replay_restore_state: None,
         };
         panel.apply_view_mode(true);
         panel
@@ -143,6 +152,10 @@ impl OrcaChartPanel {
             feed_paused: false,
             monitor_readonly: true,
             pre_readonly_unlocked_ids: Vec::new(),
+            alpha_workspace: false,
+            alpha_preset: true,
+            alpha_studies: Vec::new(),
+            replay_restore_state: None,
         };
         panel.apply_view_mode(true);
         panel
@@ -187,6 +200,188 @@ impl OrcaChartPanel {
             dm.set_eraser_mode(false);
             dm.deselect();
         }
+    }
+
+    pub fn set_alpha_workspace(&mut self, enabled: bool) {
+        if self.alpha_workspace == enabled {
+            return;
+        }
+        self.alpha_workspace = enabled;
+        self.set_monitor_readonly(!enabled);
+        self.apply_workspace_style();
+        self.refresh_alpha_studies();
+        if enabled && self.using_sample_data {
+            self.fit_sample_view();
+        }
+    }
+
+    fn apply_workspace_style(&mut self) {
+        let mut theme = to_egui_charts_theme(&self.theme);
+        if self.alpha_workspace {
+            theme.chart.bg = self.theme.canvas();
+            theme.chart.bg_axis = self.theme.canvas();
+            theme.chart.grid_line = self.theme.line_2().gamma_multiply(0.65);
+            theme.chart.grid_line_major = theme.chart.grid_line;
+        }
+        self.chart.set_theme_override(Some(theme));
+        let mut options = self.chart.chart_options().clone();
+        options.tooltip.on_long_press = self.alpha_workspace;
+        options.time_scale.lock_visible_time_range_on_resize = self.alpha_workspace;
+        self.chart.set_chart_options(options);
+        let cfg = self.chart.config_mut();
+        if self.alpha_workspace {
+            cfg.background_color = self.theme.canvas();
+            cfg.grid_color = self.theme.line_2().gamma_multiply(0.65);
+            cfg.right_axis_width = 60.0;
+            cfg.volume_height_fraction = 0.24;
+            cfg.show_indicator_backdrop = false;
+            cfg.show_symbol_labels = true;
+            cfg.show_legend_volume = true;
+            cfg.title_as_description = false;
+            cfg.show_market_status = false;
+            cfg.show_prev_close_line = false;
+            cfg.show_symbol_prev_close = false;
+            cfg.show_high_low = false;
+            cfg.show_bid_ask = false;
+            cfg.show_extended_session_price = false;
+            cfg.show_currency = true;
+            cfg.show_countdown = !self.using_sample_data;
+        } else {
+            cfg.background_color = self.theme.bg();
+            cfg.grid_color = self.theme.line_2();
+            let defaults = ChartConfig::default();
+            cfg.right_axis_width = defaults.right_axis_width;
+            cfg.volume_height_fraction = defaults.volume_height_fraction;
+            cfg.show_indicator_backdrop = defaults.show_indicator_backdrop;
+            cfg.show_legend_volume = defaults.show_legend_volume;
+            cfg.title_as_description = defaults.title_as_description;
+            cfg.show_market_status = defaults.show_market_status;
+            cfg.show_prev_close_line = defaults.show_prev_close_line;
+            cfg.show_symbol_prev_close = defaults.show_symbol_prev_close;
+            cfg.show_high_low = defaults.show_high_low;
+            cfg.show_bid_ask = defaults.show_bid_ask;
+            cfg.show_extended_session_price = defaults.show_extended_session_price;
+            cfg.show_currency = defaults.show_currency;
+        }
+    }
+
+    pub fn alpha_preset(&self) -> bool {
+        self.alpha_preset
+    }
+
+    pub fn set_alpha_preset(&mut self, enabled: bool) {
+        if self.alpha_preset != enabled {
+            self.alpha_preset = enabled;
+            self.refresh_alpha_studies();
+        }
+    }
+
+    fn refresh_alpha_studies(&mut self) {
+        for id in self.alpha_studies.drain(..) {
+            self.chart.set_indicator_user_edit_enabled(id, true);
+            self.chart.remove_series(id);
+        }
+        if !self.alpha_workspace || !self.alpha_preset {
+            return;
+        }
+        for (study, caption) in alpha::studies(&self.theme).into_iter().zip([
+            "20 Simple 2",
+            "5–60 EMA",
+            "24 70 Up / down",
+            "14 SMA 14",
+        ]) {
+            let name = study.name();
+            if self
+                .chart
+                .indicators()
+                .any(|(_, current)| current.name() == name)
+            {
+                continue;
+            }
+            let is_overlay = study.is_overlay();
+            let id = self.chart.add_indicator(study);
+            self.chart.set_indicator_inputs(id, caption);
+            self.chart.set_indicator_user_edit_enabled(id, false);
+            self.alpha_studies.push(id);
+            if !is_overlay {
+                if let Some(pane) = self.chart.series_pane(id) {
+                    self.chart.set_pane_height(pane, 138.0);
+                }
+            }
+        }
+    }
+
+    fn is_user_study(&self, id: SeriesId, study: &dyn Indicator, exclude: &[SeriesId]) -> bool {
+        !study.is_volume() && !self.alpha_studies.contains(&id) && !exclude.contains(&id)
+    }
+
+    pub fn user_studies(&self, exclude: &[SeriesId]) -> Vec<(SeriesId, String)> {
+        self.chart
+            .indicators()
+            .filter(|(id, study)| self.is_user_study(*id, *study, exclude))
+            .map(|(id, study)| (id, study.name().to_owned()))
+            .collect()
+    }
+
+    pub fn stored_user_indicators(&self, exclude: &[SeriesId]) -> Vec<StoredIndicator> {
+        let studies = self
+            .chart
+            .indicators()
+            .filter(|(id, study)| self.is_user_study(*id, *study, exclude));
+        stored_indicators(studies, &self.symbol)
+    }
+
+    pub fn set_visible_time_range(&mut self, from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
+        self.chart
+            .set_visible_time_range(egui_charts::widget::VisibleTimeRange::new(from, to))
+    }
+
+    pub fn reset_time_scale(&mut self) {
+        self.chart.reset_chart_view();
+        self.chart.enable_tracking_mode();
+    }
+
+    pub fn zoom_chart(&mut self, delta: i32) {
+        let (spacing, offset) = self.chart.get_time_scale_state();
+        self.chart
+            .apply_synced_time_scale(spacing * 1.25_f32.powi(delta), offset);
+    }
+
+    pub fn drawing_toolbar_state(&self) -> (Option<DrawingToolType>, bool, bool, bool) {
+        let drawings = self.chart.drawings();
+        (
+            self.active_drawing_tool(),
+            drawings.options.magnet_mode,
+            drawings.is_locked(),
+            drawings.is_hidden(),
+        )
+    }
+
+    pub fn toggle_drawing_magnet(&mut self) {
+        let drawings = self.chart.drawings_mut();
+        drawings.options.magnet_mode = !drawings.options.magnet_mode;
+    }
+
+    pub fn toggle_drawings_lock(&mut self) {
+        let drawings = self.chart.drawings_mut();
+        drawings.set_locked(!drawings.is_locked());
+    }
+
+    pub fn toggle_drawings_hidden(&mut self) {
+        let drawings = self.chart.drawings_mut();
+        drawings.set_hidden(!drawings.is_hidden());
+    }
+
+    pub fn delete_selected_drawings(&mut self) {
+        self.chart.delete_selected_drawings();
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.chart.undo()
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.chart.redo()
     }
 
     /// Attaches an async [`OrcaDatafeed`] to this chart panel for live/paginated history.
@@ -236,7 +431,7 @@ impl OrcaChartPanel {
         }
 
         if !has_ema_period(&self.chart, 20) {
-            let ema20 = build_ema_indicator(&factory, 20, self.theme.amber());
+            let ema20 = build_ema_indicator(&factory, 20, self.theme.accent());
             self.chart.add_indicator(ema20);
         }
 
@@ -248,61 +443,8 @@ impl OrcaChartPanel {
 
     /// Synchronizes non-volume studies from F2's persisted `indicators` rows for the active symbol.
     pub fn sync_indicators_from_stored(&mut self, stored: &[StoredIndicator]) {
-        self.chart.config_mut().show_volume = true;
-        let factory = IndicatorFactory::new();
-        if !self.chart.indicators().any(|(_, s)| s.is_volume()) {
-            let chart_theme = to_egui_charts_theme(&self.theme);
-            let mut volume = factory
-                .create("Volume")
-                .unwrap_or_else(|| Box::new(Volume::default()));
-            volume.set_colors(vec![
-                chart_theme.chart.volume_up(),
-                chart_theme.chart.volume_down(),
-            ]);
-            self.chart.add_indicator(volume);
-        }
-
-        let existing_non_vol: Vec<SeriesId> = self
-            .chart
-            .indicators()
-            .filter(|(_, s)| !s.is_volume())
-            .map(|(id, _)| id)
-            .collect();
-        for id in existing_non_vol {
-            let _ = self.chart.remove_series(id);
-        }
-
-        let catalog = factory.list();
-        for item in stored.iter().filter(|ind| ind.visible) {
-            let trimmed = item.name.trim();
-            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("volume") {
-                continue;
-            }
-            let Some(canonical_name) = catalog
-                .iter()
-                .find(|name| name.eq_ignore_ascii_case(trimmed))
-                .cloned()
-            else {
-                continue;
-            };
-            let Some(mut study) = factory.create(&canonical_name) else {
-                continue;
-            };
-
-            if let Ok(params_val) = serde_json::from_str::<Value>(&item.calc_params_json) {
-                apply_stored_indicator_params(&mut *study, &params_val);
-            }
-            if let Some(styles_raw) = item.styles_json.as_deref() {
-                if let Ok(styles_val) = serde_json::from_str::<Value>(styles_raw) {
-                    if let Some(hex) = styles_val.get("color").and_then(Value::as_str) {
-                        if let Some(color) = parse_hex_color(hex) {
-                            study.set_colors(vec![color]);
-                        }
-                    }
-                }
-            }
-            self.chart.add_indicator(study);
-        }
+        apply_stored_indicators_to_chart(&mut self.chart, stored, &self.theme, false);
+        self.refresh_alpha_studies();
     }
 
     /// Returns active non-volume studies as `(label, color)` badges for the panel header.
@@ -320,7 +462,7 @@ impl OrcaChartPanel {
                     .colors()
                     .first()
                     .copied()
-                    .unwrap_or_else(|| self.theme.amber());
+                    .unwrap_or_else(|| self.theme.accent());
                 (lbl, col)
             })
             .collect()
@@ -361,12 +503,23 @@ impl OrcaChartPanel {
             self.chart.set_feed_paused(true);
             self.feed_paused = true;
         }
-        let rows = sample_candle_rows(&self.symbol, &self.timeframe, 120);
-        let mut parsed: Vec<Bar> = rows.iter().filter_map(parse_candle_row).collect();
-        parsed.sort_by_key(|bar| bar.time);
+        let parsed = sample_bars_for_symbol(&self.symbol, &self.timeframe, 120);
         self.using_sample_data = true;
         self.chart.set_data(SeriesId::MAIN, parsed);
         self.chart.enable_tracking_mode();
+        if self.alpha_workspace {
+            self.fit_sample_view();
+        }
+    }
+
+    fn fit_sample_view(&mut self) {
+        let bars = self.bars();
+        if let (Some(first), Some(last)) = (bars.get(bars.len().saturating_sub(78)), bars.last()) {
+            self.chart
+                .set_visible_time_range(egui_charts::widget::VisibleTimeRange::new(
+                    first.time, last.time,
+                ));
+        }
     }
 
     /// Merges a live [`MarketTick`] into the latest forming bar if it falls in the active
@@ -440,7 +593,8 @@ impl OrcaChartPanel {
             chart_theme.chart.volume_up(),
             chart_theme.chart.volume_down(),
         ];
-        self.chart.set_theme_override(Some(chart_theme));
+        self.apply_workspace_style();
+        self.refresh_alpha_studies();
 
         let ema20_id = self
             .chart
@@ -449,8 +603,8 @@ impl OrcaChartPanel {
             .map(|(id, _)| id);
         if let Some(id) = ema20_id {
             if let Some(ema20) = self.chart.indicator_mut(id) {
-                if ema20.colors().first() != Some(&theme.amber()) {
-                    ema20.set_colors(vec![theme.amber()]);
+                if ema20.colors().first() != Some(&theme.accent()) {
+                    ema20.set_colors(vec![theme.accent()]);
                 }
             }
         }
@@ -550,6 +704,7 @@ impl OrcaChartPanel {
 
     pub fn available_studies() -> Vec<String> {
         let mut names = IndicatorFactory::new().list();
+        names.retain(|name| name != "Volume");
         names.sort();
         names
     }
@@ -583,11 +738,24 @@ impl OrcaChartPanel {
     }
 
     pub fn active_drawing_tool(&self) -> Option<DrawingToolType> {
-        self.chart.drawings().active_tool()
+        let drawings = self.chart.drawings();
+        if drawings.is_eraser_mode() {
+            Some(DrawingToolType::Eraser)
+        } else {
+            drawings.active_tool()
+        }
     }
 
     pub fn set_drawing_tool(&mut self, tool: Option<DrawingToolType>) {
-        self.chart.drawings_mut().set_active_tool(tool);
+        let drawings = self.chart.drawings_mut();
+        match tool {
+            Some(DrawingToolType::Eraser) => drawings.set_eraser_mode(true),
+            Some(DrawingToolType::FontIcon) => drawings.start_icon_insertion("★".to_owned()),
+            other => {
+                drawings.set_eraser_mode(false);
+                drawings.set_active_tool(other);
+            }
+        }
     }
 
     pub fn create_drawing(
@@ -627,7 +795,10 @@ impl OrcaChartPanel {
     }
 
     pub fn import_drawings_json(&mut self, json: &str) -> Result<usize, String> {
-        let skipped = self.chart.load_drawings(json).map_err(|e| format!("{e:?}"))?;
+        let skipped = self
+            .chart
+            .load_drawings(json)
+            .map_err(|e| format!("{e:?}"))?;
         Ok(skipped.len())
     }
 
@@ -640,6 +811,8 @@ impl OrcaChartPanel {
     }
 
     pub fn set_replay_slice(&mut self, bars: &[Bar]) {
+        self.replay_restore_state
+            .get_or_insert((self.using_sample_data, self.feed_paused));
         if self.has_feed() {
             self.chart.set_feed_paused(true);
             self.feed_paused = true;
@@ -651,14 +824,21 @@ impl OrcaChartPanel {
 
     pub fn restore_after_replay(&mut self, bars: Vec<Bar>) {
         self.chart.set_data(SeriesId::MAIN, bars);
-        if self.has_feed() {
-            self.chart.set_feed_paused(false);
-            self.feed_paused = false;
+        if let Some((sample, paused)) = self.replay_restore_state.take() {
+            self.using_sample_data = sample;
+            if self.has_feed() {
+                self.chart.set_feed_paused(paused);
+                self.feed_paused = paused;
+            }
         }
         self.chart.enable_tracking_mode();
     }
 
-    pub fn export_snapshot_png(&self, ctx: &egui::Context, save_dir: &Path) -> Result<PathBuf, String> {
+    pub fn export_snapshot_png(
+        &self,
+        ctx: &egui::Context,
+        save_dir: &Path,
+    ) -> Result<PathBuf, String> {
         std::fs::create_dir_all(save_dir)
             .map_err(|e| format!("failed to create snapshot directory: {e}"))?;
         let png_bytes = self
@@ -710,6 +890,29 @@ fn parse_hex_color(raw: &str) -> Option<egui::Color32> {
     }
 }
 
+fn format_hex_color(c: egui::Color32) -> String {
+    if c.a() == 255 {
+        format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+    } else {
+        format!("#{:02x}{:02x}{:02x}{:02x}", c.r(), c.g(), c.b(), c.a())
+    }
+}
+
+fn input_value_to_json(val: &InputValue) -> Value {
+    match val {
+        InputValue::Length(n) => json!(n),
+        InputValue::Integer(n) => json!(n),
+        InputValue::Number(n) => json!(n),
+        InputValue::Choice(idx) => json!(idx),
+        InputValue::Toggle(b) => json!(b),
+        InputValue::Color(c) => json!(format_hex_color(*c)),
+        InputValue::Timeframe(tf) => json!(tf.map(|t| t.as_str().into_owned())),
+        InputValue::TimeOfDay(t) => json!(t.format("%H:%M").to_string()),
+        InputValue::Symbol(s) | InputValue::Text(s) | InputValue::TimeZone(s) => json!(s),
+        other => serde_json::to_value(other).unwrap_or(Value::Null),
+    }
+}
+
 fn coerce_input_value(template: &InputValue, raw: &Value) -> Option<InputValue> {
     match template {
         InputValue::Length(_) => raw
@@ -724,9 +927,204 @@ fn coerce_input_value(template: &InputValue, raw: &Value) -> Option<InputValue> 
             .as_f64()
             .filter(|f| f.is_finite())
             .map(InputValue::Number),
+        InputValue::Choice(_) => raw
+            .as_u64()
+            .or_else(|| raw.as_f64().filter(|f| *f >= 0.0).map(|f| f as u64))
+            .map(|n| InputValue::Choice(n as usize)),
         InputValue::Toggle(_) => raw.as_bool().map(InputValue::Toggle),
+        InputValue::Color(_) => raw
+            .as_str()
+            .and_then(parse_hex_color)
+            .map(InputValue::Color),
+        InputValue::Symbol(_) => raw.as_str().map(|s| InputValue::Symbol(s.to_string())),
+        InputValue::TimeZone(_) => raw.as_str().map(|s| InputValue::TimeZone(s.to_string())),
         InputValue::Text(_) => raw.as_str().map(|s| InputValue::Text(s.to_string())),
+        InputValue::TimeOfDay(_) => raw
+            .as_str()
+            .and_then(|s| chrono::NaiveTime::parse_from_str(s.trim(), "%H:%M").ok())
+            .map(InputValue::TimeOfDay),
+        InputValue::Timeframe(_) => {
+            if raw.is_null() {
+                Some(InputValue::Timeframe(None))
+            } else {
+                raw.as_str()
+                    .and_then(|s| Timeframe::from_resolution(s.trim()))
+                    .map(|tf| InputValue::Timeframe(Some(tf)))
+            }
+        }
         _ => None,
+    }
+}
+
+/// Extracts all non-volume studies configured on `chart` into serializable [`StoredIndicator`] rows
+/// for SQLite persistence and automatic synchronization onto F1 Monitor.
+#[cfg(test)]
+pub fn extract_stored_indicators(chart: &Chart, symbol: &str) -> Vec<StoredIndicator> {
+    stored_indicators(
+        chart.indicators().filter(|(_, study)| !study.is_volume()),
+        symbol,
+    )
+}
+
+fn stored_indicators<'a>(
+    studies: impl Iterator<Item = (SeriesId, &'a dyn Indicator)>,
+    symbol: &str,
+) -> Vec<StoredIndicator> {
+    let clean_sym = symbol.trim().to_ascii_uppercase();
+    if clean_sym.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    for (idx, (_, study)) in studies.enumerate() {
+        let template = StudyTemplate::from_study(study);
+        let reg_name = study.registered_name().trim();
+        let study_name = if reg_name.is_empty() {
+            study.name().trim()
+        } else {
+            reg_name
+        };
+        if study_name.is_empty() {
+            continue;
+        }
+
+        let mut params_map = serde_json::Map::new();
+        for inp in study.inputs() {
+            params_map.insert(inp.id, input_value_to_json(&inp.value));
+        }
+        let calc_params_json = Value::Object(params_map).to_string();
+
+        let colors_hex: Vec<String> = study.colors().into_iter().map(format_hex_color).collect();
+        let mut styles_obj = serde_json::Map::new();
+        if let Some(first) = colors_hex.first() {
+            styles_obj.insert("color".to_string(), json!(first));
+        }
+        if !colors_hex.is_empty() {
+            styles_obj.insert("colors".to_string(), json!(colors_hex));
+        }
+        if let Ok(tpl_val) = serde_json::to_value(&template) {
+            styles_obj.insert("template".to_string(), tpl_val);
+        }
+
+        let safe_id: String = study_name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+
+        out.push(StoredIndicator {
+            id: format!("f2_{clean_sym}_{safe_id}_{idx}"),
+            symbol: clean_sym.clone(),
+            name: study_name.to_string(),
+            pane_id: if study.is_overlay() {
+                "main".to_string()
+            } else {
+                "sub".to_string()
+            },
+            calc_params_json,
+            visible: study.is_visible(),
+            styles_json: Some(Value::Object(styles_obj).to_string()),
+        });
+    }
+    out
+}
+
+/// Applies persisted [`StoredIndicator`] rows onto `chart`.
+/// When `include_hidden` is `false` (F1 Monitor), hidden rows are omitted so Monitor stays clean.
+pub fn apply_stored_indicators_to_chart(
+    chart: &mut Chart,
+    stored: &[StoredIndicator],
+    theme: &OrcaTheme,
+    include_hidden: bool,
+) {
+    chart.config_mut().show_volume = true;
+    let factory = IndicatorFactory::new();
+    if !chart.indicators().any(|(_, s)| s.is_volume()) {
+        let chart_theme = to_egui_charts_theme(theme);
+        let mut volume = factory
+            .create("Volume")
+            .unwrap_or_else(|| Box::new(Volume::default()));
+        volume.set_colors(vec![
+            chart_theme.chart.volume_up(),
+            chart_theme.chart.volume_down(),
+        ]);
+        chart.add_indicator(volume);
+    }
+
+    let existing_non_vol: Vec<SeriesId> = chart
+        .indicators()
+        .filter(|(_, s)| !s.is_volume())
+        .map(|(id, _)| id)
+        .collect();
+    for id in existing_non_vol {
+        let _ = chart.remove_series(id);
+    }
+
+    let catalog = factory.list();
+    for item in stored {
+        if !include_hidden && !item.visible {
+            continue;
+        }
+        let trimmed = item.name.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("volume") {
+            continue;
+        }
+
+        let styles_val = item
+            .styles_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+
+        if let Some(tpl_val) = styles_val.as_ref().and_then(|v| v.get("template")) {
+            if let Ok(tpl) = serde_json::from_value::<StudyTemplate>(tpl_val.clone()) {
+                if let Ok(mut study) = tpl.create_with(&factory) {
+                    if !study.is_volume() {
+                        study.set_visible(item.visible);
+                        chart.add_indicator(study);
+                        continue;
+                    }
+                }
+            }
+        }
+
+        let Some(canonical_name) = catalog
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(trimmed))
+            .cloned()
+        else {
+            continue;
+        };
+        let Some(mut study) = factory.create(&canonical_name) else {
+            continue;
+        };
+
+        if let Ok(params_val) = serde_json::from_str::<Value>(&item.calc_params_json) {
+            apply_stored_indicator_params(&mut *study, &params_val);
+        }
+        if let Some(sv) = styles_val.as_ref() {
+            if let Some(arr) = sv.get("colors").and_then(Value::as_array) {
+                let mut parsed_colors = Vec::new();
+                for entry in arr {
+                    if let Some(hex) = entry.as_str().and_then(parse_hex_color) {
+                        parsed_colors.push(hex);
+                    }
+                }
+                if !parsed_colors.is_empty() {
+                    study.set_colors(parsed_colors);
+                }
+            } else if let Some(hex) = sv.get("color").and_then(Value::as_str) {
+                if let Some(color) = parse_hex_color(hex) {
+                    study.set_colors(vec![color]);
+                }
+            }
+        }
+        study.set_visible(item.visible);
+        chart.add_indicator(study);
     }
 }
 
@@ -816,6 +1214,23 @@ pub fn parse_timeframe(raw: &str) -> Timeframe {
     }
 }
 
+/// Maps [`egui_charts::model::Timeframe`] back to ORCA's storage/REST resolution string.
+pub(crate) fn timeframe_to_orca_str(tf: Timeframe) -> String {
+    match tf {
+        Timeframe::Min1 => "1".to_string(),
+        Timeframe::Min5 => "5".to_string(),
+        Timeframe::Min15 => "15".to_string(),
+        Timeframe::Min30 => "30".to_string(),
+        Timeframe::Hour1 => "60".to_string(),
+        Timeframe::Hour4 => "240".to_string(),
+        Timeframe::Day1 => "1D".to_string(),
+        Timeframe::Week1 => "1W".to_string(),
+        Timeframe::Month1 => "1M".to_string(),
+        Timeframe::Custom(secs) if secs.get().is_multiple_of(60) => (secs.get() / 60).to_string(),
+        other => other.as_str().into_owned(),
+    }
+}
+
 /// Maps [`OrcaTheme`] tokens onto a self-contained [`egui_charts::theme::Theme`].
 pub fn to_egui_charts_theme(theme: &OrcaTheme) -> Theme {
     let is_dark = theme.resolved() == ResolvedTheme::Dark;
@@ -823,8 +1238,7 @@ pub fn to_egui_charts_theme(theme: &OrcaTheme) -> Theme {
         Theme::dark()
     } else {
         Theme::light()
-    }
-    .with_accent(theme.amber());
+    };
 
     out.ui.panel_bg = theme.panel();
     out.ui.panel_bg_secondary = theme.bar_2();
@@ -832,24 +1246,28 @@ pub fn to_egui_charts_theme(theme: &OrcaTheme) -> Theme {
     out.ui.text = theme.text();
     out.ui.text_secondary = theme.text_2();
     out.ui.text_muted = theme.muted();
-    out.ui.border = theme.line();
-    out.ui.border_control = theme.line_2();
     out.ui.btn_bg_hover = theme.bar();
+    out = out.with_accent(theme.accent());
+
+    out.ui.border = theme.line_2();
+    out.ui.border_control = theme.line();
     out.ui.btn_bg_active = theme.sel();
     out.ui.success = theme.up();
     out.ui.danger_bg = theme.down();
     out.ui.warning = theme.warn();
+    out.ui.error = theme.down();
+    out.ui.info = theme.s1();
     out.ui.take_profit = theme.up();
     out.ui.stop_loss = theme.down();
 
     out.chart.bg = theme.bg();
-    out.chart.bg_axis = theme.panel();
+    out.chart.bg_axis = theme.bg();
     out.chart.bg_tooltip = theme.bar();
     out.chart.grid_line = theme.line_2();
     out.chart.grid_line_major = theme.line();
-    out.chart.axis_text = theme.text_2();
+    out.chart.axis_text = theme.text();
     out.chart.axis_text_secondary = theme.muted();
-    out.chart.crosshair_line = theme.amber_dim();
+    out.chart.crosshair_line = theme.muted();
     out.chart.crosshair_label_bg = theme.bar();
     out.chart.crosshair_label_text = theme.text();
     out.chart.candle_up = theme.up();
@@ -949,9 +1367,9 @@ fn sample_candle_rows(symbol: &str, timeframe: &str, count: usize) -> Vec<Value>
     let latest_open = now_secs - now_secs.rem_euclid(step_secs);
     let (base, amplitude) = base_price_for_symbol(symbol);
 
-    let seed: u64 = symbol
-        .bytes()
-        .fold(0x9E37_79B9_7F4A_7C15_u64, |acc, b| acc.wrapping_mul(131).wrapping_add(u64::from(b)));
+    let seed: u64 = symbol.bytes().fold(0x9E37_79B9_7F4A_7C15_u64, |acc, b| {
+        acc.wrapping_mul(131).wrapping_add(u64::from(b))
+    });
 
     let mut rows = Vec::with_capacity(count);
     let mut prev_close = base;
@@ -979,6 +1397,14 @@ fn sample_candle_rows(symbol: &str, timeframe: &str, count: usize) -> Vec<Value>
         }));
     }
     rows
+}
+
+/// Generates deterministic ascending sample OHLCV [`Bar`]s for offline previews and multi-chart slots.
+pub(crate) fn sample_bars_for_symbol(symbol: &str, timeframe: &str, count: usize) -> Vec<Bar> {
+    let rows = sample_candle_rows(symbol, timeframe, count);
+    let mut parsed: Vec<Bar> = rows.iter().filter_map(parse_candle_row).collect();
+    parsed.sort_by_key(|bar| bar.time);
+    parsed
 }
 
 #[cfg(test)]
@@ -1236,7 +1662,7 @@ mod tests {
         assert!(emas.iter().all(|(_, s)| s.is_overlay()));
         assert!(emas.iter().any(|(_, s)| {
             s.line_names().first().map(String::as_str) == Some("EMA(20)")
-                && s.colors().first() == Some(&theme.amber())
+                && s.colors().first() == Some(&theme.accent())
         }));
         assert!(emas.iter().any(|(_, s)| {
             s.line_names().first().map(String::as_str) == Some("EMA(50)")
@@ -1252,16 +1678,22 @@ mod tests {
         theme.set_preference(ThemePreference::Light);
         panel.set_theme(&theme);
         assert_eq!(panel.chart().config().background_color, theme.bg());
-        assert!(panel.chart().indicators().any(|(_, s)| {
-            is_ema_period(s, 20) && s.colors().first() == Some(&theme.amber())
-        }));
-        assert!(panel.chart().indicators().any(|(_, s)| {
-            is_ema_period(s, 50) && s.colors().first() == Some(&theme.s1())
-        }));
+        assert!(panel
+            .chart()
+            .indicators()
+            .any(|(_, s)| { is_ema_period(s, 20) && s.colors().first() == Some(&theme.accent()) }));
+        assert!(panel
+            .chart()
+            .indicators()
+            .any(|(_, s)| { is_ema_period(s, 50) && s.colors().first() == Some(&theme.s1()) }));
 
         // Verify attaching a feed to a sample-mode panel and rendering with studies succeeds.
         let pia2 = Arc::new(orca_core::PiaService::default());
-        let feed2 = Arc::new(OrcaDatafeed::new(rt.handle().clone(), pia2, Arc::new(|| {})));
+        let feed2 = Arc::new(OrcaDatafeed::new(
+            rt.handle().clone(),
+            pia2,
+            Arc::new(|| {}),
+        ));
         let mut offline_panel = OrcaChartPanel::new("XAUUSD", "15", &theme);
         offline_panel.load_sample_bars();
         offline_panel.enable_default_monitor_studies();
@@ -1340,14 +1772,26 @@ mod tests {
         assert_eq!(panel.chart_type(), ChartType::Heikin);
 
         let studies = OrcaChartPanel::available_studies();
-        assert!(studies.len() > 50, "expected built-in study catalogue, got {}", studies.len());
-        let rsi_id = panel.add_study_by_name("RSI").expect("RSI study should exist");
-        assert!(panel.active_studies().iter().any(|(id, name)| *id == rsi_id && name == "RSI"));
+        assert!(
+            studies.len() > 50,
+            "expected built-in study catalogue, got {}",
+            studies.len()
+        );
+        let rsi_id = panel
+            .add_study_by_name("RSI")
+            .expect("RSI study should exist");
+        assert!(panel
+            .active_studies()
+            .iter()
+            .any(|(id, name)| *id == rsi_id && name == "RSI"));
         assert!(panel.remove_study(rsi_id));
         assert!(!panel.active_studies().iter().any(|(id, _)| *id == rsi_id));
 
         panel.set_drawing_tool(Some(DrawingToolType::TrendLine));
-        assert_eq!(panel.active_drawing_tool(), Some(DrawingToolType::TrendLine));
+        assert_eq!(
+            panel.active_drawing_tool(),
+            Some(DrawingToolType::TrendLine)
+        );
         panel.set_drawing_tool(None);
         assert_eq!(panel.active_drawing_tool(), None);
 
@@ -1366,7 +1810,7 @@ mod tests {
         assert_eq!(panel.drawing_count(), 1);
 
         panel.set_markers(vec![Marker::new(bar_time)]);
-        panel.set_price_lines(vec![PriceLine::new(95_500.0, theme.amber())]);
+        panel.set_price_lines(vec![PriceLine::new(95_500.0, theme.accent())]);
     }
 
     #[test]
@@ -1437,5 +1881,73 @@ mod tests {
 
         panel.sync_indicators_from_stored(&[]);
         assert!(panel.non_volume_study_badges().is_empty());
+    }
+
+    #[test]
+    fn extract_and_sync_indicators_roundtrip_preserves_params_and_colors() {
+        let theme = OrcaTheme::default();
+        let mut f2_chart = ChartBuilder::new()
+            .with_symbol("BTCUSDT_PERP")
+            .with_timeframe(Timeframe::Min5)
+            .with_theme(to_egui_charts_theme(&theme))
+            .build();
+        f2_chart.set_data(
+            SeriesId::MAIN,
+            sample_bars_for_symbol("BTCUSDT_PERP", "5", 60),
+        );
+
+        let factory = IndicatorFactory::new();
+        let mut ema = factory.create("EMA").expect("EMA");
+        let _ = ema.set_input("period", InputValue::Length(34));
+        let custom_color = egui::Color32::from_rgb(0x12, 0xab, 0xef);
+        ema.set_colors(vec![custom_color]);
+        f2_chart.add_indicator(ema);
+
+        let mut bb = factory.create("BB").expect("Bollinger Bands (BB)");
+        let _ = bb.set_input("period", InputValue::Length(14));
+        let bb_colors = vec![
+            egui::Color32::from_rgb(0xff, 0x00, 0x66),
+            egui::Color32::from_rgb(0xff, 0x99, 0x00),
+            egui::Color32::from_rgb(0x00, 0xcc, 0xff),
+        ];
+        bb.set_colors(bb_colors.clone());
+        f2_chart.add_indicator(bb);
+
+        let mut rsi = factory.create("RSI").expect("RSI");
+        let _ = rsi.set_input("period", InputValue::Length(9));
+        f2_chart.add_indicator(rsi);
+
+        let mut hidden_sma = factory.create("SMA").expect("SMA");
+        hidden_sma.set_visible(false);
+        f2_chart.add_indicator(hidden_sma);
+
+        let extracted = extract_stored_indicators(&f2_chart, "BTCUSDT_PERP");
+        assert_eq!(extracted.len(), 4);
+        assert!(extracted.iter().any(|s| s.name == "EMA" && s.visible));
+        assert!(extracted.iter().any(|s| s.name == "BB" && s.visible));
+        assert!(extracted.iter().any(|s| s.name == "RSI" && s.visible));
+        assert!(extracted.iter().any(|s| s.name == "SMA" && !s.visible));
+
+        let mut f1_panel = OrcaChartPanel::new("BTCUSDT_PERP", "5", &theme);
+        f1_panel.sync_indicators_from_stored(&extracted);
+        let badges = f1_panel.non_volume_study_badges();
+        assert_eq!(
+            badges.len(),
+            3,
+            "hidden study must be omitted on F1 Monitor"
+        );
+        assert!(badges
+            .iter()
+            .any(|(name, col)| name == "EMA(34)" && *col == custom_color));
+
+        let bb_on_f1 = f1_panel
+            .chart()
+            .indicators()
+            .find(|(_, s)| {
+                s.registered_name() == "BB" || s.name() == "BB" || s.name().contains("Bollinger")
+            })
+            .map(|(_, s)| s)
+            .expect("Bollinger Bands (BB) synced to F1");
+        assert_eq!(&bb_on_f1.colors()[..3], bb_colors.as_slice());
     }
 }

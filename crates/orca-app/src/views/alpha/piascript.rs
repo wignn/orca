@@ -187,7 +187,7 @@ pub fn render_piascript_panel(
                         .size(11.0)
                         .strong()
                         .monospace()
-                        .color(theme.amber()),
+                        .color(theme.accent()),
                 );
                 ui.label(
                     RichText::new("CAP:")
@@ -221,9 +221,9 @@ pub fn render_piascript_panel(
                             .size(10.0)
                             .strong()
                             .monospace()
-                            .color(theme.on_amber()),
+                            .color(theme.on_accent()),
                     )
-                    .fill(theme.amber())
+                    .fill(theme.accent())
                     .corner_radius(CornerRadius::same(2));
                     if ui.add_enabled(!state.running, run_btn).clicked() {
                         let cap = state
@@ -261,7 +261,7 @@ pub fn render_piascript_panel(
                     .size(11.0)
                     .strong()
                     .monospace()
-                    .color(theme.amber()),
+                    .color(theme.accent()),
             );
             ui.add_space(4.0);
 

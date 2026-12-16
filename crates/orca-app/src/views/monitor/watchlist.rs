@@ -106,7 +106,7 @@ fn render_treasury_row(ui: &mut egui::Ui, theme: &OrcaTheme, treasury: &Watchlis
                             .size(11.0)
                             .strong()
                             .monospace()
-                            .color(theme.amber()),
+                            .color(theme.accent()),
                     );
                     ui.label(
                         RichText::new(if treasury.stale {
@@ -201,7 +201,7 @@ fn render_watchlist_row(
         ui.painter().rect_filled(
             Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())),
             CornerRadius::ZERO,
-            theme.amber(),
+            theme.accent(),
         );
     } else if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::ZERO, theme.bar());
@@ -223,7 +223,7 @@ fn render_watchlist_row(
                     .size(10.5)
                     .strong()
                     .monospace()
-                    .color(theme.amber()),
+                    .color(theme.accent()),
             );
             if let Some(tag) = badge {
                 render_market_badge(ui, theme, tag);
@@ -292,7 +292,7 @@ pub fn render_watchlist_panel(
                         .size(9.5)
                         .strong()
                         .monospace()
-                        .color(theme.amber()),
+                        .color(theme.accent()),
                 )
                 .fill(theme.panel())
                 .stroke(Stroke::new(1.0, theme.line()))
@@ -355,7 +355,7 @@ pub fn render_watchlist_panel(
                             egui::vec2(r.width(), 2.0),
                         ),
                         CornerRadius::ZERO,
-                        theme.amber(),
+                        theme.accent(),
                     );
                 }
                 ui.painter().text(
@@ -363,7 +363,7 @@ pub fn render_watchlist_panel(
                     egui::Align2::CENTER_CENTER,
                     label,
                     egui::FontId::monospace(10.5),
-                    if active { theme.amber() } else { theme.text_2() },
+                    if active { theme.accent() } else { theme.text_2() },
                 );
                 if resp.clicked() {
                     **tab = variant;
@@ -398,7 +398,7 @@ pub fn render_watchlist_panel(
                                 RichText::new("SYM")
                                     .size(10.0)
                                     .strong()
-                                    .color(theme.amber_dim()),
+                                    .color(theme.accent_dim()),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing.x = 12.0;
@@ -406,19 +406,19 @@ pub fn render_watchlist_panel(
                                     RichText::new("SPARK")
                                         .size(10.0)
                                         .strong()
-                                        .color(theme.amber_dim()),
+                                        .color(theme.accent_dim()),
                                 );
                                 ui.label(
                                     RichText::new("24H")
                                         .size(10.0)
                                         .strong()
-                                        .color(theme.amber_dim()),
+                                        .color(theme.accent_dim()),
                                 );
                                 ui.label(
                                     RichText::new("LAST")
                                         .size(10.0)
                                         .strong()
-                                        .color(theme.amber_dim()),
+                                        .color(theme.accent_dim()),
                                 );
                             });
                         });
@@ -520,7 +520,7 @@ pub fn render_watchlist_panel(
                                                     .size(10.5)
                                                     .strong()
                                                     .monospace()
-                                                    .color(theme.amber()),
+                                                    .color(theme.accent()),
                                             );
                                             ui.with_layout(
                                                 Layout::right_to_left(Align::Center),
@@ -563,7 +563,7 @@ pub fn render_watchlist_panel(
                                                     .size(10.5)
                                                     .strong()
                                                     .monospace()
-                                                    .color(theme.amber()),
+                                                    .color(theme.accent()),
                                             );
                                         });
                                     render_treasury_row(ui, theme, treasury);
@@ -714,7 +714,7 @@ pub fn render_market_movers_panel(
                                                     .size(10.0)
                                                     .strong()
                                                     .monospace()
-                                                    .color(theme.amber()),
+                                                    .color(theme.accent()),
                                             );
                                             ui.with_layout(
                                                 Layout::right_to_left(Align::Center),
@@ -806,7 +806,7 @@ pub fn render_market_movers_panel(
                                                         .size(10.0)
                                                         .strong()
                                                         .monospace()
-                                                        .color(theme.amber()),
+                                                        .color(theme.accent()),
                                                 );
                                                 ui.with_layout(
                                                     Layout::right_to_left(Align::Center),

@@ -102,7 +102,7 @@ fn draw_news_fallback_thumb(
             to_pt(20.0, 3.0),
             to_pt(24.0, 6.0),
         ],
-        Stroke::new(1.4, theme.amber()),
+        Stroke::new(1.4, theme.accent()),
     ));
     let tag = source.split_whitespace().next().unwrap_or("WIRE");
     p.text(
@@ -110,7 +110,7 @@ fn draw_news_fallback_thumb(
         egui::Align2::CENTER_BOTTOM,
         tag,
         egui::FontId::monospace(8.5),
-        theme.amber_dim(),
+        theme.accent_dim(),
     );
 }
 
@@ -188,7 +188,7 @@ pub fn render_news_wire_panel(
                         .size(9.5)
                         .strong()
                         .monospace()
-                        .color(theme.amber()),
+                        .color(theme.accent()),
                 )
                 .fill(theme.panel())
                 .stroke(Stroke::new(1.0, theme.line()))
@@ -228,7 +228,7 @@ pub fn render_news_wire_panel(
                                     .size(9.5)
                                     .strong()
                                     .monospace()
-                                    .color(if active { theme.amber() } else { theme.muted() }),
+                                    .color(if active { theme.accent() } else { theme.muted() }),
                             )
                             .fill(if active { theme.sel() } else { Color32::TRANSPARENT })
                             .stroke(Stroke::new(1.0, theme.line()))
@@ -292,7 +292,7 @@ pub fn render_news_wire_panel(
                                         RichText::new("Fetching live institutional wire…")
                                             .size(10.0)
                                             .monospace()
-                                            .color(theme.amber()),
+                                            .color(theme.accent()),
                                     )
                                     .wrap(),
                                 );
@@ -311,9 +311,9 @@ pub fn render_news_wire_panel(
                                         .size(9.5)
                                         .strong()
                                         .monospace()
-                                        .color(theme.on_amber()),
+                                        .color(theme.on_accent()),
                                 )
-                                .fill(theme.amber())
+                                .fill(theme.accent())
                                 .corner_radius(CornerRadius::same(2));
                                 if ui.add(retry_btn).clicked() {
                                     pick = Some(NewsPanelAction::Sync);
@@ -363,7 +363,7 @@ pub fn render_news_wire_panel(
                                                 RichText::new(item.source.to_ascii_uppercase())
                                                     .size(9.5)
                                                     .strong()
-                                                    .color(theme.amber()),
+                                                    .color(theme.accent()),
                                             );
                                             ui.label(
                                                 RichText::new(format!("· {}", format_news_ts(item.published_at)))
@@ -476,7 +476,7 @@ pub fn render_macro_calendar_panel(
                     RichText::new("Refresh")
                         .size(10.0)
                         .monospace()
-                        .color(theme.amber()),
+                        .color(theme.accent()),
                 )
                 .fill(theme.panel())
                 .stroke(Stroke::new(1.0, theme.line()))
@@ -557,12 +557,12 @@ pub fn render_macro_calendar_panel(
             let x5 = hdr_rect.right() - 8.0;
             let cy = hdr_rect.center().y;
             let p = ui.painter();
-            p.text(Pos2::new(x0, cy), egui::Align2::LEFT_CENTER, "UTC", egui::FontId::monospace(9.5), theme.amber_dim());
-            p.text(Pos2::new(x1, cy), egui::Align2::LEFT_CENTER, "CTRY", egui::FontId::monospace(9.5), theme.amber_dim());
-            p.text(Pos2::new(x2, cy), egui::Align2::LEFT_CENTER, "EVENT / IMPACT", egui::FontId::monospace(9.5), theme.amber_dim());
-            p.text(Pos2::new(x3, cy), egui::Align2::RIGHT_CENTER, "ACTUAL", egui::FontId::monospace(9.5), theme.amber_dim());
-            p.text(Pos2::new(x4, cy), egui::Align2::RIGHT_CENTER, "FCST", egui::FontId::monospace(9.5), theme.amber_dim());
-            p.text(Pos2::new(x5, cy), egui::Align2::RIGHT_CENTER, "PREV", egui::FontId::monospace(9.5), theme.amber_dim());
+            p.text(Pos2::new(x0, cy), egui::Align2::LEFT_CENTER, "UTC", egui::FontId::monospace(9.5), theme.accent_dim());
+            p.text(Pos2::new(x1, cy), egui::Align2::LEFT_CENTER, "CTRY", egui::FontId::monospace(9.5), theme.accent_dim());
+            p.text(Pos2::new(x2, cy), egui::Align2::LEFT_CENTER, "EVENT / IMPACT", egui::FontId::monospace(9.5), theme.accent_dim());
+            p.text(Pos2::new(x3, cy), egui::Align2::RIGHT_CENTER, "ACTUAL", egui::FontId::monospace(9.5), theme.accent_dim());
+            p.text(Pos2::new(x4, cy), egui::Align2::RIGHT_CENTER, "FCST", egui::FontId::monospace(9.5), theme.accent_dim());
+            p.text(Pos2::new(x5, cy), egui::Align2::RIGHT_CENTER, "PREV", egui::FontId::monospace(9.5), theme.accent_dim());
 
             let scroll_h = (body_h - filter_h - hdr_h - 2.0).max(40.0);
             egui::ScrollArea::vertical()
@@ -598,7 +598,7 @@ pub fn render_macro_calendar_panel(
                                 egui::Align2::LEFT_CENTER,
                                 phase.label(),
                                 egui::FontId::monospace(9.5),
-                                theme.amber(),
+                                theme.accent(),
                             );
                         }
 
@@ -622,7 +622,7 @@ pub fn render_macro_calendar_panel(
                         rp.text(Pos2::new(x2, r.top() + 8.0), egui::Align2::LEFT_CENTER, title_short, egui::FontId::monospace(9.5), theme.text());
                         let imp_color = match item.impact {
                             CalendarImpact::High => theme.down(),
-                            CalendarImpact::Medium => theme.amber(),
+                            CalendarImpact::Medium => theme.warn(),
                             CalendarImpact::Low | CalendarImpact::Unknown => theme.muted(),
                         };
                         rp.text(Pos2::new(x2, r.top() + 19.0), egui::Align2::LEFT_CENTER, item.impact.as_str(), egui::FontId::monospace(8.5), imp_color);
@@ -689,7 +689,7 @@ pub fn render_us_liquidity_panel(
                                 .size(28.0)
                                 .strong()
                                 .monospace()
-                                .color(theme.amber()),
+                                .color(theme.accent()),
                         );
                         if let Some(label) = &liq.label {
                             ui.label(RichText::new(label).size(12.0).color(theme.text()));
@@ -699,7 +699,7 @@ pub fn render_us_liquidity_panel(
                             RichText::new("FRED snapshot")
                                 .size(12.0)
                                 .strong()
-                                .color(theme.amber()),
+                                .color(theme.accent()),
                         );
                     }
                 });
@@ -839,7 +839,7 @@ pub fn render_fear_greed_panel(
                             .size(40.0)
                             .strong()
                             .monospace()
-                            .color(theme.amber()),
+                            .color(theme.accent()),
                     );
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
@@ -894,7 +894,7 @@ pub fn render_fear_greed_panel(
                             ui.painter().rect_filled(
                                 Rect::from_min_size(track_r.min, egui::vec2(track_r.width() * fill_frac, 5.0)),
                                 CornerRadius::ZERO,
-                                theme.amber_dim(),
+                                theme.accent_dim(),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.label(

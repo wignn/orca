@@ -324,7 +324,7 @@ fn render_brand_mark(ui: &mut egui::Ui, theme: &OrcaTheme) {
         to_screen(47.0, 17.0),
         18,
     );
-    painter.add(egui::Shape::line(upper, Stroke::new(stroke_w, theme.amber())));
+    painter.add(egui::Shape::line(upper, Stroke::new(stroke_w, theme.accent())));
 
     let lower = cubic_bezier_points(
         to_screen(10.0, 39.0),
@@ -337,7 +337,7 @@ fn render_brand_mark(ui: &mut egui::Ui, theme: &OrcaTheme) {
     painter.circle_filled(
         to_screen(48.0, 17.0),
         (3.2 / 64.0) * rect.width(),
-        theme.amber(),
+        theme.accent(),
     );
 }
 
@@ -380,7 +380,7 @@ pub fn render_command_bar(
                         ui.label(
                             RichText::new("ENTERPRISE")
                                 .size(15.5)
-                                .color(theme.amber()),
+                                .color(theme.accent()),
                         );
                     });
                 });
@@ -416,7 +416,7 @@ pub fn render_command_bar(
                                         .size(12.0)
                                         .strong()
                                         .monospace()
-                                        .color(theme.amber()),
+                                        .color(theme.accent()),
                                 );
                             });
 
@@ -450,9 +450,9 @@ pub fn render_command_bar(
                                 .size(11.5)
                                 .strong()
                                 .monospace()
-                                .color(theme.on_amber()),
+                                .color(theme.on_accent()),
                         )
-                        .fill(theme.amber())
+                        .fill(theme.accent())
                         .stroke(Stroke::NONE)
                         .min_size(egui::vec2(38.0, 24.0))
                         .corner_radius(CornerRadius {
@@ -493,7 +493,7 @@ pub fn render_command_bar(
                             .to_string();
                         let resp = Frame::NONE
                             .fill(theme.bar())
-                            .stroke(Stroke::new(1.0, theme.amber_dim()))
+                            .stroke(Stroke::new(1.0, theme.accent_dim()))
                             .corner_radius(CornerRadius::same(3))
                             .inner_margin(Margin::symmetric(6, 3))
                             .show(ui, |ui| {
@@ -507,14 +507,14 @@ pub fn render_command_bar(
                                         badge_rect.center(),
                                         9.0,
                                         theme.sel(),
-                                        Stroke::new(1.0, theme.amber_dim()),
+                                        Stroke::new(1.0, theme.accent_dim()),
                                     );
                                     ui.painter().text(
                                         badge_rect.center(),
                                         egui::Align2::CENTER_CENTER,
                                         &initial,
                                         egui::FontId::monospace(10.5),
-                                        theme.amber(),
+                                        theme.accent(),
                                     );
                                     ui.label(
                                         RichText::new(label)
@@ -534,10 +534,10 @@ pub fn render_command_bar(
                             RichText::new("LOGIN")
                                 .size(11.0)
                                 .strong()
-                                .color(theme.on_amber()),
+                                .color(theme.on_accent()),
                         )
-                        .fill(theme.amber())
-                        .stroke(Stroke::new(1.0, theme.amber()))
+                        .fill(theme.accent())
+                        .stroke(Stroke::new(1.0, theme.accent()))
                         .corner_radius(CornerRadius::same(3));
                         if ui.add(login_btn).clicked() {
                             action = Some(TopBarAction::OpenAuth);
@@ -581,13 +581,13 @@ pub fn render_fkeys(
                 for entry in VIEW_NAVIGATION {
                     let is_active = active_view == entry.id;
                     let key_bg = if is_active {
-                        theme.on_amber()
+                        theme.on_accent()
                     } else {
                         theme.panel()
                     };
-                    let key_fg = theme.amber();
+                    let key_fg = theme.accent();
                     let label_fg = if is_active {
-                        theme.on_amber()
+                        theme.on_accent()
                     } else {
                         theme.text_2()
                     };
@@ -609,7 +609,7 @@ pub fn render_fkeys(
                         ui.allocate_exact_size(egui::vec2(total_w, total_h), Sense::click());
 
                     let bg = if is_active {
-                        theme.amber()
+                        theme.accent()
                     } else if resp.hovered() {
                         theme.line_2()
                     } else {
@@ -663,13 +663,13 @@ pub fn render_fkeys(
                                     .size(10.5)
                                     .strong()
                                     .color(if active {
-                                        theme.on_amber()
+                                        theme.on_accent()
                                     } else {
-                                        theme.amber()
+                                        theme.accent()
                                     }),
                             )
                             .fill(if active {
-                                theme.amber()
+                                theme.accent()
                             } else {
                                 theme.panel()
                             })
@@ -694,7 +694,7 @@ pub fn render_fkeys(
                                                 .size(10.5)
                                                 .strong()
                                                 .monospace()
-                                                .color(theme.amber()),
+                                                .color(theme.accent()),
                                         );
                                         ui.label(
                                             RichText::new(active_symbol)
@@ -843,7 +843,7 @@ pub fn render_status_line(
                             RichText::new(theme.dark_surface().label())
                                 .size(10.0)
                                 .monospace()
-                                .color(theme.amber()),
+                                .color(theme.accent()),
                         )
                         .fill(theme.bar())
                         .corner_radius(CornerRadius::same(2))

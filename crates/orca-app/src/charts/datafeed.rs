@@ -2,15 +2,17 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 use egui_charts::data::{
     Datafeed, FeedCapabilities, FeedError, FeedStatus, HistoryPage, HistoryRequest, Reply, Sink,
     Subscription, SubscriptionId,
 };
 use egui_charts::model::{
-    Bar, DataStatus, FeedService, Instrument, OrderSide, SymbolType, Tick, Timeframe, TimezoneId,
+    Bar, DataStatus, FeedService, Instrument, Level1Quote, OrderBook, OrderBookLevel, OrderSide,
+    SymbolType, Tick, Timeframe, TimezoneId,
 };
 use orca_core::market_ipc::{candle_rows, MarketTick};
 use orca_core::pia::{PiaService, RealtimeEvent};
@@ -33,12 +35,13 @@ fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Asynchronous [`egui_charts::data::Datafeed`] bridging [`PiaService`] historical
-/// candles and live WebSocket ticks into `egui-charts`.
+/// candles and live WebSocket ticks/orderbooks into `egui-charts`.
 pub struct OrcaDatafeed {
     rt: tokio::runtime::Handle,
     pia: Arc<PiaService>,
     repaint: Arc<dyn Fn() + Send + Sync>,
     subs: Arc<Mutex<HashMap<SubscriptionId, ActiveSub>>>,
+    depth_seq: Arc<AtomicU64>,
 }
 
 impl OrcaDatafeed {
@@ -51,13 +54,18 @@ impl OrcaDatafeed {
     ) -> Self {
         let subs: Arc<Mutex<HashMap<SubscriptionId, ActiveSub>>> =
             Arc::new(Mutex::new(HashMap::new()));
+        let depth_seq = Arc::new(AtomicU64::new(0));
         let weak_subs = Arc::downgrade(&subs);
+        let weak_seq = Arc::downgrade(&depth_seq);
         let listener_repaint = Arc::clone(&repaint);
 
         // Register a single shared listener so symbol/timeframe switches never leak callbacks.
         pia.add_listener(Arc::new(move |event| {
             if let Some(active_subs) = weak_subs.upgrade() {
-                dispatch_realtime_event(&active_subs, &*listener_repaint, event);
+                let fallback_seq = AtomicU64::new(0);
+                let seq_ref = weak_seq.upgrade();
+                let seq = seq_ref.as_deref().unwrap_or(&fallback_seq);
+                dispatch_realtime_event(&active_subs, seq, &*listener_repaint, event);
             }
         }));
 
@@ -66,6 +74,30 @@ impl OrcaDatafeed {
             pia,
             repaint,
             subs,
+            depth_seq,
+        }
+    }
+
+    /// Parses a REST or WebSocket Level-2 order book snapshot and pushes it onto all active
+    /// chart subscriptions matching `symbol`.
+    pub fn push_orderbook_payload(&self, symbol: &str, payload: &Value) {
+        let Some(mut book) = parse_orderbook_payload(payload) else {
+            return;
+        };
+        let clean = symbol.trim().to_ascii_uppercase();
+        if book.symbol.is_empty() {
+            book.symbol = clean;
+        }
+        let target_sym = if !symbol.trim().is_empty() {
+            symbol.trim()
+        } else {
+            book.symbol.as_str()
+        };
+        if target_sym.is_empty() {
+            return;
+        }
+        if push_book_to_subs(&self.subs, &self.depth_seq, target_sym, &book) {
+            (self.repaint)();
         }
     }
 
@@ -268,70 +300,71 @@ fn is_known_fx_code(code: &str) -> bool {
     )
 }
 
-fn resolve_instrument(symbol: &str) -> Result<Instrument, FeedError> {
+/// Resolves ORCA instrument metadata (symbol type, exchange, quote currency, tick size,
+/// decimals, and supported services) for `symbol`.
+pub fn resolve_orca_instrument(symbol: &str) -> Result<Instrument, FeedError> {
     let clean = symbol.trim().to_ascii_uppercase();
     if clean.is_empty() {
         return Err(FeedError::SymbolNotFound(symbol.to_string()));
     }
 
     let canonical = orca_core::chart_history::canonical(&clean);
-    let (symbol_type, exchange, currency, tick_size, pip_size, price_decimals) =
-        if canonical.ends_with("USDT_PERP")
-            || canonical.ends_with("USDT_SPOT")
-            || canonical.ends_with("USDT")
-            || canonical.ends_with(".PERP")
-            || canonical.starts_with("BTC")
-            || canonical.starts_with("ETH")
-            || canonical.starts_with("SOL")
-        {
-            let exch = if canonical.ends_with("_PERP") || canonical.ends_with(".PERP") {
-                "PIA PERP"
-            } else if canonical.ends_with("_SPOT") {
-                "PIA SPOT"
-            } else {
-                "PIA"
-            };
-            let quote = if canonical.contains("USDT") {
-                "USDT"
-            } else {
-                "USD"
-            };
-            let (tick, decimals) = if canonical.starts_with("BTC") {
-                (0.1, 2)
-            } else {
-                (0.01, 2)
-            };
-            (SymbolType::Crypto, exch, quote, tick, None, decimals)
-        } else if canonical.starts_with("XAU") || canonical.starts_with("XAG") {
-            let (tick, decimals) = if canonical.starts_with("XAG") {
-                (0.001, 3)
-            } else {
-                (0.01, 2)
-            };
-            (SymbolType::Commodity, "PIA", "USD", tick, None, decimals)
-        } else if matches!(
-            canonical.as_str(),
-            "XTIUSD" | "XBRUSD" | "NAT.GAS" | "USOIL" | "UKOIL"
-        ) {
-            (SymbolType::Commodity, "PIA", "USD", 0.01, None, 2)
-        } else if canonical == "US10Y" || canonical.contains("TREASURY") || canonical.contains("BOND")
-        {
-            (SymbolType::Bond, "PIA", "USD", 0.001, None, 3)
-        } else if canonical.starts_with("FH_") || canonical == "DXY" {
-            (SymbolType::Index, "PIA", "USD", 0.01, None, 2)
-        } else if canonical.len() == 6
-            && is_known_fx_code(&canonical[..3])
-            && is_known_fx_code(&canonical[3..6])
-        {
-            let quote = &canonical[3..6];
-            if quote == "JPY" {
-                (SymbolType::Forex, "PIA", quote, 0.001, Some(0.01), 3)
-            } else {
-                (SymbolType::Forex, "PIA", quote, 0.00001, Some(0.0001), 5)
-            }
+    let (symbol_type, exchange, currency, tick_size, pip_size, price_decimals) = if canonical
+        .ends_with("USDT_PERP")
+        || canonical.ends_with("USDT_SPOT")
+        || canonical.ends_with("USDT")
+        || canonical.ends_with(".PERP")
+        || canonical.starts_with("BTC")
+        || canonical.starts_with("ETH")
+        || canonical.starts_with("SOL")
+    {
+        let exch = if canonical.ends_with("_PERP") || canonical.ends_with(".PERP") {
+            "PIA PERP"
+        } else if canonical.ends_with("_SPOT") {
+            "PIA SPOT"
         } else {
-            (SymbolType::Stock, "PIA", "USD", 0.01, None, 2)
+            "PIA"
         };
+        let quote = if canonical.contains("USDT") {
+            "USDT"
+        } else {
+            "USD"
+        };
+        let (tick, decimals) = if canonical.starts_with("BTC") {
+            (0.1, 2)
+        } else {
+            (0.01, 2)
+        };
+        (SymbolType::Crypto, exch, quote, tick, None, decimals)
+    } else if canonical.starts_with("XAU") || canonical.starts_with("XAG") {
+        let (tick, decimals) = if canonical.starts_with("XAG") {
+            (0.001, 3)
+        } else {
+            (0.01, 2)
+        };
+        (SymbolType::Commodity, "PIA", "USD", tick, None, decimals)
+    } else if matches!(
+        canonical.as_str(),
+        "XTIUSD" | "XBRUSD" | "NAT.GAS" | "USOIL" | "UKOIL"
+    ) {
+        (SymbolType::Commodity, "PIA", "USD", 0.01, None, 2)
+    } else if canonical == "US10Y" || canonical.contains("TREASURY") || canonical.contains("BOND") {
+        (SymbolType::Bond, "PIA", "USD", 0.001, None, 3)
+    } else if canonical.starts_with("FH_") || canonical == "DXY" {
+        (SymbolType::Index, "PIA", "USD", 0.01, None, 2)
+    } else if canonical.len() == 6
+        && is_known_fx_code(&canonical[..3])
+        && is_known_fx_code(&canonical[3..6])
+    {
+        let quote = &canonical[3..6];
+        if quote == "JPY" {
+            (SymbolType::Forex, "PIA", quote, 0.001, Some(0.01), 3)
+        } else {
+            (SymbolType::Forex, "PIA", quote, 0.00001, Some(0.0001), 5)
+        }
+    } else {
+        (SymbolType::Stock, "PIA", "USD", 0.01, None, 2)
+    };
 
     let mut instrument = Instrument::new(clean)
         .with_symbol_type(symbol_type)
@@ -342,13 +375,177 @@ fn resolve_instrument(symbol: &str) -> Result<Instrument, FeedError> {
         .with_time_zone(TimezoneId::utc())
         .with_data_status(DataStatus::Realtime)
         .with_supported_timeframes(supported_timeframes())
-        .with_services([FeedService::LiveTrades]);
+        .with_services([
+            FeedService::LiveTrades,
+            FeedService::TradeSides,
+            FeedService::BestBidAsk,
+            FeedService::Depth,
+        ]);
 
     if let Some(pip) = pip_size {
         instrument = instrument.with_pip_size(pip);
     }
 
     Ok(instrument)
+}
+
+fn resolve_instrument(symbol: &str) -> Result<Instrument, FeedError> {
+    resolve_orca_instrument(symbol)
+}
+
+fn json_f64_any(val: &Value) -> Option<f64> {
+    val.as_f64()
+        .or_else(|| val.as_str()?.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+}
+
+fn parse_orderbook_side(raw: Option<&Vec<Value>>, descending: bool) -> Vec<OrderBookLevel> {
+    const MAX_LEVELS: usize = 500;
+    let Some(items) = raw else {
+        return Vec::new();
+    };
+    let mut levels: Vec<OrderBookLevel> = items
+        .iter()
+        .filter_map(|item| {
+            if let Some(arr) = item.as_array() {
+                let price = json_f64_any(arr.first()?)?;
+                let size = json_f64_any(arr.get(1)?)?;
+                let order_cnt = arr
+                    .get(2)
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok());
+                Some(OrderBookLevel {
+                    price,
+                    size,
+                    order_cnt,
+                })
+            } else {
+                let price = json_f64_any(item.get("price").or_else(|| item.get("p"))?)?;
+                let size_val = item
+                    .get("size")
+                    .or_else(|| item.get("qty"))
+                    .or_else(|| item.get("quantity"))
+                    .or_else(|| item.get("amount"))
+                    .or_else(|| item.get("q"))?;
+                let size = json_f64_any(size_val)?;
+                let order_cnt = item
+                    .get("order_cnt")
+                    .or_else(|| item.get("count"))
+                    .or_else(|| item.get("orders"))
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok());
+                Some(OrderBookLevel {
+                    price,
+                    size,
+                    order_cnt,
+                })
+            }
+        })
+        .collect();
+
+    if descending {
+        levels.sort_by(|a, b| b.price.total_cmp(&a.price));
+    } else {
+        levels.sort_by(|a, b| a.price.total_cmp(&b.price));
+    }
+
+    let mut merged: Vec<OrderBookLevel> = Vec::with_capacity(levels.len().min(MAX_LEVELS));
+    for lvl in levels {
+        if let Some(prev) = merged.last_mut() {
+            if (prev.price - lvl.price).abs() <= f64::EPSILON * lvl.price.max(1.0) {
+                let combined = prev.size + lvl.size;
+                if combined.is_finite() {
+                    prev.size = combined;
+                }
+                if let Some(cnt) = lvl.order_cnt {
+                    prev.order_cnt = Some(prev.order_cnt.unwrap_or(0).saturating_add(cnt));
+                }
+                continue;
+            }
+        }
+        if merged.len() >= MAX_LEVELS {
+            break;
+        }
+        merged.push(lvl);
+    }
+    merged
+}
+
+/// Parses a PIA REST or WebSocket Level-2 orderbook payload (`bids`/`asks` tuples or objects,
+/// including `data`/`orderbook` wrappers) into a sorted [`egui_charts::model::OrderBook`].
+pub fn parse_orderbook_payload(payload: &Value) -> Option<OrderBook> {
+    if !payload.is_object() {
+        return None;
+    }
+    if payload.get("synthetic").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+
+    let root = payload
+        .get("orderbook")
+        .or_else(|| payload.get("data"))
+        .filter(|v| v.is_object() && v.get("bids").is_some() && v.get("asks").is_some())
+        .unwrap_or(payload);
+
+    let bids = parse_orderbook_side(root.get("bids").and_then(Value::as_array), true);
+    let asks = parse_orderbook_side(root.get("asks").and_then(Value::as_array), false);
+    if bids.is_empty() || asks.is_empty() {
+        return None;
+    }
+
+    let symbol = root
+        .get("symbol")
+        .or_else(|| root.get("s"))
+        .or_else(|| payload.get("symbol"))
+        .or_else(|| payload.get("s"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_uppercase())
+        .unwrap_or_default();
+
+    let ts = ["ts", "timestamp", "t", "time"]
+        .iter()
+        .find_map(|key| root.get(*key).or_else(|| payload.get(*key)))
+        .and_then(json_value_timestamp)
+        .unwrap_or_else(Utc::now);
+
+    Some(OrderBook {
+        ts,
+        symbol,
+        bids,
+        asks,
+    })
+}
+
+fn push_book_to_subs(
+    subs: &Mutex<HashMap<SubscriptionId, ActiveSub>>,
+    depth_seq: &AtomicU64,
+    target_symbol: &str,
+    book: &OrderBook,
+) -> bool {
+    let targets: Vec<(String, Sink)> = {
+        let mut guard = lock_or_recover(subs);
+        guard.retain(|_, sub| sub.sink.is_active());
+        guard
+            .values()
+            .filter(|sub| same_symbol(&sub.symbol, target_symbol))
+            .map(|sub| (sub.symbol.clone(), sub.sink.clone()))
+            .collect()
+    };
+    if targets.is_empty() {
+        return false;
+    }
+    let seq = depth_seq.fetch_add(1, Ordering::Relaxed) + 1;
+    let l1 = book.to_level1();
+    for (sub_sym, sink) in targets {
+        let mut routed = book.clone();
+        routed.symbol = sub_sym.clone();
+        sink.push_depth_snapshot(seq, routed);
+        if let Some(mut quote) = l1.clone() {
+            quote.symbol = sub_sym;
+            sink.push_quote(quote);
+        }
+    }
+    true
 }
 
 fn normalized_symbol_key(symbol: &str) -> String {
@@ -403,6 +600,7 @@ fn market_tick_to_chart_tick(tick: &MarketTick) -> Option<Tick> {
 
 fn dispatch_realtime_event(
     subs: &Mutex<HashMap<SubscriptionId, ActiveSub>>,
+    depth_seq: &AtomicU64,
     repaint: &(dyn Fn() + Send + Sync),
     event: &RealtimeEvent,
 ) {
@@ -446,9 +644,25 @@ fn dispatch_realtime_event(
                 let Some(chart_tick) = market_tick_to_chart_tick(tick) else {
                     continue;
                 };
+                let l1_quote = tick
+                    .bid
+                    .zip(tick.ask)
+                    .filter(|(b, a)| b.is_finite() && a.is_finite() && *b > 0.0 && *a > 0.0)
+                    .map(|(bid, ask)| Level1Quote {
+                        ts: chart_tick.ts,
+                        symbol: tick.s.trim().to_ascii_uppercase(),
+                        bid,
+                        bid_size: 0.0,
+                        ask,
+                        ask_size: 0.0,
+                    });
                 for (sub_sym, sink) in &targets {
                     if same_symbol(sub_sym, &tick.s) {
                         sink.push_tick(chart_tick.clone());
+                        if let Some(mut quote) = l1_quote.clone() {
+                            quote.symbol = sub_sym.clone();
+                            sink.push_quote(quote);
+                        }
                         pushed = true;
                     }
                 }
@@ -457,7 +671,16 @@ fn dispatch_realtime_event(
                 repaint();
             }
         }
-        RealtimeEvent::Orderbook(_) | RealtimeEvent::Status(_) => {}
+        RealtimeEvent::Orderbook(payload) => {
+            if let Some(book) = parse_orderbook_payload(payload) {
+                if !book.symbol.is_empty()
+                    && push_book_to_subs(subs, depth_seq, &book.symbol, &book)
+                {
+                    repaint();
+                }
+            }
+        }
+        RealtimeEvent::Status(_) => {}
     }
 }
 
@@ -475,7 +698,12 @@ impl Datafeed for OrcaDatafeed {
                 SymbolType::Bond,
                 SymbolType::Cfd,
             ])
-            .with_services([FeedService::LiveTrades]);
+            .with_services([
+                FeedService::LiveTrades,
+                FeedService::TradeSides,
+                FeedService::BestBidAsk,
+                FeedService::Depth,
+            ]);
         reply.send(Ok(caps));
     }
 
@@ -485,10 +713,14 @@ impl Datafeed for OrcaDatafeed {
 
     fn history(&self, request: HistoryRequest, reply: Reply<HistoryPage>) {
         let pia = Arc::clone(&self.pia);
-        self.fetch_history_with(request, reply, move |symbol, tf, limit, before| async move {
-            pia.get_candles_with_fallback(&symbol, &tf, Some(limit), before)
-                .await
-        });
+        self.fetch_history_with(
+            request,
+            reply,
+            move |symbol, tf, limit, before| async move {
+                pia.get_candles_with_fallback(&symbol, &tf, Some(limit), before)
+                    .await
+            },
+        );
     }
 
     fn subscribe(&self, subscription: Subscription) {
@@ -644,8 +876,8 @@ mod tests {
         let before_dt = DateTime::from_timestamp(1_700_000_400, 0).expect("valid timestamp");
         let mut bounded_req = HistoryRequest::new("BTCUSDT_PERP", Timeframe::Min5, 100);
         bounded_req.before = Some(before_dt);
-        let bounded_page = history_page_from_pia_payload(&payload, &bounded_req, 100)
-            .expect("bounded history ok");
+        let bounded_page =
+            history_page_from_pia_payload(&payload, &bounded_req, 100).expect("bounded history ok");
         assert_eq!(bounded_page.bars.len(), 1);
         assert_eq!(bounded_page.bars[0].time.timestamp(), 1_700_000_100);
         assert!(bounded_page.end_of_history);
@@ -794,12 +1026,14 @@ mod tests {
             }),
         );
 
-        let (reader_a, sink_a) = SinkReader::new("BTCUSDT_PERP", BarClock::new(Timeframe::Min5), None);
+        let (reader_a, sink_a) =
+            SinkReader::new("BTCUSDT_PERP", BarClock::new(Timeframe::Min5), None);
         let sub_a = Subscription::new("BTCUSDT_PERP", Timeframe::Min5, sink_a);
         let sub_a_id = sub_a.id;
         feed.subscribe(sub_a);
 
-        let (reader_b, sink_b) = SinkReader::new("ETHUSDT_PERP", BarClock::new(Timeframe::Min5), None);
+        let (reader_b, sink_b) =
+            SinkReader::new("ETHUSDT_PERP", BarClock::new(Timeframe::Min5), None);
         let sub_b = Subscription::new("ETHUSDT_PERP", Timeframe::Min5, sink_b);
         let sub_b_id = sub_b.id;
         feed.subscribe(sub_b);
@@ -811,6 +1045,7 @@ mod tests {
         let ts_ms = base.timestamp_millis();
         dispatch_realtime_event(
             &feed.subs,
+            &feed.depth_seq,
             &*feed.repaint,
             &RealtimeEvent::TickBatch {
                 ticks: vec![
@@ -850,6 +1085,7 @@ mod tests {
 
         dispatch_realtime_event(
             &feed.subs,
+            &feed.depth_seq,
             &*feed.repaint,
             &RealtimeEvent::TickBatch {
                 ticks: vec![MarketTick {
@@ -870,6 +1106,79 @@ mod tests {
         feed.unsubscribe(sub_b_id);
         assert!(lock_or_recover(&feed.subs).is_empty());
         assert!(repaints.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[test]
+    fn datafeed_pushes_parsed_orderbook_snapshots_to_matching_subscriptions() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        let repaints = Arc::new(AtomicUsize::new(0));
+        let pia = Arc::new(PiaService::default());
+        let feed = OrcaDatafeed::new(
+            rt.handle().clone(),
+            pia,
+            Arc::new({
+                let repaints = Arc::clone(&repaints);
+                move || {
+                    repaints.fetch_add(1, Ordering::SeqCst);
+                }
+            }),
+        );
+
+        let (reader_btc, sink_btc) =
+            SinkReader::new("BTCUSDT_PERP", BarClock::new(Timeframe::Min5), Some(0.1));
+        feed.subscribe(Subscription::new("BTCUSDT_PERP", Timeframe::Min5, sink_btc));
+        let (reader_eth, sink_eth) =
+            SinkReader::new("ETHUSDT_PERP", BarClock::new(Timeframe::Min5), Some(0.01));
+        feed.subscribe(Subscription::new("ETHUSDT_PERP", Timeframe::Min5, sink_eth));
+
+        // 1. Tuple payload with out-of-order levels + non-finite level filtered out.
+        let rest_payload = json!({
+            "ts": 1_700_000_500_i64,
+            "bids": [[94_990.0, 1.2], [95_000.0, 2.5], [95_000.0, 0.5], ["NaN", 1.0]],
+            "asks": [[95_020.0, 3.0], [95_010.0, 1.5]]
+        });
+        feed.push_orderbook_payload("BTCUSDT_PERP", &rest_payload);
+
+        let upd = reader_btc.take();
+        let book = upd
+            .book
+            .expect("BTC subscription should receive depth book");
+        assert_eq!(book.symbol, "BTCUSDT_PERP");
+        assert_eq!(book.bids.len(), 2);
+        assert_eq!(book.bids[0].price, 95_000.0);
+        assert!((book.bids[0].size - 3.0).abs() < 1e-9);
+        assert_eq!(book.bids[1].price, 94_990.0);
+        assert_eq!(book.asks.len(), 2);
+        assert_eq!(book.asks[0].price, 95_010.0);
+        let l1 = upd.quote.expect("L1 quote derived from best bid/ask");
+        assert_eq!(l1.bid, 95_000.0);
+        assert_eq!(l1.ask, 95_010.0);
+        assert!(reader_eth.take().book.is_none());
+
+        // 2. Object-style realtime payload wrapped in `data`.
+        let ws_payload = json!({
+            "data": {
+                "symbol": "ETHUSDT_PERP",
+                "bids": [{"price": "3340.5", "size": "4.0"}],
+                "asks": [{"price": "3341.0", "qty": "2.5"}]
+            }
+        });
+        dispatch_realtime_event(
+            &feed.subs,
+            &feed.depth_seq,
+            &*feed.repaint,
+            &RealtimeEvent::Orderbook(ws_payload),
+        );
+        let eth_upd = reader_eth.take();
+        let eth_book = eth_upd
+            .book
+            .expect("ETH subscription should receive WS depth");
+        assert_eq!(eth_book.bids[0].price, 3340.5);
+        assert_eq!(eth_book.asks[0].price, 3341.0);
+        assert!(repaints.load(Ordering::SeqCst) >= 2);
     }
 
     fn wait_for_reply<T: Send + 'static>(reader: &ReplyReader<T>) -> Option<Result<T, FeedError>> {
