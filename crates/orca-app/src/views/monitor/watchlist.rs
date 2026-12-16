@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, Pos2, RichText, Sense, Stroke};

@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};

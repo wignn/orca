@@ -1,6 +1,5 @@
 //! `egui-charts` wrapper widget and PIA data adapter for ORCA Enterprise.
 
-#[allow(dead_code)] // Wired into OrcaApp / MonitorState in Task 7.
 pub mod datafeed;
 
 use std::num::NonZeroU64;
@@ -82,7 +81,7 @@ impl OrcaChartPanel {
     }
 
     /// Creates a new [`OrcaChartPanel`] connected to an async [`OrcaDatafeed`].
-    #[allow(dead_code)] // Wired into OrcaApp / MonitorState in Task 7.
+    #[cfg_attr(not(test), allow(dead_code))] // Reserved for M2 Alpha/Detached chart workspaces; tested in unit suite.
     pub fn new_with_feed(
         symbol: &str,
         timeframe: &str,
@@ -101,7 +100,6 @@ impl OrcaChartPanel {
     }
 
     /// Attaches an async [`OrcaDatafeed`] to this chart panel for live/paginated history.
-    #[allow(dead_code)] // Wired into OrcaApp / MonitorState in Task 7.
     pub fn attach_feed(&mut self, feed: Arc<OrcaDatafeed>) {
         self.chart.set_feed(feed);
         self.chart.set_feed_paused(false);
@@ -110,7 +108,6 @@ impl OrcaChartPanel {
     }
 
     /// Resumes an attached [`OrcaDatafeed`] after offline sample preview and clears sample mode.
-    #[allow(dead_code)] // Wired into OrcaApp / MonitorState in Task 7.
     pub fn resume_feed(&mut self) {
         if self.has_feed() {
             self.chart.set_feed_paused(false);
@@ -125,13 +122,12 @@ impl OrcaChartPanel {
     }
 
     /// Returns `true` when an attached feed is paused (for example during offline sample preview).
-    #[allow(dead_code)] // Wired into OrcaApp / MonitorState in Task 7.
+    #[cfg_attr(not(test), allow(dead_code))] // Inspected by unit tests and M2 feed status overlays.
     pub fn is_feed_paused(&self) -> bool {
         self.feed_paused
     }
 
     /// Attaches the default F1 Monitor studies: Volume histogram, EMA(20) amber, and EMA(50) cyan.
-    #[allow(dead_code)] // Wired into OrcaApp / MonitorState in Task 7.
     pub fn enable_default_monitor_studies(&mut self) {
         self.chart.config_mut().show_volume = true;
         let factory = IndicatorFactory::new();
@@ -349,7 +345,6 @@ impl OrcaChartPanel {
 pub(crate) const THREE_MIN_SECS: NonZeroU64 = NonZeroU64::new(180).expect("180 is non-zero");
 pub(crate) const TWO_HOUR_SECS: NonZeroU64 = NonZeroU64::new(7_200).expect("7200 is non-zero");
 
-#[allow(dead_code)] // Wired into OrcaApp / MonitorState in Task 7.
 fn build_ema_indicator(
     factory: &IndicatorFactory,
     period: usize,
@@ -363,7 +358,6 @@ fn build_ema_indicator(
     ema
 }
 
-#[allow(dead_code)] // Wired into OrcaApp / MonitorState in Task 7.
 fn has_ema_period(chart: &Chart, period: usize) -> bool {
     chart
         .indicators()

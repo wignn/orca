@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, HashSet};
 
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};

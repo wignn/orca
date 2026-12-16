@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use egui::{Align, CentralPanel, Color32, CornerRadius, Frame, Key, Layout, Margin, Panel, RichText, Stroke};
+use egui::{Align, CentralPanel, CornerRadius, Frame, Key, Layout, Margin, Panel, RichText, Stroke};
 use orca_core::{
     auth::{self, AuthProfile},
     market_ipc::MarketTick,
@@ -12,19 +12,22 @@ use orca_core::{
     private_analytics, CoreEvent, CoreServices, PiaService, RepaintHook,
 };
 
-use crate::charts::OrcaChartPanel;
+use crate::charts::{datafeed::OrcaDatafeed, OrcaChartPanel};
 use crate::shell::{
     command_bar_id, format_price, parse_command_with_symbols, render_command_bar, render_fkeys,
     render_status_line, render_tick_ticker_bar, render_world_clocks, CommandAction, StatusAction,
     TopBarAction, ViewId, PRIORITY_SYMBOLS,
 };
 use crate::theme::{DarkSurface, OrcaTheme, ThemePreference};
+use crate::views::monitor::{MonitorAction, MonitorState};
 
 const MAX_LOG_LINES: usize = 500;
 const LAST_CHART_KEY: &str = "orca_last_chart";
 
 pub struct OrcaApp {
     pub core: Arc<CoreServices>,
+    repaint: RepaintHook,
+    datafeed: Option<Arc<OrcaDatafeed>>,
     pub auth: Option<AuthProfile>,
     pub auth_checked: bool,
     pub auth_busy: bool,
@@ -50,6 +53,7 @@ pub struct OrcaApp {
     universe_filter: String,
     pub offline_preview: bool,
     pub chart_panel: OrcaChartPanel,
+    pub monitor: MonitorState,
     last_candles_summary: Option<String>,
     ws_notice: Option<String>,
     runtime_error: Option<String>,
@@ -70,18 +74,25 @@ impl OrcaApp {
         let theme = OrcaTheme::load_from_db(core.db());
         theme.apply_to_egui(ctx);
 
+        let ctx_repaint = ctx.clone();
+        let repaint: RepaintHook = Arc::new(move || ctx_repaint.request_repaint());
+
         let (initial_symbol, initial_tf) = load_last_chart_from_db(&core);
         let initial_symbols: Vec<String> =
             PRIORITY_SYMBOLS.iter().map(|s| (*s).to_string()).collect();
         let mut chart_panel = OrcaChartPanel::new(&initial_symbol, &initial_tf, &theme);
+        chart_panel.enable_default_monitor_studies();
         chart_panel.load_sample_bars();
         let initial_summary = format!(
             "{initial_symbol} ({initial_tf}) · {} bars [SAMPLE]",
             chart_panel.bars().len()
         );
+        let monitor = MonitorState::new(Arc::clone(&repaint));
 
         let mut app = Self {
             core,
+            repaint,
+            datafeed: None,
             auth: None,
             auth_checked: false,
             auth_busy: false,
@@ -107,6 +118,7 @@ impl OrcaApp {
             universe_filter: String::new(),
             offline_preview: false,
             chart_panel,
+            monitor,
             last_candles_summary: Some(initial_summary),
             ws_notice: None,
             runtime_error: None,
@@ -273,6 +285,21 @@ impl OrcaApp {
                         self.show_auth_modal = false;
                         self.ws_notice = None;
                         self.runtime_error = None;
+                        let feed = match &self.datafeed {
+                            Some(existing) => Arc::clone(existing),
+                            None => {
+                                let created = Arc::new(OrcaDatafeed::new(
+                                    self.core.runtime_handle(),
+                                    Arc::clone(self.core.pia()),
+                                    Arc::clone(&self.repaint),
+                                ));
+                                self.datafeed = Some(Arc::clone(&created));
+                                created
+                            }
+                        };
+                        self.chart_panel.attach_feed(feed);
+                        self.chart_panel.enable_default_monitor_studies();
+                        self.monitor.poll_timers.reset();
                         self.push_log("INFO", "Authenticated with ORCA Enterprise");
                         self.start_realtime_and_catalog();
                         self.fetch_active_candles();
@@ -282,6 +309,8 @@ impl OrcaApp {
                         self.research_enabled = false;
                         self.ws_notice = None;
                         self.runtime_error = None;
+                        self.monitor.live_tv.stop();
+                        self.monitor.poll_timers.reset();
                         self.reset_to_sample_bars("SAMPLE");
                         self.push_log("INFO", "Signed out of ORCA Enterprise");
                     }
@@ -361,13 +390,28 @@ impl OrcaApp {
                     self.set_cmd_hint(err.clone());
                     self.push_log("ERROR", err);
                 }
-                CoreEvent::PricesLoaded(_)
-                | CoreEvent::OrderbookLoaded { .. }
-                | CoreEvent::NewsLoaded(_)
-                | CoreEvent::CalendarLoaded(_)
-                | CoreEvent::UsLiquidityLoaded(_)
-                | CoreEvent::FearGreedLoaded(_)
-                | CoreEvent::TreasuryLoaded(_) => {}
+                CoreEvent::PricesLoaded(payload) => {
+                    self.monitor.on_prices_loaded(&payload);
+                }
+                CoreEvent::OrderbookLoaded { symbol, payload } => {
+                    self.monitor
+                        .on_orderbook_loaded(&symbol, &self.active_symbol, &payload);
+                }
+                CoreEvent::NewsLoaded(payload) => {
+                    self.monitor.on_news_loaded(&payload);
+                }
+                CoreEvent::CalendarLoaded(payload) => {
+                    self.monitor.on_calendar_loaded(&payload);
+                }
+                CoreEvent::UsLiquidityLoaded(payload) => {
+                    self.monitor.on_us_liquidity_loaded(&payload);
+                }
+                CoreEvent::FearGreedLoaded(payload) => {
+                    self.monitor.on_fear_greed_loaded(&payload);
+                }
+                CoreEvent::TreasuryLoaded(quote) => {
+                    self.monitor.on_treasury_loaded(&quote);
+                }
             }
         }
 
@@ -381,7 +425,9 @@ impl OrcaApp {
         let drained_ticks = self.core.ticks().drain();
         if !drained_ticks.is_empty() {
             for tick in drained_ticks {
+                self.monitor.on_tick(&tick, &self.active_symbol);
                 if !self.chart_panel.is_sample_data()
+                    && !self.chart_panel.has_feed()
                     && !tick.s.trim().is_empty()
                     && tick.s.trim().eq_ignore_ascii_case(&self.active_symbol)
                 {
@@ -454,6 +500,9 @@ impl OrcaApp {
     fn set_active_view(&mut self, view: ViewId) {
         if self.active_view != view {
             self.active_view = view;
+            self.monitor
+                .live_tv
+                .set_view_active(view == ViewId::Monitor);
             self.push_log("INFO", format!("Switched view -> {}", view.title()));
         }
     }
@@ -481,10 +530,19 @@ impl OrcaApp {
     fn fetch_active_candles(&mut self) {
         self.chart_panel
             .set_symbol_and_timeframe(&self.active_symbol, &self.active_tf);
-        self.reset_to_sample_bars("SAMPLE");
         if self.auth.is_none() {
+            self.reset_to_sample_bars("SAMPLE");
             return;
         }
+        if self.chart_panel.has_feed() {
+            self.chart_panel.resume_feed();
+            self.last_candles_summary = Some(format!(
+                "{} ({}) · LIVE FEED",
+                self.active_symbol, self.active_tf
+            ));
+            return;
+        }
+        self.reset_to_sample_bars("SAMPLE");
 
         let symbol = self.active_symbol.clone();
         let tf = self.active_tf.clone();
@@ -533,6 +591,7 @@ impl OrcaApp {
             return;
         }
         self.active_symbol = clean.clone();
+        self.monitor.on_symbol_changed(&clean);
         self.clear_cmd_hint();
         self.push_log("INFO", format!("Active instrument -> {clean}"));
         self.persist_last_chart_async();
@@ -829,108 +888,197 @@ impl OrcaApp {
             });
     }
 
-    fn render_monitor_view(&mut self, ui: &mut egui::Ui) {
-        ui.columns(3, |cols| {
-            // Left: Watchlist live quotes
-            cols[0].vertical(|ui| {
-                Frame::NONE
-                    .fill(self.theme.panel())
-                    .stroke(Stroke::new(1.0, self.theme.line()))
-                    .corner_radius(CornerRadius::same(3))
-                    .inner_margin(Margin::same(8))
-                    .show(ui, |ui| {
-                        self.render_panel_header(
-                            ui,
-                            "MON",
-                            "WATCHLIST",
-                            Some(if self.ws_connected { "LIVE" } else { "OFFLINE" }),
-                        );
-                        ui.add_space(6.0);
-                        let mut clicked = None;
-                        egui::ScrollArea::vertical()
-                            .id_salt("monitor_watchlist_scroll")
-                            .max_height(380.0)
-                            .show(ui, |ui| {
-                                for sym in PRIORITY_SYMBOLS {
-                                    let is_selected = self.active_symbol == *sym;
-                                    let tick = self.ticks.get(*sym);
-                                    let price = tick
-                                        .map(|t| format_price(t.p))
-                                        .unwrap_or_else(|| "—".to_string());
-                                    let chg = tick
-                                        .and_then(|t| t.chg24)
-                                        .map(|c| format!("{c:+.2}%"))
-                                        .unwrap_or_else(|| "—".to_string());
-                                    let chg_color = match tick.and_then(|t| t.chg24) {
-                                        Some(c) if c > 0.0 => self.theme.up(),
-                                        Some(c) if c < 0.0 => self.theme.down(),
-                                        _ => self.theme.muted(),
-                                    };
-                                    let row_frame = Frame::NONE
-                                        .fill(if is_selected {
-                                            self.theme.sel()
-                                        } else {
-                                            Color32::TRANSPARENT
-                                        })
-                                        .inner_margin(Margin::symmetric(6, 4));
-                                    let resp = row_frame.show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(*sym)
-                                                    .size(11.5)
-                                                    .strong()
-                                                    .monospace()
-                                                    .color(if is_selected {
-                                                        self.theme.amber()
-                                                    } else {
-                                                        self.theme.text()
-                                                    }),
-                                            );
-                                            ui.with_layout(
-                                                Layout::right_to_left(Align::Center),
-                                                |ui| {
-                                                    ui.label(
-                                                        RichText::new(chg)
-                                                            .size(11.0)
-                                                            .monospace()
-                                                            .color(chg_color),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(price)
-                                                            .size(11.5)
-                                                            .monospace()
-                                                            .color(self.theme.text()),
-                                                    );
-                                                },
-                                            );
-                                        });
-                                    });
-                                    if resp.response.interact(egui::Sense::click()).clicked() {
-                                        clicked = Some((*sym).to_string());
-                                    }
-                                }
-                            });
-                        if let Some(sym) = clicked {
-                            self.select_symbol(sym);
-                        }
-                    });
-            });
-
-            // Center: Primary Chart slot
-            cols[1].vertical(|ui| {
-                self.render_chart_slot(ui, "MONITOR");
-            });
-
-            // Right: M1 placeholders (Orderbook + News + LiveTV)
-            cols[2].vertical(|ui| {
-                self.render_placeholder_card(
-                    ui,
-                    "BOOK",
-                    "L2 ORDERBOOK & NEWS WIRE (M1)",
-                    "Native L2 orderbook ladder, institutional news wire, macro calendar, and direct HLS LiveTV panels arrive in Milestone 1.",
-                );
-            });
+    fn spawn_news_fetch(&self) {
+        let pia = Arc::clone(self.core.pia());
+        let events = self.core.event_sink();
+        let cancel = self.core.cancel_flag();
+        self.core.spawn(async move {
+            if cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            let payload = match pia.get_news(Some(80), None, None, None, None).await {
+                Ok(val) => val,
+                Err(err) => serde_json::json!({ "error": err }),
+            };
+            if !cancel.load(Ordering::SeqCst) {
+                events.emit(CoreEvent::NewsLoaded(payload));
+            }
         });
+    }
+
+    fn spawn_calendar_fetch(&self) {
+        let pia = Arc::clone(self.core.pia());
+        let events = self.core.event_sink();
+        let cancel = self.core.cancel_flag();
+        self.core.spawn(async move {
+            if cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            let payload = match pia.get_calendar().await {
+                Ok(val) => val,
+                Err(err) => serde_json::json!({ "error": err }),
+            };
+            if !cancel.load(Ordering::SeqCst) {
+                events.emit(CoreEvent::CalendarLoaded(payload));
+            }
+        });
+    }
+
+    fn poll_f1_feeds(&mut self) {
+        if self.auth.is_none() || self.core.is_cancelled() {
+            return;
+        }
+        let now = Instant::now();
+        let due = self
+            .monitor
+            .poll_timers
+            .due_feeds(now, self.active_view, self.ws_connected);
+        if !due.any() {
+            return;
+        }
+        self.monitor.poll_timers.mark_dispatched(&due, now);
+
+        if due.prices {
+            let pia = Arc::clone(self.core.pia());
+            let events = self.core.event_sink();
+            let cancel = self.core.cancel_flag();
+            self.core.spawn(async move {
+                if cancel.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Ok(payload) = pia.get_prices().await {
+                    if !cancel.load(Ordering::SeqCst) {
+                        events.emit(CoreEvent::PricesLoaded(payload));
+                    }
+                }
+            });
+        }
+
+        if due.orderbook {
+            let symbol = self.active_symbol.clone();
+            let pia = Arc::clone(self.core.pia());
+            let events = self.core.event_sink();
+            let cancel = self.core.cancel_flag();
+            self.core.spawn(async move {
+                if cancel.load(Ordering::SeqCst) {
+                    return;
+                }
+                let payload = match pia.get_orderbook(&symbol).await {
+                    Ok(val) => val,
+                    Err(err) => serde_json::json!({ "error": err }),
+                };
+                if !cancel.load(Ordering::SeqCst) {
+                    events.emit(CoreEvent::OrderbookLoaded { symbol, payload });
+                }
+            });
+        }
+
+        if due.news {
+            self.monitor.news_syncing = true;
+            self.spawn_news_fetch();
+        }
+
+        if due.calendar {
+            self.spawn_calendar_fetch();
+        }
+
+        if due.us_liquidity {
+            let events = self.core.event_sink();
+            let cancel = self.core.cancel_flag();
+            self.core.spawn(async move {
+                if cancel.load(Ordering::SeqCst) {
+                    return;
+                }
+                let payload = match orca_core::us_liquidity::get_us_liquidity().await {
+                    Ok(val) => val,
+                    Err(err) => serde_json::json!({ "error": err }),
+                };
+                if !cancel.load(Ordering::SeqCst) {
+                    events.emit(CoreEvent::UsLiquidityLoaded(payload));
+                }
+            });
+        }
+
+        if due.fear_greed {
+            let events = self.core.event_sink();
+            let cancel = self.core.cancel_flag();
+            self.core.spawn(async move {
+                if cancel.load(Ordering::SeqCst) {
+                    return;
+                }
+                let payload = match orca_core::sentiment::get_market_fear_greed().await {
+                    Ok(val) => val,
+                    Err(err) => serde_json::json!({ "error": err }),
+                };
+                if !cancel.load(Ordering::SeqCst) {
+                    events.emit(CoreEvent::FearGreedLoaded(payload));
+                }
+            });
+        }
+
+        if due.treasury {
+            let treasury = Arc::clone(self.core.treasury());
+            let events = self.core.event_sink();
+            let cancel = self.core.cancel_flag();
+            self.core.spawn(async move {
+                if cancel.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Ok(quote) = treasury.get().await {
+                    if !cancel.load(Ordering::SeqCst) {
+                        events.emit(CoreEvent::TreasuryLoaded(quote));
+                    }
+                }
+            });
+        }
+    }
+
+    fn render_monitor_view(&mut self, ui: &mut egui::Ui) {
+        let actions = self.monitor.show(
+            ui,
+            &self.theme,
+            &mut self.chart_panel,
+            &self.ticks,
+            &self.active_symbol,
+            &self.active_tf,
+            self.ws_connected,
+            self.tick_msg_count,
+            self.last_candles_summary.as_deref(),
+        );
+        for action in actions {
+            match action {
+                MonitorAction::SelectSymbol(sym) => self.select_symbol(sym),
+                MonitorAction::SelectTimeframe(tf) => self.select_timeframe(tf),
+                MonitorAction::RefreshNews => {
+                    self.monitor.news_syncing = true;
+                    self.monitor.poll_timers.mark_news_dispatched(Instant::now());
+                    self.spawn_news_fetch();
+                }
+                MonitorAction::RefreshCalendar => {
+                    self.monitor
+                        .poll_timers
+                        .mark_calendar_dispatched(Instant::now());
+                    self.spawn_calendar_fetch();
+                }
+                MonitorAction::OpenArticleUrl(url) => {
+                    let trimmed = url.trim();
+                    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+                        if let Err(err) = open::that(trimmed) {
+                            self.push_log("WARN", format!("Failed to open article URL: {err}"));
+                        }
+                    } else {
+                        self.push_log("WARN", "Ignored non-HTTP article URL");
+                    }
+                }
+                MonitorAction::DetachChart { symbol, timeframe } => {
+                    let msg = format!(
+                        "DETACH CHART QUEUED ({symbol} · {timeframe}) — multi-viewport window lands in M2"
+                    );
+                    self.set_cmd_hint(msg.clone());
+                    self.push_log("INFO", msg);
+                }
+            }
+        }
     }
 
     fn render_alpha_view(&mut self, ui: &mut egui::Ui) {
@@ -1401,6 +1549,7 @@ impl OrcaApp {
 impl eframe::App for OrcaApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_backend();
+        self.poll_f1_feeds();
         if self.theme.preference() == ThemePreference::System
             && self.theme.sync_system_theme(ctx.system_theme())
         {
@@ -1528,6 +1677,7 @@ impl eframe::App for OrcaApp {
     }
 
     fn on_exit(&mut self) {
+        self.monitor.live_tv.shutdown();
         self.core.shutdown();
     }
 }
@@ -1589,6 +1739,7 @@ async fn load_all_symbols(pia: &PiaService) -> Result<Vec<String>, String> {
 mod tests {
     use super::*;
     use crate::theme::ResolvedTheme;
+    use egui::Color32;
 
     fn test_app() -> (OrcaApp, std::path::PathBuf, egui::Context) {
         let dir = std::env::temp_dir().join(format!(
@@ -1858,6 +2009,112 @@ mod tests {
         assert!(!app.core.pia().is_realtime_running());
         assert!(app.chart_panel.is_sample_data());
 
+        app.core.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn drain_backend_populates_monitor_orderbook_news_calendar_liquidity_and_fear_greed() {
+        let (mut app, dir, _ctx) = test_app();
+
+        app.core.emit(CoreEvent::PricesLoaded(serde_json::json!({
+            "items": [
+                {
+                    "symbol": "BTCUSDT_PERP",
+                    "name": "Bitcoin Perp",
+                    "category": "Crypto",
+                    "price": 95_100.0,
+                    "change_24h_pct": 2.4,
+                    "received_at_ms": 1_700_000_000_000_i64
+                }
+            ]
+        })));
+        app.core.emit(CoreEvent::OrderbookLoaded {
+            symbol: "BTCUSDT_PERP".to_string(),
+            payload: serde_json::json!({
+                "symbol": "BTCUSDT_PERP",
+                "is_live": true,
+                "bids": [[95_090.0, 2.0]],
+                "asks": [[95_110.0, 3.0]]
+            }),
+        });
+        app.core.emit(CoreEvent::NewsLoaded(serde_json::json!({
+            "items": [
+                {
+                    "id": "news-1",
+                    "title": "Bitcoin Liquidity Expands",
+                    "source_name": "Reuters",
+                    "published_at": 1_700_000_000
+                }
+            ]
+        })));
+        app.core.emit(CoreEvent::CalendarLoaded(serde_json::json!({
+            "data": {
+                "timezone": "UTC",
+                "events": [
+                    {
+                        "id": "cal-1",
+                        "title": "FOMC Rate Decision",
+                        "country": "US",
+                        "date": "2026-12-16",
+                        "time": "19:00",
+                        "impact": "high"
+                    }
+                ]
+            }
+        })));
+        app.core.emit(CoreEvent::UsLiquidityLoaded(serde_json::json!({
+            "provider": {
+                "score": 68,
+                "label": "Expanding",
+                "net_liquidity": 6.18,
+                "trend": 1.25,
+                "components": [
+                    { "series": "WALCL", "unit": "T", "value": 7.05, "date": "2026-12-16" },
+                    { "series": "WTREGEN", "unit": "T", "value": 0.72, "date": "2026-12-16" },
+                    { "series": "RRPONTSYD", "unit": "T", "value": 0.15, "date": "2026-12-16" }
+                ]
+            }
+        })));
+        app.core.emit(CoreEvent::FearGreedLoaded(serde_json::json!({
+            "score": 71.0,
+            "label": "Greed",
+            "components": [
+                { "name": "Momentum", "val": 75.0 }
+            ]
+        })));
+        let mut quote = orca_core::treasury::TreasuryQuote::default();
+        quote.last = 4.32;
+        quote.pct = Some(0.55);
+        quote.received_at = "2026-12-16T12:00:00Z".to_string();
+        app.core.emit(CoreEvent::TreasuryLoaded(quote));
+
+        app.drain_backend();
+
+        assert_eq!(app.monitor.watchlist_rows.len(), 1);
+        assert_eq!(app.monitor.watchlist_rows[0].symbol, "BTCUSDT_PERP");
+        assert_eq!(
+            app.monitor.orderbook.as_ref().map(|b| b.symbol.as_str()),
+            Some("BTCUSDT_PERP")
+        );
+        assert_eq!(app.monitor.news.len(), 1);
+        assert_eq!(app.monitor.news[0].id, "news-1");
+        assert_eq!(app.monitor.calendar.len(), 1);
+        assert_eq!(app.monitor.calendar[0].title, "FOMC Rate Decision");
+        assert_eq!(
+            app.monitor.us_liquidity.as_ref().and_then(|l| l.score),
+            Some(68)
+        );
+        assert_eq!(
+            app.monitor.fear_greed.as_ref().map(|fg| fg.label.as_str()),
+            Some("Greed")
+        );
+        assert_eq!(
+            app.monitor.treasury_row.as_ref().map(|r| r.symbol.as_str()),
+            Some("US10Y")
+        );
+
+        app.monitor.live_tv.shutdown();
         app.core.shutdown();
         let _ = std::fs::remove_dir_all(dir);
     }
