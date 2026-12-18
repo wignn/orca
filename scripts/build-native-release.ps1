@@ -120,7 +120,8 @@ try {
         } else {
             foreach ($candPath in @(
                 "C:\Program Files (x86)\NSIS\makensis.exe",
-                "C:\Program Files\NSIS\makensis.exe"
+                "C:\Program Files\NSIS\makensis.exe",
+                "C:\ProgramData\chocolatey\bin\makensis.exe"
             )) {
                 if (Test-Path $candPath) {
                     $makensis = $candPath

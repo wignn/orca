@@ -138,6 +138,44 @@ jobs:
         with:
           ref: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run == true) && github.sha || needs.prepare.outputs.tag }}
 
+      - name: Ensure NSIS (makensis) is installed
+        shell: pwsh
+        run: |
+          function Find-Makensis {
+            $cmd = Get-Command makensis -ErrorAction SilentlyContinue
+            if ($cmd) { return $cmd.Source }
+            foreach ($cand in @(
+              "C:\Program Files (x86)\NSIS\makensis.exe",
+              "C:\Program Files\NSIS\makensis.exe",
+              "C:\ProgramData\chocolatey\bin\makensis.exe"
+            )) {
+              if (Test-Path $cand) { return $cand }
+            }
+            return $null
+          }
+
+          $resolved = Find-Makensis
+          if (-not $resolved) {
+            Write-Host "NSIS not pre-installed; installing via Chocolatey..."
+            choco install nsis --no-progress -y
+            $resolved = Find-Makensis
+          }
+          if (-not $resolved) {
+            Write-Warning "Chocolatey install did not provide makensis.exe; trying winget..."
+            winget install --id NSIS.NSIS --exact --silent --accept-package-agreements --accept-source-agreements
+            $resolved = Find-Makensis
+          }
+          if (-not $resolved) {
+            throw "makensis.exe still not found after installing NSIS via Chocolatey and winget."
+          }
+          $nsisDir = Split-Path -Parent $resolved
+          Add-Content -Path $env:GITHUB_PATH -Value $nsisDir
+          Write-Host "Using makensis at $resolved"
+          & $resolved /VERSION
+          if ($LASTEXITCODE -ne 0) {
+            throw "makensis /VERSION failed with exit code $LASTEXITCODE"
+          }
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
