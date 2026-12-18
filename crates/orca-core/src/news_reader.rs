@@ -8,7 +8,7 @@ use url::{form_urlencoded, Url};
 
 const LOCALE_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 const MAX_ARTICLE_BYTES: usize = 2 * 1024 * 1024;
-const MAX_IMAGE_BYTES: usize = 3 * 1024 * 1024;
+const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 
 static LOCALE_CACHE: LazyLock<Mutex<Option<(DetectedLocale, Instant)>>> =
@@ -17,7 +17,7 @@ static IMAGE_HTTP_CLIENT: LazyLock<Result<reqwest::Client, String>> = LazyLock::
     crate::tls::initialize();
     reqwest::Client::builder()
         .use_rustls_tls()
-        .timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(12))
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("ORCA-Enterprise/2.0 (ImageLoader)")
         .build()

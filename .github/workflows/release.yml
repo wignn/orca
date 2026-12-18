@@ -3,8 +3,6 @@ name: Release ORCA Enterprise
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - 'website/**'
   workflow_dispatch:
     inputs:
       bump:
@@ -18,6 +16,14 @@ on:
           - major
       prerelease:
         description: Mark GitHub Release as prerelease
+        type: boolean
+        default: false
+      bundle_media:
+        description: Bundle ffmpeg/ffplay/yt-dlp media binaries into Windows installer
+        type: boolean
+        default: true
+      dry_run:
+        description: Run build & packaging without pushing tags or publishing release
         type: boolean
         default: false
 
@@ -50,7 +56,12 @@ jobs:
         env:
           HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
           HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN != '' }}
+          IS_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
         run: |
+          if [ "$IS_DRY_RUN" = "true" ]; then
+            echo "Dry-run mode enabled; skipping strict release secret enforcement."
+            exit 0
+          fi
           if [ "$HAS_SIGNING_KEY" != "true" ]; then
             echo "::error::Missing TAURI_SIGNING_PRIVATE_KEY secret in repository settings."
             exit 1
@@ -70,11 +81,16 @@ jobs:
         shell: bash
         run: |
           BUMP_MODE="auto"
+          DRY_FLAG=""
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             BUMP_MODE="${{ inputs.bump }}"
+            if [ "${{ inputs.dry_run }}" = "true" ]; then
+              DRY_FLAG="--dry-run"
+            fi
           fi
           bun scripts/release-bump.mjs \
             --bump "$BUMP_MODE" \
+            $DRY_FLAG \
             --output-json release-meta.json \
             --notes-out release-notes.md
           SHOULD_RELEASE=$(jq -r '.shouldRelease' release-meta.json)
@@ -87,14 +103,14 @@ jobs:
           echo "bump_type=${BUMP_TYPE}" >> "$GITHUB_OUTPUT"
 
       - name: Commit release metadata and push tag
-        if: steps.bump.outputs.should_release == 'true'
+        if: steps.bump.outputs.should_release == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run == true)
         shell: bash
         env:
           RELEASE_TAG: ${{ steps.bump.outputs.tag }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock CHANGELOG.md
+          git add Cargo.toml CHANGELOG.md
           if [ -f Cargo.lock ] && git ls-files --error-unmatch Cargo.lock >/dev/null 2>&1; then
             git add Cargo.lock
           fi
@@ -115,10 +131,120 @@ jobs:
           path: release-notes.md
           retention-days: 1
 
-  build-and-publish:
+  build-windows:
     needs: prepare
-    if: needs.prepare.outputs.should_release == 'true'
+    if: needs.prepare.outputs.should_release == 'true' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == true)
     runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout release revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run == true) && github.sha || needs.prepare.outputs.tag }}
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          key: windows-workspace-release
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Cargo workspace unit & UI tests
+        run: cargo test --workspace --locked
+
+      - name: Build native binary, portable ZIP, and NSIS installer
+        shell: pwsh
+        env:
+          REL_VERSION: ${{ needs.prepare.outputs.version }}
+          BUNDLE_MEDIA: ${{ github.event_name != 'workflow_dispatch' || inputs.bundle_media == true }}
+        run: |
+          $argsList = @(
+            "-NoProfile",
+            "-ExecutionPolicy", "Bypass",
+            "-File", "scripts/build-native-release.ps1",
+            "-OutDir", "dist-release",
+            "-Locked",
+            "-CreateZip",
+            "-CreateInstaller",
+            "-GenerateChecksums"
+          )
+          if (-not [string]::IsNullOrWhiteSpace($env:REL_VERSION)) {
+            $argsList += @("-Version", $env:REL_VERSION)
+          }
+          if ($env:BUNDLE_MEDIA -eq "true") {
+            $argsList += "-BundleMedia"
+          }
+          & pwsh @argsList
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Sign NSIS installer with Minisign
+        shell: pwsh
+        env:
+          REL_VERSION: ${{ needs.prepare.outputs.version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          IS_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
+        run: |
+          $installer = Get-ChildItem -LiteralPath "dist-release" -Filter "*_x64-setup.exe" | Select-Object -First 1
+          if (-not $installer) {
+            throw "Expected NSIS installer *_x64-setup.exe in dist-release/"
+          }
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            if ($env:IS_DRY_RUN -eq "true") {
+              Write-Warning "Skipping Minisign signing during dry-run because TAURI_SIGNING_PRIVATE_KEY is empty."
+              exit 0
+            }
+            throw "Missing TAURI_SIGNING_PRIVATE_KEY secret."
+          }
+          $signArgs = @("x", "@tauri-apps/cli@2", "signer", "sign")
+          if (-not [string]::IsNullOrWhiteSpace($env:REL_VERSION)) {
+            $signArgs += @("--app-version", $env:REL_VERSION.Trim().TrimStart('v', 'V'))
+          }
+          $signArgs += $installer.FullName
+          & bun @signArgs
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Cryptographically verify signed installer
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem -LiteralPath "dist-release" -Filter "*_x64-setup.exe" | Select-Object -First 1
+          $sig = "$($installer.FullName).sig"
+          if (-not (Test-Path $sig)) {
+            Write-Host "No .sig file present (dry-run without secret); skipping signature verification."
+            exit 0
+          }
+          cargo run --release --locked -p orca-core --example orca-release-verify -- sig $installer.FullName $sig
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            dist-release/*.exe
+            dist-release/*.sig
+            dist-release/*.zip
+            dist-release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-release:
+    needs: [prepare, build-windows]
+    if: needs.prepare.outputs.should_release == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run == true)
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
@@ -131,97 +257,73 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: release-notes
-          path: ${{ runner.temp }}/release-notes
+          path: release-artifacts/notes
+
+      - name: Download Windows release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+          path: release-artifacts/windows
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
 
-      - name: Setup Python runtime builder
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-          cache: 'pip'
-          cache-dependency-path: 'runtime/requirements.lock.txt'
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: './src-tauri -> target'
-
-      - name: Install frontend dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Install pinned CPU runtime dependencies
-        run: python -m pip install -r runtime/requirements.lock.txt
-
-      - name: Run Kronos runtime unit tests
-        run: python -m unittest discover -s runtime -p "test_*.py" -v
-
-      - name: Bundle Kronos CPU runtime
-        run: python runtime/build.py
-
-      - name: Cache verified model assets
-        uses: actions/cache@v4
-        with:
-          path: .superpowers/kronos-model-cache
-          key: kronos-weights-${{ hashFiles('runtime/model-manifest.json') }}
-
-      - name: Verify bundled CPU inference and offline cache
+      - name: Generate and verify updater manifest (latest.json)
         shell: bash
-        run: |
-          RUNTIME="$PWD/src-tauri/resources/kronos-runtime/kronos-worker.exe"
-          python runtime/smoke.py --runtime "$RUNTIME" --cache-dir .superpowers/kronos-model-cache
-          python runtime/smoke.py --runtime "$RUNTIME" --cache-dir .superpowers/kronos-model-cache --offline
-          python runtime/smoke.py --runtime "$RUNTIME" --cache-dir .superpowers/kronos-model-cache --parent-exit
-
-      - name: Build Python market worker sidecar
-        run: bun run build:sidecar
-
-      - name: Build frontend bundle
-        run: bun run build
-
-      - name: TypeScript typecheck
-        run: bun run typecheck
-
-      - name: Frontend unit tests
-        run: bun test
-
-      - name: Rust unit tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
-
-      - name: Load release notes
-        id: notes
-        shell: bash
-        run: |
-          DELIM="EOF_ORCA_NOTES_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
-          {
-            echo "body<<${DELIM}"
-            cat "${RUNNER_TEMP}/release-notes/release-notes.md"
-            echo ""
-            echo "${DELIM}"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Build Desktop Application & Create GitHub Release
-        uses: tauri-apps/tauri-action@v0
         env:
-          GITHUB_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          owner: wignn
-          repo: orca-enterprise-releases
-          tagName: ${{ needs.prepare.outputs.tag }}
-          releaseCommitish: main
-          releaseName: 'ORCA Enterprise ${{ needs.prepare.outputs.tag }}'
-          releaseBody: ${{ steps.notes.outputs.body }}
-          releaseDraft: false
-          prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease == true }}
-          uploadUpdaterJson: true
-          updaterJsonPreferNsis: true
-          uploadUpdaterSignatures: true
-          retryAttempts: 2
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          ASSET="ORCA-Enterprise_${VERSION}_x64-setup.exe"
+          SIG_FILE="release-artifacts/windows/${ASSET}.sig"
+          if [ ! -f "$SIG_FILE" ]; then
+            echo "::error::Missing signature file $SIG_FILE"
+            exit 1
+          fi
+          bun scripts/generate-release-manifest.mjs \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --repo "wignn/orca-enterprise-releases" \
+            --notes-file "release-artifacts/notes/release-notes.md" \
+            --platform "windows-x86_64=${ASSET}:${SIG_FILE}" \
+            --platform "windows-x86_64-nsis=${ASSET}:${SIG_FILE}" \
+            --out "release-artifacts/latest.json"
+
+      - name: Publish GitHub Release in wignn/orca-enterprise-releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          IS_PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease == true }}
+        run: |
+          PRERELEASE_FLAG=""
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          if gh release view "$TAG" --repo "wignn/orca-enterprise-releases" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --repo "wignn/orca-enterprise-releases" \
+              --title "ORCA Enterprise ${TAG}" \
+              --notes-file "release-artifacts/notes/release-notes.md"
+            gh release upload "$TAG" \
+              --repo "wignn/orca-enterprise-releases" \
+              --clobber \
+              release-artifacts/windows/*.exe \
+              release-artifacts/windows/*.sig \
+              release-artifacts/windows/*.zip \
+              release-artifacts/windows/SHA256SUMS.txt \
+              release-artifacts/latest.json
+          else
+            gh release create "$TAG" \
+              --repo "wignn/orca-enterprise-releases" \
+              --title "ORCA Enterprise ${TAG}" \
+              --notes-file "release-artifacts/notes/release-notes.md" \
+              $PRERELEASE_FLAG \
+              release-artifacts/windows/*.exe \
+              release-artifacts/windows/*.sig \
+              release-artifacts/windows/*.zip \
+              release-artifacts/windows/SHA256SUMS.txt \
+              release-artifacts/latest.json
+          fi

@@ -246,6 +246,59 @@ export function updateJsonVersion(content, nextVersion) {
 }
 
 /**
+ * Update `version = "..."` strictly inside `[workspace.package]` of root workspace Cargo.toml.
+ * @param {string} content
+ * @param {string} nextVersion
+ * @returns {string}
+ */
+export function updateWorkspaceCargoTomlVersion(content, nextVersion) {
+  const eol = content.includes("\r\n") ? "\r\n" : "\n";
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  let inWorkspacePkg = false;
+  let updated = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (/^\[/.test(trimmed)) {
+      inWorkspacePkg = trimmed === "[workspace.package]";
+      continue;
+    }
+    if (inWorkspacePkg && /^version\s*=\s*"[^"]*"/.test(trimmed)) {
+      lines[i] = lines[i].replace(/^(version\s*=\s*)"[^"]*"/, `$1"${nextVersion}"`);
+      updated = true;
+      break;
+    }
+  }
+
+  if (!updated) {
+    throw new Error("Could not find version inside [workspace.package] in Cargo.toml");
+  }
+  return lines.join(eol);
+}
+
+/**
+ * Extract `version = "..."` from `[workspace.package]` of workspace Cargo.toml.
+ * @param {string} content
+ * @returns {string}
+ */
+export function readWorkspaceCargoVersion(content) {
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  let inWorkspacePkg = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^\[/.test(trimmed)) {
+      inWorkspacePkg = trimmed === "[workspace.package]";
+      continue;
+    }
+    const match = inWorkspacePkg && /^version\s*=\s*"([^"]*)"/.exec(trimmed);
+    if (match) {
+      return match[1];
+    }
+  }
+  throw new Error("Could not find version inside [workspace.package] in Cargo.toml");
+}
+
+/**
  * Update `version = "..."` strictly inside the `[package]` section of Cargo.toml.
  * @param {string} content
  * @param {string} nextVersion
@@ -365,14 +418,21 @@ function parseArgs(argv) {
 export function runReleaseBump(opts) {
   const rootDir = opts.rootDir || process.cwd();
   const pkgPath = path.join(rootDir, "package.json");
+  const rootCargoTomlPath = path.join(rootDir, "Cargo.toml");
   const tauriConfPath = path.join(rootDir, "src-tauri", "tauri.conf.json");
   const cargoTomlPath = path.join(rootDir, "src-tauri", "Cargo.toml");
   const tauriCargoLockPath = path.join(rootDir, "src-tauri", "Cargo.lock");
   const rootCargoLockPath = path.join(rootDir, "Cargo.lock");
   const changelogPath = path.join(rootDir, "CHANGELOG.md");
 
-  const pkgContent = fs.readFileSync(pkgPath, "utf8");
-  const currentVersion = JSON.parse(pkgContent).version;
+  const hasPkgJson = fs.existsSync(pkgPath);
+  const pkgContent = hasPkgJson ? fs.readFileSync(pkgPath, "utf8") : "";
+  const rootCargoContent = fs.existsSync(rootCargoTomlPath)
+    ? fs.readFileSync(rootCargoTomlPath, "utf8")
+    : "";
+  const currentVersion = hasPkgJson
+    ? JSON.parse(pkgContent).version
+    : readWorkspaceCargoVersion(rootCargoContent);
   parseSemver(currentVersion);
 
   const rawTags = runGit(rootDir, ["tag", "-l", "v*", "--sort=-v:refname"], true) || "";
@@ -481,7 +541,17 @@ export function runReleaseBump(opts) {
   }
 
   if (!opts.dryRun && shouldRelease) {
-    fs.writeFileSync(pkgPath, updateJsonVersion(pkgContent, nextVersion), "utf8");
+    if (hasPkgJson) {
+      fs.writeFileSync(pkgPath, updateJsonVersion(pkgContent, nextVersion), "utf8");
+    }
+
+    if (fs.existsSync(rootCargoTomlPath) && rootCargoContent.includes("[workspace.package]")) {
+      fs.writeFileSync(
+        rootCargoTomlPath,
+        updateWorkspaceCargoTomlVersion(rootCargoContent, nextVersion),
+        "utf8",
+      );
+    }
 
     if (fs.existsSync(tauriConfPath)) {
       const conf = fs.readFileSync(tauriConfPath, "utf8");
@@ -500,14 +570,13 @@ export function runReleaseBump(opts) {
       );
     }
     if (fs.existsSync(rootCargoLockPath)) {
-      const rootLock = fs.readFileSync(rootCargoLockPath, "utf8");
-      if (rootLock.includes('name = "orca-enterprise"')) {
-        fs.writeFileSync(
-          rootCargoLockPath,
-          updateCargoLockVersion(rootLock, "orca-enterprise", nextVersion),
-          "utf8",
-        );
+      let rootLock = fs.readFileSync(rootCargoLockPath, "utf8");
+      for (const pkgName of ["orca-core", "orca-app", "orca-enterprise"]) {
+        if (rootLock.includes(`name = "${pkgName}"`)) {
+          rootLock = updateCargoLockVersion(rootLock, pkgName, nextVersion);
+        }
       }
+      fs.writeFileSync(rootCargoLockPath, rootLock, "utf8");
     }
     fs.writeFileSync(changelogPath, nextChangelog, "utf8");
   }

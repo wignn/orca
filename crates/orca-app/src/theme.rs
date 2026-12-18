@@ -275,6 +275,7 @@ impl OrcaTheme {
         self.tokens.bg
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub const fn canvas(&self) -> Color32 {
         match self.resolved() {
             ResolvedTheme::Dark => Color32::BLACK,

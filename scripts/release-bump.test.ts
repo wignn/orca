@@ -7,6 +7,7 @@ import {
   updateCargoLockVersion,
   updateCargoTomlVersion,
   updateJsonVersion,
+  updateWorkspaceCargoTomlVersion,
   upsertChangelog,
 } from "./release-bump.mjs";
 
@@ -169,5 +170,49 @@ describe("version file updaters", () => {
     expect(updateJsonVersion(json, "3.0.0")).toBe(
       '{\n  "name": "orca-enterprise",\n  "version": "3.0.0",\n  "private": true\n}\n',
     );
+  });
+
+  test("updates root workspace Cargo.toml strictly inside [workspace.package] and syncs native crates in Cargo.lock", () => {
+    const workspaceToml = [
+      "[workspace]",
+      'resolver = "2"',
+      'members = ["crates/orca-core", "crates/orca-app"]',
+      "",
+      "[workspace.package]",
+      'version = "3.0.2"',
+      'edition = "2021"',
+      "",
+      "[workspace.dependencies]",
+      'serde = { version = "1", features = ["derive"] }',
+      "",
+    ].join("\n");
+
+    const updatedToml = updateWorkspaceCargoTomlVersion(workspaceToml, "3.1.0");
+    expect(updatedToml).toContain('[workspace.package]\nversion = "3.1.0"');
+    expect(updatedToml).toContain('serde = { version = "1", features = ["derive"] }');
+
+    let lock = [
+      "[[package]]",
+      'name = "orca-core"',
+      'version = "3.0.2"',
+      "",
+      "[[package]]",
+      'name = "orca-app"',
+      'version = "3.0.2"',
+      "",
+      "[[package]]",
+      'name = "egui"',
+      'version = "0.37.0"',
+      "",
+    ].join("\n");
+
+    for (const pkg of ["orca-core", "orca-app", "orca-enterprise"]) {
+      if (lock.includes(`name = "${pkg}"`)) {
+        lock = updateCargoLockVersion(lock, pkg, "3.1.0");
+      }
+    }
+    expect(lock).toContain('name = "orca-core"\nversion = "3.1.0"');
+    expect(lock).toContain('name = "orca-app"\nversion = "3.1.0"');
+    expect(lock).toContain('name = "egui"\nversion = "0.37.0"');
   });
 });

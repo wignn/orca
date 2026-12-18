@@ -1,7 +1,6 @@
 [workspace]
 resolver = "2"
 members = ["crates/orca-core", "crates/orca-app"]
-exclude = ["src-tauri"]
 
 [workspace.package]
 version = "3.0.2"
@@ -28,6 +27,10 @@ eframe = "0.37"
 egui-charts = { git = "https://github.com/userFRM/egui-charts", branch = "main" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+base64 = "0.22"
+aws-lc-rs = "1"
+semver = "1"
 
 [profile.dev.package."*"]
 debug = false

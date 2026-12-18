@@ -268,7 +268,7 @@ pub fn render_news_wire_panel(
                 });
 
             let scroll_h = (body_h - ctx_h - search_h - 4.0).max(60.0);
-            egui::ScrollArea::vertical()
+            let scroll_out = egui::ScrollArea::vertical()
                 .id_salt("monitor_news_wire_scroll")
                 .max_height(scroll_h)
                 .show(ui, |ui| {
@@ -428,6 +428,7 @@ pub fn render_news_wire_panel(
                         }
                     }
                 });
+            crate::shell::consume_scroll_if_hovered(ui, scroll_out.inner_rect);
             let to_fetch = thumbs.request_missing(missing_urls);
             (pick, to_fetch)
         },
@@ -565,7 +566,7 @@ pub fn render_macro_calendar_panel(
             p.text(Pos2::new(x5, cy), egui::Align2::RIGHT_CENTER, "PREV", egui::FontId::monospace(9.5), theme.accent_dim());
 
             let scroll_h = (body_h - filter_h - hdr_h - 2.0).max(40.0);
-            egui::ScrollArea::vertical()
+            let scroll_out = egui::ScrollArea::vertical()
                 .id_salt("monitor_macro_calendar_scroll")
                 .max_height(scroll_h)
                 .show(ui, |ui| {
@@ -632,6 +633,7 @@ pub fn render_macro_calendar_panel(
                         rp.text(Pos2::new(x5, r.top() + 9.0), egui::Align2::RIGHT_CENTER, &item.previous, egui::FontId::monospace(9.5), theme.muted());
                     }
                 });
+            crate::shell::consume_scroll_if_hovered(ui, scroll_out.inner_rect);
         },
     );
 

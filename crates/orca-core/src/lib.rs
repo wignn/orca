@@ -3,11 +3,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+pub mod ai_agent;
 pub mod ai_credentials;
 pub mod auth;
 pub mod chart_history;
+pub mod daily_change;
 pub mod db;
 pub mod discord_rpc;
+pub mod ffmpeg;
 pub mod flights;
 pub mod footprint;
 pub mod maritime;
@@ -21,6 +24,7 @@ pub mod private_analytics;
 pub mod sentiment;
 pub mod tls;
 pub mod treasury;
+pub mod updater;
 pub mod us_liquidity;
 pub mod ytdlp;
 
@@ -53,15 +57,79 @@ pub enum CoreEvent {
         payload: serde_json::Value,
     },
     NewsLoaded(serde_json::Value),
+    SocialPostsLoaded(serde_json::Value),
     CalendarLoaded(serde_json::Value),
     UsLiquidityLoaded(serde_json::Value),
     FearGreedLoaded(serde_json::Value),
     TreasuryLoaded(crate::treasury::TreasuryQuote),
+    MaritimeLoaded(Result<serde_json::Value, String>),
+    FlightsLoaded(Result<serde_json::Value, String>),
     FootprintLoaded {
         symbol: String,
         resolution: String,
         payload: serde_json::Value,
     },
+    DailyChangeLoaded {
+        symbol: String,
+        baseline_close: Option<f64>,
+        spark_closes: Vec<f64>,
+        ok: bool,
+    },
+    MediaRuntimeReady {
+        ffmpeg: Option<std::path::PathBuf>,
+        ffplay: Option<std::path::PathBuf>,
+        ytdlp: Option<std::path::PathBuf>,
+        error: Option<String>,
+    },
+    LocaleDetected(crate::news_reader::DetectedLocale),
+    NewsArticleFetched {
+        article_id: String,
+        result: Result<crate::news_reader::FetchedArticle, String>,
+    },
+    NewsArticleTranslated {
+        article_id: String,
+        target_lang: String,
+        title: Result<crate::news_reader::TranslateResponse, String>,
+        body: Result<crate::news_reader::TranslateResponse, String>,
+    },
+    DiscordStatusUpdated(crate::discord_rpc::DiscordRpcStatus),
+    AiConnectionTested {
+        ok: bool,
+        latency_ms: u64,
+        message: String,
+    },
+    AiAgentProgress {
+        run_id: u64,
+        status: String,
+        calls: Vec<crate::ai_agent::AgentToolCallTrace>,
+    },
+    AiAgentChartCommand {
+        run_id: u64,
+        command: crate::ai_agent::AiChartCommand,
+    },
+    AiAgentCompleted {
+        run_id: u64,
+        content: String,
+        thought: Option<String>,
+        calls: Vec<crate::ai_agent::AgentToolCallTrace>,
+    },
+    AiAgentFailed {
+        run_id: u64,
+        error: String,
+    },
+    ResearchLoaded {
+        request_key: String,
+        result: Result<serde_json::Value, String>,
+    },
+    UpdateChecked {
+        silent: bool,
+        result: Result<crate::updater::UpdateCheckResult, String>,
+    },
+    UpdateDownloadProgress {
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    UpdateDownloadFinished(Result<std::path::PathBuf, String>),
     Error(String),
 }
 
@@ -149,7 +217,11 @@ impl CoreServices {
     pub fn new(paths: AppPaths, repaint: RepaintHook) -> Result<Self, String> {
         tls::initialize();
 
-        let db = Arc::new(Database::open_isolated(&paths)?);
+        let db = if std::env::var("ORCA_DB_TAKEOVER").as_deref() == Ok("1") {
+            Arc::new(Database::takeover_legacy_with_backup(&paths)?)
+        } else {
+            Arc::new(Database::open_isolated(&paths)?)
+        };
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .thread_name("orca-core-rt")

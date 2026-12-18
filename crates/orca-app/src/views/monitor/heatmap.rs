@@ -6,7 +6,11 @@ use orca_core::market_ipc::MarketTick;
 
 use crate::shell::format_price;
 use crate::theme::{OrcaTheme, ResolvedTheme};
-use crate::views::monitor::{models::WatchlistRow, render_monitor_panel};
+use crate::views::monitor::{
+    logos::{fallback_logo_badge, SymbolLogoCache},
+    models::WatchlistRow,
+    render_monitor_panel,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HeatmapUniverse {
@@ -269,6 +273,8 @@ fn build_universe_items(
             }
             if let Some(chg) = tick.chg24.filter(|c| c.is_finite()) {
                 item.change_pct = Some(chg);
+            } else if let Some(chg) = mon_row.and_then(|r| r.pct_24h).filter(|c| c.is_finite()) {
+                item.change_pct = Some(chg);
             }
         } else if let Some(row) = mon_row {
             if row.last.is_finite() && row.last > 0.0 {
@@ -530,10 +536,12 @@ pub fn render_market_map_panel(
     watchlist_rows: &[WatchlistRow],
     ticks: &HashMap<String, MarketTick>,
     active_symbol: &str,
+    logos: &mut SymbolLogoCache,
     width: f32,
     height: f32,
-) -> Option<HeatmapPanelAction> {
+) -> (Option<HeatmapPanelAction>, Vec<String>) {
     let (session_txt, session_open) = universe.session_badge();
+    let mut bundle = (universe, logos, Vec::<String>::new());
 
     let (hdr_action, body_action) = render_monitor_panel(
         ui,
@@ -544,8 +552,8 @@ pub fn render_market_map_panel(
         false,
         false,
         24.0,
-        universe,
-        |ui, universe| {
+        &mut bundle,
+        |ui, (universe, _, _)| {
             let mut act = None;
             ui.label(
                 RichText::new("GLOBAL MARKET MAP")
@@ -591,18 +599,18 @@ pub fn render_market_map_panel(
                     .width(108.0)
                     .show_ui(ui, |ui| {
                         for opt in HeatmapUniverse::ALL {
-                            ui.selectable_value(universe, opt, opt.label());
+                            ui.selectable_value(*universe, opt, opt.label());
                         }
                     });
             });
             act
         },
-        |ui, universe, body_h| {
+        |ui, (universe, logos, missing_logos), body_h| {
             let mut picked = None;
             let body_w = ui.available_width().max(80.0);
             let (rect, response) =
                 ui.allocate_exact_size(egui::vec2(body_w, body_h), Sense::click());
-            let items = build_universe_items(*universe, watchlist_rows, ticks);
+            let items = build_universe_items(**universe, watchlist_rows, ticks);
             let nodes = compute_squarified_treemap(&items, rect.width(), rect.height());
 
             if nodes.is_empty() {
@@ -620,6 +628,7 @@ pub fn render_market_map_panel(
             let pointer_pos = response.hover_pos();
             let clicked = response.clicked();
             let mut hovered_tip: Option<String> = None;
+            let mut visible_logo_symbols: Vec<String> = Vec::new();
 
             for node in &nodes {
                 let tile_rect = Rect::from_min_size(
@@ -633,8 +642,9 @@ pub fn render_market_map_panel(
 
                 let (bg, fg, border) = heatmap_tile_colors(node.item.change_pct, theme);
                 let is_selected = node.item.symbol.eq_ignore_ascii_case(active_symbol);
-                painter.rect_filled(tile_rect, CornerRadius::ZERO, bg);
-                painter.rect_stroke(
+                let tile_painter = painter.with_clip_rect(tile_rect);
+                tile_painter.rect_filled(tile_rect, CornerRadius::ZERO, bg);
+                tile_painter.rect_stroke(
                     tile_rect,
                     CornerRadius::ZERO,
                     Stroke::new(
@@ -664,27 +674,78 @@ pub fn render_market_map_panel(
                     node.item.symbol.as_str()
                 };
 
+                let show_logo = min_dim >= 44.0 && tile_rect.height() >= 48.0;
+                let logo_size = (min_dim * 0.22).floor().clamp(14.0, 22.0);
                 let show_pct = tile_rect.height() >= 28.0 && tile_rect.width() >= 32.0;
+
+                if show_logo {
+                    visible_logo_symbols.push(node.item.symbol.clone());
+                }
+
                 if tile_rect.width() >= 24.0 && tile_rect.height() >= 16.0 {
-                    let sym_y = if show_pct {
-                        tile_rect.center().y - pct_sz * 0.55
-                    } else {
-                        tile_rect.center().y
-                    };
-                    painter.text(
-                        Pos2::new(tile_rect.center().x, sym_y),
+                    let gap = 2.0_f32;
+                    let sym_h = sym_sz * 1.1;
+                    let pct_h = if show_pct { pct_sz * 1.1 } else { 0.0 };
+                    let total_h = (if show_logo { logo_size + gap } else { 0.0 })
+                        + sym_h
+                        + (if show_pct { gap + pct_h } else { 0.0 });
+                    let mut cur_y = tile_rect.center().y - total_h * 0.5;
+                    let cx = tile_rect.center().x;
+
+                    if show_logo {
+                        let logo_cy = cur_y + logo_size * 0.5;
+                        let r = logo_size * 0.5;
+                        tile_painter.circle_filled(
+                            Pos2::new(cx, logo_cy + 1.0),
+                            r,
+                            Color32::from_black_alpha(75),
+                        );
+                        if let Some(tex) = logos.texture_for(&node.item.symbol) {
+                            let logo_rect = Rect::from_center_size(
+                                Pos2::new(cx, logo_cy),
+                                egui::vec2(logo_size, logo_size),
+                            );
+                            tile_painter.image(
+                                tex.id(),
+                                logo_rect,
+                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                        } else {
+                            let (badge_bg, initials) = fallback_logo_badge(&node.item.symbol);
+                            tile_painter.circle_filled(Pos2::new(cx, logo_cy), r, badge_bg);
+                            tile_painter.circle_stroke(
+                                Pos2::new(cx, logo_cy),
+                                r,
+                                Stroke::new(0.8, Color32::from_white_alpha(95)),
+                            );
+                            tile_painter.text(
+                                Pos2::new(cx, logo_cy),
+                                Align2::CENTER_CENTER,
+                                initials,
+                                FontId::proportional((logo_size * 0.45).max(7.5)),
+                                Color32::WHITE,
+                            );
+                        }
+                        cur_y += logo_size + gap;
+                    }
+
+                    tile_painter.text(
+                        Pos2::new(cx, cur_y + sym_h * 0.5),
                         Align2::CENTER_CENTER,
                         disp_sym,
                         FontId::monospace(sym_sz),
                         fg,
                     );
+                    cur_y += sym_h + gap;
+
                     if show_pct {
                         let pct_txt = match node.item.change_pct.filter(|v| v.is_finite()) {
                             Some(p) => format!("{p:+.2}%"),
                             None => "—".to_string(),
                         };
-                        painter.text(
-                            Pos2::new(tile_rect.center().x, tile_rect.center().y + sym_sz * 0.65),
+                        tile_painter.text(
+                            Pos2::new(cx, cur_y + pct_h * 0.5),
                             Align2::CENTER_CENTER,
                             pct_txt,
                             FontId::monospace(pct_sz),
@@ -718,6 +779,8 @@ pub fn render_market_map_panel(
                 }
             }
 
+            *missing_logos = logos.request_missing(visible_logo_symbols.iter().map(String::as_str));
+
             if let Some(tip) = hovered_tip {
                 response.on_hover_text(tip);
             }
@@ -725,7 +788,7 @@ pub fn render_market_map_panel(
         },
     );
 
-    body_action.or(hdr_action)
+    (body_action.or(hdr_action), bundle.2)
 }
 
 #[cfg(test)]
@@ -789,5 +852,58 @@ mod tests {
         light.set_preference(ThemePreference::Light);
         let (light_bull, _, _) = heatmap_tile_colors(Some(4.5), &light);
         assert_eq!(light_bull, Color32::from_rgb(0x0b, 0x6e, 0x4b));
+    }
+
+    #[test]
+    fn render_market_map_panel_renders_logos_and_queues_missing_visible_symbols() {
+        let theme = OrcaTheme::default();
+        let mut universe = HeatmapUniverse::UsTech;
+        let rows = Vec::new();
+        let ticks = HashMap::new();
+        let mut logos = SymbolLogoCache::with_limits(32, 8);
+
+        let ctx = egui::Context::default();
+        // Preload NVDA texture so both texture-backed and fallback monogram tiles render together.
+        let tx = logos.sender();
+        tx.send((
+            "NVDA".to_string(),
+            Ok(egui::ColorImage::new([16, 16], vec![Color32::WHITE; 256])),
+        ))
+        .unwrap();
+        logos.poll_uploads(&ctx);
+
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(380.0, 290.0))),
+            ..Default::default()
+        };
+        let mut queued_missing = Vec::new();
+        let full_output = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    let (_, missing) = render_market_map_panel(
+                        ui,
+                        &theme,
+                        &mut universe,
+                        &rows,
+                        &ticks,
+                        "NVDA",
+                        &mut logos,
+                        360.0,
+                        270.0,
+                    );
+                    queued_missing = missing;
+                });
+        });
+        full_output.drop_without_applying_deltas();
+
+        assert!(
+            !queued_missing.is_empty(),
+            "expected missing visible symbols to be queued for logo fetch"
+        );
+        assert!(
+            !queued_missing.contains(&"NVDA".to_string()),
+            "NVDA already uploaded so it must not be re-requested"
+        );
     }
 }

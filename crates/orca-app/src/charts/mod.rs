@@ -7,6 +7,7 @@ pub mod footprint;
 #[allow(dead_code)] // Wired into AlphaWorkspaceState in Step 6.
 pub mod replay;
 
+use std::collections::HashSet;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,10 +19,10 @@ use egui_charts::{
     config::{ChartConfig, DrawingToolType, NavigationButtons},
     data::Datafeed,
     drawings::Drawing,
-    model::{Bar, BarClock, ChartType, Marker, PriceLine, Timeframe},
+    model::{Bar, BarClock, ChartType, LineStyle, Marker, PriceLine, Timeframe},
     studies::{CustomIndicator, Indicator, IndicatorFactory, InputValue, StudyTemplate, Volume},
     theme::Theme,
-    widget::{ImageExportOptions, SeriesId},
+    widget::{ChartEvent, ImageExportOptions, SeriesId, StudyEventKind},
     Chart, ChartBuilder,
 };
 use orca_core::{db::StoredIndicator, market_ipc::MarketTick};
@@ -29,6 +30,16 @@ use serde_json::{json, Value};
 
 use self::datafeed::OrcaDatafeed;
 use crate::theme::{OrcaTheme, ResolvedTheme};
+
+/// Group identifier assigned to overlays plotted by the ORCA Alpha AI technical agent.
+pub const AI_DRAWING_GROUP: &str = "orca_ai";
+
+/// Summary of mutations observed while rendering the interactive chart for a single frame.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ChartMutationFlags {
+    pub studies_changed: bool,
+    pub drawings_changed: bool,
+}
 
 /// Interactive candlestick chart widget wrapping [`egui_charts::Chart`] with
 /// Bloomberg Black-Glass theme synchronization, PIA JSON candle ingestion, and
@@ -44,7 +55,8 @@ pub struct OrcaChartPanel {
     pre_readonly_unlocked_ids: Vec<usize>,
     alpha_workspace: bool,
     alpha_preset: bool,
-    alpha_studies: Vec<SeriesId>,
+    alpha_studies: Vec<(SeriesId, String)>,
+    dismissed_alpha_preset_studies: HashSet<String>,
     replay_restore_state: Option<(bool, bool)>,
 }
 
@@ -128,6 +140,7 @@ impl OrcaChartPanel {
             alpha_workspace: false,
             alpha_preset: true,
             alpha_studies: Vec::new(),
+            dismissed_alpha_preset_studies: HashSet::new(),
             replay_restore_state: None,
         };
         panel.apply_view_mode(true);
@@ -155,6 +168,7 @@ impl OrcaChartPanel {
             alpha_workspace: false,
             alpha_preset: true,
             alpha_studies: Vec::new(),
+            dismissed_alpha_preset_studies: HashSet::new(),
             replay_restore_state: None,
         };
         panel.apply_view_mode(true);
@@ -218,8 +232,8 @@ impl OrcaChartPanel {
     fn apply_workspace_style(&mut self) {
         let mut theme = to_egui_charts_theme(&self.theme);
         if self.alpha_workspace {
-            theme.chart.bg = self.theme.canvas();
-            theme.chart.bg_axis = self.theme.canvas();
+            theme.chart.bg = self.theme.bg();
+            theme.chart.bg_axis = self.theme.bg();
             theme.chart.grid_line = self.theme.line_2().gamma_multiply(0.65);
             theme.chart.grid_line_major = theme.chart.grid_line;
         }
@@ -230,7 +244,7 @@ impl OrcaChartPanel {
         self.chart.set_chart_options(options);
         let cfg = self.chart.config_mut();
         if self.alpha_workspace {
-            cfg.background_color = self.theme.canvas();
+            cfg.background_color = self.theme.bg();
             cfg.grid_color = self.theme.line_2().gamma_multiply(0.65);
             cfg.right_axis_width = 60.0;
             cfg.volume_height_fraction = 0.24;
@@ -270,14 +284,42 @@ impl OrcaChartPanel {
     }
 
     pub fn set_alpha_preset(&mut self, enabled: bool) {
+        if enabled {
+            self.dismissed_alpha_preset_studies.clear();
+        }
         if self.alpha_preset != enabled {
             self.alpha_preset = enabled;
+            self.refresh_alpha_studies();
+        } else if enabled {
             self.refresh_alpha_studies();
         }
     }
 
+    pub fn dismissed_alpha_preset_studies(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .dismissed_alpha_preset_studies
+            .iter()
+            .cloned()
+            .collect();
+        names.sort();
+        names
+    }
+
+    pub fn set_dismissed_alpha_preset_studies(&mut self, names: impl IntoIterator<Item = String>) {
+        self.dismissed_alpha_preset_studies = names.into_iter().collect();
+        if self.alpha_workspace {
+            self.refresh_alpha_studies();
+        }
+    }
+
+    pub fn restore_alpha_preset_studies(&mut self) {
+        self.dismissed_alpha_preset_studies.clear();
+        self.alpha_preset = true;
+        self.refresh_alpha_studies();
+    }
+
     fn refresh_alpha_studies(&mut self) {
-        for id in self.alpha_studies.drain(..) {
+        for (id, _) in self.alpha_studies.drain(..) {
             self.chart.set_indicator_user_edit_enabled(id, true);
             self.chart.remove_series(id);
         }
@@ -290,7 +332,10 @@ impl OrcaChartPanel {
             "24 70 Up / down",
             "14 SMA 14",
         ]) {
-            let name = study.name();
+            let name = study.name().to_owned();
+            if self.dismissed_alpha_preset_studies.contains(&name) {
+                continue;
+            }
             if self
                 .chart
                 .indicators()
@@ -301,8 +346,8 @@ impl OrcaChartPanel {
             let is_overlay = study.is_overlay();
             let id = self.chart.add_indicator(study);
             self.chart.set_indicator_inputs(id, caption);
-            self.chart.set_indicator_user_edit_enabled(id, false);
-            self.alpha_studies.push(id);
+            self.chart.set_indicator_user_edit_enabled(id, true);
+            self.alpha_studies.push((id, name));
             if !is_overlay {
                 if let Some(pane) = self.chart.series_pane(id) {
                     self.chart.set_pane_height(pane, 138.0);
@@ -312,9 +357,12 @@ impl OrcaChartPanel {
     }
 
     fn is_user_study(&self, id: SeriesId, study: &dyn Indicator, exclude: &[SeriesId]) -> bool {
-        !study.is_volume() && !self.alpha_studies.contains(&id) && !exclude.contains(&id)
+        !study.is_volume()
+            && !self.alpha_studies.iter().any(|(sid, _)| *sid == id)
+            && !exclude.contains(&id)
     }
 
+    #[cfg(test)]
     pub fn user_studies(&self, exclude: &[SeriesId]) -> Vec<(SeriesId, String)> {
         self.chart
             .indicators()
@@ -323,12 +371,44 @@ impl OrcaChartPanel {
             .collect()
     }
 
+    /// Returns all non-volume, non-script studies currently attached to the chart as
+    /// `(id, display_name, is_alpha_preset)` for display and direct removal in F2 UI.
+    pub fn removable_studies(&self, exclude: &[SeriesId]) -> Vec<(SeriesId, String, bool)> {
+        self.chart
+            .indicators()
+            .filter(|(id, study)| !study.is_volume() && !exclude.contains(id))
+            .map(|(id, study)| {
+                let is_preset = self.alpha_studies.iter().any(|(sid, _)| *sid == id);
+                (id, study.name().to_owned(), is_preset)
+            })
+            .collect()
+    }
+
+    pub fn remove_all_studies(&mut self, exclude: &[SeriesId]) -> usize {
+        let ids: Vec<SeriesId> = self
+            .removable_studies(exclude)
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect();
+        let mut count = 0;
+        for id in ids {
+            if self.remove_study(id) {
+                count += 1;
+            }
+        }
+        count
+    }
+
     pub fn stored_user_indicators(&self, exclude: &[SeriesId]) -> Vec<StoredIndicator> {
         let studies = self
             .chart
             .indicators()
             .filter(|(id, study)| self.is_user_study(*id, *study, exclude));
         stored_indicators(studies, &self.symbol)
+    }
+
+    pub fn indicators_fingerprint(&self, exclude: &[SeriesId]) -> String {
+        serde_json::to_string(&self.stored_user_indicators(exclude)).unwrap_or_default()
     }
 
     pub fn set_visible_time_range(&mut self, from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
@@ -443,7 +523,7 @@ impl OrcaChartPanel {
 
     /// Synchronizes non-volume studies from F2's persisted `indicators` rows for the active symbol.
     pub fn sync_indicators_from_stored(&mut self, stored: &[StoredIndicator]) {
-        apply_stored_indicators_to_chart(&mut self.chart, stored, &self.theme, false);
+        apply_stored_indicators_to_chart(&mut self.chart, stored, &self.theme, self.alpha_workspace);
         self.refresh_alpha_studies();
     }
 
@@ -481,6 +561,14 @@ impl OrcaChartPanel {
         if self.has_feed() && !self.feed_paused {
             self.using_sample_data = false;
         }
+    }
+
+    /// Replaces the chart's bars from pre-parsed [`Bar`] rows (used when cloning active bars
+    /// into a freshly detached chart window).
+    pub fn set_bars_direct(&mut self, bars: &[Bar], is_sample: bool) {
+        self.using_sample_data = is_sample;
+        self.chart.set_data(SeriesId::MAIN, bars.to_vec());
+        self.chart.enable_tracking_mode();
     }
 
     /// Converts PIA / TradingView candle JSON rows to sorted [`Bar`]s, ignoring non-finite
@@ -642,7 +730,8 @@ impl OrcaChartPanel {
     }
 
     /// Renders the interactive `egui-charts` widget in `ui` and drains pending chart events.
-    pub fn show(&mut self, ui: &mut egui::Ui) {
+    pub fn show(&mut self, ui: &mut egui::Ui) -> ChartMutationFlags {
+        let mut flags = ChartMutationFlags::default();
         if self.monitor_readonly {
             let dm = self.chart.drawings_mut();
             dm.set_active_tool(None);
@@ -656,13 +745,40 @@ impl OrcaChartPanel {
             ui.available_width().max(1.0),
             ui.available_height().max(1.0),
         );
-        ui.allocate_ui(size, |ui| {
+        let chart_resp = ui.allocate_ui(size, |ui| {
             self.chart.show(ui);
         });
-        for _ in self.chart.drain_events() {}
+        crate::shell::consume_scroll_if_hovered(ui, chart_resp.response.rect);
+        for event in self.chart.drain_events() {
+            match event {
+                ChartEvent::Study { id, kind } => {
+                    flags.studies_changed = true;
+                    if let Some(pos) = self.alpha_studies.iter().position(|(sid, _)| *sid == id) {
+                        match kind {
+                            StudyEventKind::Removed => {
+                                let (_, name) = self.alpha_studies.remove(pos);
+                                self.dismissed_alpha_preset_studies.insert(name);
+                            }
+                            StudyEventKind::Hidden
+                            | StudyEventKind::Shown
+                            | StudyEventKind::InputsChanged => {
+                                let (_, name) = self.alpha_studies.remove(pos);
+                                self.dismissed_alpha_preset_studies.insert(name);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                ChartEvent::Drawing { .. } => {
+                    flags.drawings_changed = true;
+                }
+                _ => {}
+            }
+        }
         if self.monitor_readonly {
             let _ = self.chart.take_right_click();
         }
+        flags
     }
 
     /// Returns the currently loaded main-series bars (oldest first).
@@ -671,11 +787,13 @@ impl OrcaChartPanel {
     }
 
     /// Returns the chart's symbol string.
+    #[cfg(test)]
     pub fn symbol(&self) -> &str {
         &self.symbol
     }
 
     /// Returns the chart's timeframe string.
+    #[cfg(test)]
     pub fn timeframe(&self) -> &str {
         &self.timeframe
     }
@@ -700,6 +818,29 @@ impl OrcaChartPanel {
 
     pub fn set_chart_type(&mut self, chart_type: ChartType) {
         self.chart.set_chart_type(chart_type);
+    }
+
+    pub fn chart_type_name(kind: ChartType) -> &'static str {
+        match kind {
+            ChartType::Bars => "Bars",
+            ChartType::Candles => "Candles",
+            ChartType::HollowCandles => "HollowCandles",
+            ChartType::Line => "Line",
+            ChartType::Area => "Area",
+            ChartType::Heikin => "Heikin",
+            _ => "Candles",
+        }
+    }
+
+    pub fn parse_chart_type(raw: &str) -> ChartType {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "bars" => ChartType::Bars,
+            "hollowcandles" | "hollow_candles" => ChartType::HollowCandles,
+            "line" => ChartType::Line,
+            "area" => ChartType::Area,
+            "heikin" | "heikin_ashi" => ChartType::Heikin,
+            _ => ChartType::Candles,
+        }
     }
 
     pub fn available_studies() -> Vec<String> {
@@ -734,6 +875,11 @@ impl OrcaChartPanel {
     }
 
     pub fn remove_study(&mut self, id: SeriesId) -> bool {
+        if let Some(pos) = self.alpha_studies.iter().position(|(sid, _)| *sid == id) {
+            let (_, name) = self.alpha_studies.remove(pos);
+            self.dismissed_alpha_preset_studies.insert(name);
+            self.chart.set_indicator_user_edit_enabled(id, true);
+        }
         self.chart.remove_series(id)
     }
 
@@ -767,6 +913,85 @@ impl OrcaChartPanel {
         self.chart
             .create_drawing(drawing, points)
             .map_err(|e| format!("{e:?}"))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_styled_drawing(
+        &mut self,
+        tool: DrawingToolType,
+        points: &[(DateTime<Utc>, f64)],
+        color: Option<[u8; 4]>,
+        fill_color: Option<[u8; 4]>,
+        line_style: Option<LineStyle>,
+        stroke_width: Option<f32>,
+        label: Option<String>,
+        text: Option<String>,
+        group: Option<String>,
+    ) -> Result<usize, String> {
+        let mut drawing = Drawing::new(0, tool);
+        if let Some(c) = color {
+            drawing.color = c;
+        }
+        if let Some(fc) = fill_color {
+            drawing.fill_color = Some(fc);
+        }
+        if let Some(ls) = line_style {
+            drawing.line_style = ls;
+        }
+        if let Some(sw) = stroke_width {
+            drawing.stroke_width = sw;
+        }
+        if let Some(lbl) = label {
+            drawing.label = Some(lbl);
+        }
+        if let Some(txt) = text {
+            drawing.text = Some(txt);
+        }
+        if let Some(grp) = group {
+            drawing.group = Some(grp);
+        }
+        self.chart
+            .create_drawing(drawing, points)
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    pub fn clear_ai_drawings(&mut self) -> usize {
+        let ids: Vec<usize> = self
+            .chart
+            .drawings()
+            .drawings
+            .iter()
+            .filter(|d| !d.locked && d.group.as_deref() == Some(AI_DRAWING_GROUP))
+            .map(|d| d.id)
+            .collect();
+        let count = ids.len();
+        if !ids.is_empty() {
+            self.chart.drawings_mut().delete_drawings(&ids);
+        }
+        count
+    }
+
+    pub fn list_drawings_summary(&self) -> Vec<Value> {
+        self.chart
+            .drawings()
+            .drawings
+            .iter()
+            .map(|d| {
+                let points = self.chart.drawing_points(d.id).unwrap_or_default();
+                json!({
+                    "id": d.id,
+                    "tool": format!("{:?}", d.tool_type),
+                    "label": d.label,
+                    "text": d.text,
+                    "group": d.group,
+                    "locked": d.locked,
+                    "points": points.into_iter().map(|(t, p)| json!({
+                        "timestamp": t.timestamp(),
+                        "price": p
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect()
     }
 
     pub fn drawing_count(&self) -> usize {
@@ -1211,23 +1436,6 @@ pub fn parse_timeframe(raw: &str) -> Timeframe {
         "w" | "1w" => Timeframe::Week1,
         "m" | "1month" => Timeframe::Month1,
         _ => Timeframe::from_resolution(trimmed).unwrap_or(Timeframe::Min5),
-    }
-}
-
-/// Maps [`egui_charts::model::Timeframe`] back to ORCA's storage/REST resolution string.
-pub(crate) fn timeframe_to_orca_str(tf: Timeframe) -> String {
-    match tf {
-        Timeframe::Min1 => "1".to_string(),
-        Timeframe::Min5 => "5".to_string(),
-        Timeframe::Min15 => "15".to_string(),
-        Timeframe::Min30 => "30".to_string(),
-        Timeframe::Hour1 => "60".to_string(),
-        Timeframe::Hour4 => "240".to_string(),
-        Timeframe::Day1 => "1D".to_string(),
-        Timeframe::Week1 => "1W".to_string(),
-        Timeframe::Month1 => "1M".to_string(),
-        Timeframe::Custom(secs) if secs.get().is_multiple_of(60) => (secs.get() / 60).to_string(),
-        other => other.as_str().into_owned(),
     }
 }
 
@@ -1949,5 +2157,69 @@ mod tests {
             .map(|(_, s)| s)
             .expect("Bollinger Bands (BB) synced to F1");
         assert_eq!(&bb_on_f1.colors()[..3], bb_colors.as_slice());
+    }
+
+    #[test]
+    fn alpha_preset_studies_are_user_removable_and_persist_dismissal() {
+        let theme = OrcaTheme::default();
+        let mut panel = OrcaChartPanel::new("BTCUSDT_PERP", "5", &theme);
+        panel.load_sample_bars();
+        panel.set_alpha_workspace(true);
+
+        let before = panel.removable_studies(&[]);
+        assert_eq!(before.len(), 4);
+        assert!(before.iter().all(|(_, _, is_preset)| *is_preset));
+
+        let (rsi_id, rsi_name, _) = before
+            .iter()
+            .find(|(_, name, _)| name == "RSI")
+            .cloned()
+            .expect("RSI preset present");
+        assert!(panel.remove_study(rsi_id));
+        assert_eq!(panel.removable_studies(&[]).len(), 3);
+        assert!(panel
+            .dismissed_alpha_preset_studies()
+            .contains(&rsi_name));
+
+        // Re-syncing from DB keeps the dismissed preset removed
+        panel.sync_indicators_from_stored(&[]);
+        assert_eq!(panel.removable_studies(&[]).len(), 3);
+
+        // Restoring presets brings all 4 back
+        panel.restore_alpha_preset_studies();
+        assert_eq!(panel.removable_studies(&[]).len(), 4);
+        assert!(panel.dismissed_alpha_preset_studies().is_empty());
+    }
+
+    #[test]
+    fn create_styled_drawing_and_clear_ai_drawings_preserve_user_drawings() {
+        let theme = OrcaTheme::default();
+        let mut panel = OrcaChartPanel::new("BTCUSDT_PERP", "5", &theme);
+        panel.load_sample_bars();
+        let bars = panel.bars().to_vec();
+        let t1 = bars[bars.len() - 20].time;
+        let t2 = bars[bars.len() - 2].time;
+
+        panel
+            .create_drawing(DrawingToolType::HorizontalLine, &[(t1, 95_000.0)])
+            .expect("manual user drawing");
+        panel
+            .create_styled_drawing(
+                DrawingToolType::TrendLine,
+                &[(t1, 94_000.0), (t2, 96_000.0)],
+                Some([56, 189, 248, 255]),
+                None,
+                Some(LineStyle::Dashed),
+                Some(1.5),
+                Some("AI Trend".to_string()),
+                Some("AI Trend".to_string()),
+                Some(AI_DRAWING_GROUP.to_string()),
+            )
+            .expect("AI drawing");
+        assert_eq!(panel.drawing_count(), 2);
+
+        let cleared = panel.clear_ai_drawings();
+        assert_eq!(cleared, 1);
+        assert_eq!(panel.drawing_count(), 1);
     }
 }

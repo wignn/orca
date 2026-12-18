@@ -14,8 +14,78 @@ permissions:
   contents: read
 
 jobs:
-  verify:
+  rust-windows:
     runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          key: windows-workspace
+
+      - name: Check release packaging script syntax
+        shell: pwsh
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path "scripts/build-native-release.ps1"),
+            [ref]$null,
+            [ref]$errors
+          )
+          if ($errors -and $errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.ToString() }
+            exit 1
+          }
+
+      - name: Cargo compiler check (all targets)
+        run: cargo check --workspace --all-targets --locked
+
+      - name: Cargo workspace unit & UI tests
+        run: cargo test --workspace --locked
+
+      - name: Cargo release binary build
+        run: cargo build --release --locked -p orca-app
+
+  rust-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux desktop & TLS system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libdbus-1-dev \
+            libssl-dev \
+            pkg-config
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          key: linux-workspace
+
+      - name: Cargo workspace check
+        run: cargo check --workspace --locked
+
+      - name: Cargo workspace tests
+        run: cargo test --workspace --locked
+
+  release-scripts:
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -25,42 +95,5 @@ jobs:
         with:
           bun-version: latest
 
-      - name: Setup Python runtime builder
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: './src-tauri -> target'
-
-      - name: Install frontend dependencies
-        run: bun install --frozen-lockfile
-
-      - name: TypeScript typecheck
-        run: bun run typecheck
-
-      - name: Frontend unit tests
-        run: bun test
-
-      - name: Frontend production build
-        run: bun run build
-
-      - name: Build Python market worker sidecar
-        run: bun run build:sidecar
-
-      - name: Stage lightweight Kronos runtime stub for compile check
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force "src-tauri/resources/kronos-runtime" | Out-Null
-          Set-Content -Path "src-tauri/resources/kronos-runtime/.ci-stub" -Value "ci"
-
-      - name: Rust unit tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
-
-      - name: Rust compiler check
-        run: cargo check --manifest-path src-tauri/Cargo.toml
+      - name: Release automation script tests
+        run: bun test scripts/release-bump.test.ts scripts/generate-release-manifest.test.ts

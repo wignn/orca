@@ -41,6 +41,7 @@ pub struct OrcaDatafeed {
     pia: Arc<PiaService>,
     repaint: Arc<dyn Fn() + Send + Sync>,
     subs: Arc<Mutex<HashMap<SubscriptionId, ActiveSub>>>,
+    #[allow(dead_code)] // Owns Arc kept alive for Weak reference in PIA realtime listener.
     depth_seq: Arc<AtomicU64>,
 }
 
@@ -80,6 +81,7 @@ impl OrcaDatafeed {
 
     /// Parses a REST or WebSocket Level-2 order book snapshot and pushes it onto all active
     /// chart subscriptions matching `symbol`.
+    #[cfg(test)]
     pub fn push_orderbook_payload(&self, symbol: &str, payload: &Value) {
         let Some(mut book) = parse_orderbook_payload(payload) else {
             return;

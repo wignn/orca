@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke};
-use orca_core::market_ipc::MarketTick;
+use orca_core::{daily_change::pct_change_from_baseline, market_ipc::MarketTick};
 
 use super::models::{
     compute_market_movers, group_cross_assets, loaded_market_categories, row_from_tick,
     split_symbol_label, WatchlistRow,
 };
-use super::render_monitor_panel;
+use super::{render_monitor_panel, DailyChangeCacheEntry, DAILY_CHANGE_BASIS};
 use crate::shell::{format_price, PRIORITY_SYMBOLS};
 use crate::theme::OrcaTheme;
 
@@ -58,9 +58,65 @@ pub fn normalize_sparkline_points(values: &[f64]) -> Vec<(f32, f32)> {
         .collect()
 }
 
-fn draw_sparkline(ui: &mut egui::Ui, points: &[(f32, f32)], color: Color32, width: f32, height: f32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct WatchlistColumns {
+    sym: Rect,
+    last: Rect,
+    pct: Rect,
+    spark: Rect,
+}
+
+fn watchlist_column_rects(inner: Rect) -> WatchlistColumns {
+    let spark_w = 40.0_f32;
+    let pct_w = 52.0_f32;
+    let gap = 4.0_f32;
+    let last_w = if inner.width() >= 235.0 { 64.0 } else { 54.0 };
+
+    let spark_left = (inner.right() - spark_w).max(inner.left());
+    let spark = Rect::from_min_max(Pos2::new(spark_left, inner.top()), inner.max);
+
+    let pct_right = (spark.left() - gap).max(inner.left());
+    let pct_left = (pct_right - pct_w).max(inner.left());
+    let pct = Rect::from_min_max(
+        Pos2::new(pct_left, inner.top()),
+        Pos2::new(pct_right, inner.bottom()),
+    );
+
+    let last_right = (pct.left() - gap).max(inner.left());
+    let last_left = (last_right - last_w).max(inner.left());
+    let last = Rect::from_min_max(
+        Pos2::new(last_left, inner.top()),
+        Pos2::new(last_right, inner.bottom()),
+    );
+
+    let sym_right = (last.left() - gap)
+        .max(inner.left() + 30.0)
+        .min(inner.right());
+    let sym = Rect::from_min_max(inner.min, Pos2::new(sym_right, inner.bottom()));
+
+    WatchlistColumns {
+        sym,
+        last,
+        pct,
+        spark,
+    }
+}
+
+fn draw_sparkline_in_rect(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    points: &[(f32, f32)],
+    color: Color32,
+    muted_color: Color32,
+) {
     if points.len() < 2 {
+        ui.painter().text(
+            Pos2::new(rect.right() - 2.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            "—",
+            egui::FontId::monospace(10.0),
+            muted_color,
+        );
         return;
     }
     let pad = 1.5;
@@ -172,6 +228,7 @@ fn render_watchlist_row(
     ui: &mut egui::Ui,
     theme: &OrcaTheme,
     row: &WatchlistRow,
+    daily_entry: Option<&DailyChangeCacheEntry>,
     tick: Option<&MarketTick>,
     is_selected: bool,
 ) -> bool {
@@ -183,14 +240,42 @@ fn render_watchlist_row(
     let pct = tick
         .and_then(|t| t.chg24)
         .filter(|v| v.is_finite())
-        .or(row.pct_24h);
+        .or_else(|| {
+            (row.change_basis.as_deref() != Some(DAILY_CHANGE_BASIS))
+                .then_some(row.pct_24h)
+                .flatten()
+                .filter(|v| v.is_finite())
+        })
+        .or_else(|| {
+            daily_entry
+                .and_then(|e| e.baseline_close)
+                .and_then(|base| pct_change_from_baseline(last_price, base))
+        })
+        .or_else(|| row.pct_24h.filter(|v| v.is_finite()));
     let price_color = match tick.map(|t| t.d) {
         Some(d) if d > 0 => theme.up(),
         Some(d) if d < 0 => theme.down(),
         _ => theme.text(),
     };
-    let spark_pts = normalize_sparkline_points(&row.spark);
-    let spark_color = pct_color(theme, pct);
+    let spark_slice: &[f64] = if row.spark.len() >= 2 {
+        &row.spark
+    } else if let Some(entry) = daily_entry.filter(|e| e.spark_closes.len() >= 2) {
+        &entry.spark_closes
+    } else {
+        &[]
+    };
+    let spark_pts = normalize_sparkline_points(spark_slice);
+    let spark_color = if pct.is_some() {
+        pct_color(theme, pct)
+    } else if spark_slice.len() >= 2 {
+        if spark_slice.last() >= spark_slice.first() {
+            theme.up()
+        } else {
+            theme.down()
+        }
+    } else {
+        theme.muted()
+    };
 
     let row_w = ui.available_width().max(60.0);
     let row_h = 22.0;
@@ -215,7 +300,11 @@ fn render_watchlist_row(
     );
 
     let inner = rect.shrink2(egui::vec2(6.0, 2.0));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+    let cols = watchlist_column_rects(inner);
+    let clip_base = ui.clip_rect();
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(cols.sym), |ui| {
+        ui.set_clip_rect(cols.sym.intersect(clip_base));
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.label(
@@ -228,25 +317,34 @@ fn render_watchlist_row(
             if let Some(tag) = badge {
                 render_market_badge(ui, theme, tag);
             }
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                draw_sparkline(ui, &spark_pts, spark_color, 40.0, 14.0);
-                ui.label(
-                    RichText::new(format!("{:>7}", format_pct(pct)))
-                        .size(10.5)
-                        .monospace()
-                        .color(pct_color(theme, pct)),
-                );
-                ui.label(
-                    RichText::new(format_price(last_price))
-                        .size(10.5)
-                        .monospace()
-                        .color(price_color),
-                );
-            });
         });
     });
+
+    ui.painter()
+        .with_clip_rect(cols.last.intersect(clip_base))
+        .text(
+            Pos2::new(cols.last.right(), cols.last.center().y),
+            egui::Align2::RIGHT_CENTER,
+            format_price(last_price),
+            egui::FontId::monospace(10.5),
+            price_color,
+        );
+
+    ui.painter()
+        .with_clip_rect(cols.pct.intersect(clip_base))
+        .text(
+            Pos2::new(cols.pct.right(), cols.pct.center().y),
+            egui::Align2::RIGHT_CENTER,
+            format_pct(pct),
+            egui::FontId::monospace(10.5),
+            pct_color(theme, pct),
+        );
+
+    let spark_rect = Rect::from_center_size(
+        cols.spark.center(),
+        egui::vec2(cols.spark.width().min(40.0), 14.0),
+    );
+    draw_sparkline_in_rect(ui, spark_rect, &spark_pts, spark_color, theme.muted());
 
     resp.clicked()
 }
@@ -257,6 +355,7 @@ pub fn render_watchlist_panel(
     theme: &OrcaTheme,
     tab: &mut WatchlistTab,
     rows: &[WatchlistRow],
+    daily_cache: &HashMap<String, DailyChangeCacheEntry>,
     treasury_row: Option<&WatchlistRow>,
     ticks: &HashMap<String, MarketTick>,
     active_symbol: &str,
@@ -392,40 +491,47 @@ pub fn render_watchlist_panel(
                         ],
                         Stroke::new(1.0, theme.line()),
                     );
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(hdr_rect.shrink2(egui::vec2(6.0, 2.0))), |ui| {
-                        ui.horizontal_centered(|ui| {
-                            ui.label(
-                                RichText::new("SYM")
-                                    .size(10.0)
-                                    .strong()
-                                    .color(theme.accent_dim()),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.spacing_mut().item_spacing.x = 12.0;
-                                ui.label(
-                                    RichText::new("SPARK")
-                                        .size(10.0)
-                                        .strong()
-                                        .color(theme.accent_dim()),
-                                );
-                                ui.label(
-                                    RichText::new("24H")
-                                        .size(10.0)
-                                        .strong()
-                                        .color(theme.accent_dim()),
-                                );
-                                ui.label(
-                                    RichText::new("LAST")
-                                        .size(10.0)
-                                        .strong()
-                                        .color(theme.accent_dim()),
-                                );
-                            });
-                        });
-                    });
+                    let cols = watchlist_column_rects(hdr_rect.shrink2(egui::vec2(6.0, 2.0)));
+                    let hdr_clip = ui.clip_rect();
+                    ui.painter()
+                        .with_clip_rect(cols.sym.intersect(hdr_clip))
+                        .text(
+                            Pos2::new(cols.sym.left(), cols.sym.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            "SYM",
+                            egui::FontId::monospace(10.0),
+                            theme.accent_dim(),
+                        );
+                    ui.painter()
+                        .with_clip_rect(cols.last.intersect(hdr_clip))
+                        .text(
+                            Pos2::new(cols.last.right(), cols.last.center().y),
+                            egui::Align2::RIGHT_CENTER,
+                            "LAST",
+                            egui::FontId::monospace(10.0),
+                            theme.accent_dim(),
+                        );
+                    ui.painter()
+                        .with_clip_rect(cols.pct.intersect(hdr_clip))
+                        .text(
+                            Pos2::new(cols.pct.right(), cols.pct.center().y),
+                            egui::Align2::RIGHT_CENTER,
+                            "24H",
+                            egui::FontId::monospace(10.0),
+                            theme.accent_dim(),
+                        );
+                    ui.painter()
+                        .with_clip_rect(cols.spark.intersect(hdr_clip))
+                        .text(
+                            Pos2::new(cols.spark.right(), cols.spark.center().y),
+                            egui::Align2::RIGHT_CENTER,
+                            "SPARK",
+                            egui::FontId::monospace(10.0),
+                            theme.accent_dim(),
+                        );
 
                     let scroll_h = (body_h - tab_h - col_hdr_h).max(40.0);
-                    egui::ScrollArea::vertical()
+                    let scroll_out = egui::ScrollArea::vertical()
                         .id_salt("monitor_watchlist_scroll")
                         .max_height(scroll_h)
                         .show(ui, |ui| {
@@ -434,16 +540,33 @@ pub fn render_watchlist_panel(
                                 for row in rows.iter().take(60) {
                                     let is_selected = row.symbol.eq_ignore_ascii_case(active_symbol);
                                     let tick = ticks.get(&row.symbol);
-                                    if render_watchlist_row(ui, theme, row, tick, is_selected) {
+                                    let daily_entry =
+                                        daily_cache.get(&row.symbol.trim().to_ascii_uppercase());
+                                    if render_watchlist_row(
+                                        ui,
+                                        theme,
+                                        row,
+                                        daily_entry,
+                                        tick,
+                                        is_selected,
+                                    ) {
                                         body_act = Some(WatchlistPanelAction::SelectSymbol(row.symbol.clone()));
                                     }
                                 }
                             } else {
                                 for &sym in PRIORITY_SYMBOLS {
                                     let is_selected = sym.eq_ignore_ascii_case(active_symbol);
+                                    let daily_entry = daily_cache.get(sym);
                                     if let Some(tick) = ticks.get(sym) {
                                         if let Some(row) = row_from_tick(tick) {
-                                            if render_watchlist_row(ui, theme, &row, Some(tick), is_selected) {
+                                            if render_watchlist_row(
+                                                ui,
+                                                theme,
+                                                &row,
+                                                daily_entry,
+                                                Some(tick),
+                                                is_selected,
+                                            ) {
                                                 body_act = Some(WatchlistPanelAction::SelectSymbol(sym.to_string()));
                                             }
                                             continue;
@@ -466,17 +589,25 @@ pub fn render_watchlist_panel(
                                         received_at_ms: None,
                                         stale: false,
                                     };
-                                    if render_watchlist_row(ui, theme, &placeholder, None, is_selected) {
+                                    if render_watchlist_row(
+                                        ui,
+                                        theme,
+                                        &placeholder,
+                                        daily_entry,
+                                        None,
+                                        is_selected,
+                                    ) {
                                         body_act = Some(WatchlistPanelAction::SelectSymbol(sym.to_string()));
                                     }
                                 }
                             }
                         });
+                    crate::shell::consume_scroll_if_hovered(ui, scroll_out.inner_rect);
                 }
                 WatchlistTab::CrossAsset => {
                     let groups = group_cross_assets(rows, 3);
                     let scroll_h = (body_h - tab_h).max(40.0);
-                    egui::ScrollArea::vertical()
+                    let scroll_out = egui::ScrollArea::vertical()
                         .id_salt("monitor_cross_asset_scroll")
                         .max_height(scroll_h)
                         .show(ui, |ui| {
@@ -542,7 +673,16 @@ pub fn render_watchlist_panel(
                                 for row in &group.rows {
                                     let is_selected = row.symbol.eq_ignore_ascii_case(active_symbol);
                                     let tick = ticks.get(&row.symbol);
-                                    if render_watchlist_row(ui, theme, row, tick, is_selected) {
+                                    let daily_entry =
+                                        daily_cache.get(&row.symbol.trim().to_ascii_uppercase());
+                                    if render_watchlist_row(
+                                        ui,
+                                        theme,
+                                        row,
+                                        daily_entry,
+                                        tick,
+                                        is_selected,
+                                    ) {
                                         body_act = Some(WatchlistPanelAction::SelectSymbol(row.symbol.clone()));
                                     }
                                 }
@@ -570,6 +710,7 @@ pub fn render_watchlist_panel(
                                 }
                             }
                         });
+                    crate::shell::consume_scroll_if_hovered(ui, scroll_out.inner_rect);
                 }
             }
             body_act
@@ -623,8 +764,19 @@ pub fn render_market_movers_panel(
                     .color(theme.text_2()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let uses_hourly_basis = summary
+                    .gainers
+                    .iter()
+                    .chain(summary.losers.iter())
+                    .any(|r| r.change_basis == DAILY_CHANGE_BASIS)
+                    || rows.iter().any(|r| {
+                        r.pct_24h.is_some()
+                            && r.change_basis.as_deref() == Some(DAILY_CHANGE_BASIS)
+                    });
                 let basis_txt = if summary.valid == 0 {
                     "Prices only · Loaded universe"
+                } else if uses_hourly_basis {
+                    "24h · Loaded universe"
                 } else {
                     "Provider 24h · Loaded universe"
                 };
@@ -689,7 +841,7 @@ pub fn render_market_movers_panel(
             let tables_h = (body_h - bar_h - footer_h - 4.0).max(60.0);
 
             if summary.valid == 0 {
-                egui::ScrollArea::vertical()
+                let scroll_out = egui::ScrollArea::vertical()
                     .id_salt("f1_movers_fallback_scroll")
                     .max_height(tables_h)
                     .show(ui, |ui| {
@@ -743,6 +895,7 @@ pub fn render_market_movers_panel(
                             }
                         }
                     });
+                crate::shell::consume_scroll_if_hovered(ui, scroll_out.inner_rect);
             } else {
                 let (split_rect, _) =
                     ui.allocate_exact_size(egui::vec2(body_w, tables_h), Sense::hover());
@@ -778,7 +931,7 @@ pub fn render_market_movers_panel(
                                         .color(theme.text_2()),
                                 );
                             });
-                        egui::ScrollArea::vertical()
+                        let scroll_out = egui::ScrollArea::vertical()
                             .id_salt(("f1_movers_side", col_idx))
                             .max_height((rect.height() - 24.0).max(30.0))
                             .show(ui, |ui| {
@@ -837,6 +990,7 @@ pub fn render_market_movers_panel(
                                     }
                                 }
                             });
+                        crate::shell::consume_scroll_if_hovered(ui, scroll_out.inner_rect);
                     });
                 }
             }
@@ -913,16 +1067,28 @@ pub fn render_market_breadth_panel(
                     .strong()
                     .color(theme.text_2()),
             );
+            let uses_hourly_basis = summary
+                .gainers
+                .iter()
+                .chain(summary.losers.iter())
+                .any(|r| r.change_basis == DAILY_CHANGE_BASIS)
+                || rows.iter().any(|r| {
+                    r.pct_24h.is_some()
+                        && r.change_basis.as_deref() == Some(DAILY_CHANGE_BASIS)
+                });
+            let breadth_basis = if summary.valid == 0 {
+                "No change data"
+            } else if uses_hourly_basis {
+                "Hourly 24h"
+            } else {
+                "Provider 24h"
+            };
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
-                    RichText::new(if summary.valid == 0 {
-                        "No change data"
-                    } else {
-                        "Provider 24h"
-                    })
-                    .size(10.0)
-                    .monospace()
-                    .color(theme.muted()),
+                    RichText::new(breadth_basis)
+                        .size(10.0)
+                        .monospace()
+                        .color(theme.muted()),
                 );
             });
         },
@@ -1041,16 +1207,22 @@ pub fn render_market_breadth_panel(
                     });
 
                     ui.add_space(6.0);
+                    let breadth_footer_basis = if summary.valid == 0 {
+                        "Prices loaded; change unavailable"
+                    } else if rows.iter().any(|r| {
+                        r.pct_24h.is_some()
+                            && r.change_basis.as_deref() == Some(DAILY_CHANGE_BASIS)
+                    }) {
+                        "Hourly 24h"
+                    } else {
+                        "Provider 24h"
+                    };
                     ui.label(
                         RichText::new(format!(
                             "{} valid / {} loaded · {}",
                             summary.valid,
                             summary.loaded,
-                            if summary.valid == 0 {
-                                "Prices loaded; change unavailable"
-                            } else {
-                                "Provider 24h"
-                            }
+                            breadth_footer_basis,
                         ))
                         .size(9.5)
                         .monospace()
@@ -1087,5 +1259,84 @@ mod tests {
         assert!((rising[1].1 - 0.5).abs() < 1e-6);
         assert!((rising[2].0 - 1.0).abs() < 1e-6);
         assert!((rising[2].1 - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn watchlist_column_rects_never_overlap_at_narrow_and_wide_widths() {
+        for w in [210.0_f32, 270.0, 340.0] {
+            let inner = Rect::from_min_size(Pos2::ZERO, egui::vec2(w - 12.0, 18.0));
+            let cols = watchlist_column_rects(inner);
+            assert!(cols.sym.right() < cols.last.left(), "sym overlaps last at w={w}");
+            assert!(cols.last.right() < cols.pct.left(), "last overlaps pct at w={w}");
+            assert!(cols.pct.right() < cols.spark.left(), "pct overlaps spark at w={w}");
+            assert!(cols.spark.width() >= 39.0);
+        }
+    }
+
+    #[test]
+    fn render_watchlist_panel_uses_daily_cache_fallback_for_24h_and_spark() {
+        let theme = OrcaTheme::default();
+        let mut tab = WatchlistTab::Watchlist;
+        let rows = vec![WatchlistRow {
+            symbol: "BTCUSDT_PERP".to_string(),
+            name: "Bitcoin Perp".to_string(),
+            category: "Crypto".to_string(),
+            last: 105.0,
+            bid: None,
+            ask: None,
+            pct_24h: None,
+            change_basis: None,
+            high_24h: None,
+            low_24h: None,
+            volume_24h: None,
+            spark: Vec::new(),
+            source: None,
+            received_at_ms: None,
+            stale: false,
+        }];
+        let mut daily_cache = HashMap::new();
+        daily_cache.insert(
+            "BTCUSDT_PERP".to_string(),
+            DailyChangeCacheEntry {
+                baseline_close: Some(100.0),
+                spark_closes: vec![98.0, 100.0, 102.0, 105.0],
+                fetched_at: std::time::Instant::now(),
+                ok: true,
+            },
+        );
+        let ticks = HashMap::new();
+
+        for w in [210.0_f32, 270.0] {
+            let ctx = egui::Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(w + 20.0, 260.0))),
+                ..Default::default()
+            };
+            let full_output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default()
+                    .frame(Frame::NONE)
+                    .show(ui, |ui| {
+                        let _ = render_watchlist_panel(
+                            ui,
+                            &theme,
+                            &mut tab,
+                            &rows,
+                            &daily_cache,
+                            None,
+                            &ticks,
+                            "BTCUSDT_PERP",
+                            true,
+                            w,
+                            220.0,
+                        );
+                    });
+            });
+            let has_pct_text = format!("{:?}", full_output.shapes).contains("+5.00%");
+            full_output.drop_without_applying_deltas();
+            assert!(
+                has_pct_text,
+                "expected +5.00% 24h change from daily_cache at w={w}"
+            );
+        }
     }
 }

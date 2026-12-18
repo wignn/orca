@@ -1,2 +1,11 @@
 pub mod alpha;
+pub mod auth_screen;
+pub mod detached;
+pub mod global_map;
+pub mod heatmap;
+pub mod inspector;
 pub mod monitor;
+pub mod news;
+pub mod research;
+pub mod settings;
+pub mod symbol_picker;

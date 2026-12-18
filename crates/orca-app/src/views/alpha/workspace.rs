@@ -1,4 +1,4 @@
-use egui::{vec2, Align, Button, Frame, Layout, Margin, RichText, Sense, Stroke, Ui};
+use egui::{vec2, Align, Button, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Ui};
 use egui_charts::{
     config::DrawingToolType,
     icons::{icons, Icon},
@@ -6,43 +6,60 @@ use egui_charts::{
     widget::SeriesId,
 };
 
-use crate::shell::{ViewId, VIEW_NAVIGATION};
-use crate::theme::{OrcaTheme, ResolvedTheme};
+use crate::shell::format_price;
+use crate::theme::OrcaTheme;
 
-pub(crate) const TOOLBAR_HEIGHT: f32 = 40.0;
-pub(crate) const RANGE_HEIGHT: f32 = 39.0;
-pub(crate) const DRAWING_RAIL_WIDTH: f32 = 55.0;
-pub(crate) const TOOLS_RAIL_WIDTH: f32 = 45.0;
+pub(crate) const TOOLBAR_HEIGHT: f32 = 32.0;
+pub(crate) const RANGE_HEIGHT: f32 = 26.0;
+pub(crate) const BOTTOM_STRIP_HEIGHT: f32 = 24.0;
+pub(crate) const DRAWING_RAIL_WIDTH: f32 = 38.0;
+pub(crate) const TOOLS_RAIL_WIDTH: f32 = 36.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AlphaPanel {
-    PiaScript,
-    Screener,
-    Paper,
+pub(crate) enum SidebarTab {
+    Watchlist,
+    AiAgent,
+    News,
     Alerts,
 }
 
-impl AlphaPanel {
+impl SidebarTab {
     pub(crate) const ALL: [(Self, &'static str); 4] = [
-        (Self::PiaScript, "PiaScript"),
-        (Self::Screener, "Screener"),
-        (Self::Paper, "Paper Trading"),
-        (Self::Alerts, "Alerts"),
+        (Self::Watchlist, "WATCHLIST"),
+        (Self::AiAgent, "AI AGENT"),
+        (Self::News, "NEWS WIRE"),
+        (Self::Alerts, "ALERTS"),
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BottomTab {
+    Screener,
+    PiaScript,
+    Paper,
+}
+
+impl BottomTab {
+    pub(crate) const ALL: [(Self, &'static str); 3] = [
+        (Self::Screener, "SCREENER"),
+        (Self::PiaScript, "PIASCRIPT"),
+        (Self::Paper, "PAPER TRADING"),
     ];
 }
 
 pub(crate) enum Action {
-    Navigate(ViewId),
-    Command,
     Symbols,
-    Account,
     Help,
+    OpenSettings,
     Timeframe(&'static str),
     ChartType(ChartType),
     AddStudy(String),
     RemoveStudy(SeriesId),
+    RemoveAllStudies,
     Preset(bool),
-    Panel(AlphaPanel),
+    ToggleSidebar(SidebarTab),
+    ToggleBottom(BottomTab),
+    CloseBottom,
     Drawing(Option<DrawingToolType>),
     Erase,
     RemoveDrawing,
@@ -55,11 +72,12 @@ pub(crate) enum Action {
     Save,
     Snapshot,
     Fullscreen,
+    ToggleFootprint,
+    DetachChart,
     Range(Range),
     GoToDate,
     Latest,
     Zoom,
-    ToggleTheme,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +100,15 @@ const TIMEFRAMES: [(&str, &str); 10] = [
     ("1W", "1W"),
 ];
 
+const QUICK_TIMEFRAMES: [(&str, &str); 6] = [
+    ("1m", "1"),
+    ("5m", "5"),
+    ("15m", "15"),
+    ("1h", "60"),
+    ("4h", "240"),
+    ("1D", "1D"),
+];
+
 const CHART_TYPES: [(&str, ChartType, Icon); 6] = [
     ("Bars", ChartType::Bars, icons::CHART_BARS),
     ("Candles", ChartType::Candles, icons::CHART_CANDLES),
@@ -98,141 +125,275 @@ const CHART_TYPES: [(&str, ChartType, Icon); 6] = [
 pub(crate) struct Toolbar<'a> {
     pub symbol: &'a str,
     pub timeframe: &'a str,
+    pub last_price: Option<f64>,
+    pub pct_24h: Option<f64>,
     pub chart_type: ChartType,
-    pub active_studies: &'a [(SeriesId, String)],
+    pub active_studies: &'a [(SeriesId, String, bool)],
     pub available_studies: &'a [String],
+    pub study_filter: &'a mut String,
     pub preset: bool,
-    pub panel: Option<AlphaPanel>,
     pub replay: bool,
-    pub research_enabled: bool,
+    pub footprint_active: bool,
+    pub footprint_supported: bool,
 }
 
 pub(crate) fn icon_button(
     ui: &mut Ui,
+    theme: &OrcaTheme,
     icon: Icon,
     label: &str,
     selected: bool,
-    width: f32,
+    size: egui::Vec2,
 ) -> egui::Response {
-    let response = ui.add(
-        icon.as_button_square(22.0)
-            .frame_when_inactive(false)
-            .selected(selected)
-            .min_size(vec2(width, 30.0)),
-    );
+    let mut btn = icon
+        .as_button_square(16.0)
+        .corner_radius(CornerRadius::same(2))
+        .min_size(size)
+        .selected(selected);
+    if selected {
+        btn = btn
+            .fill(theme.sel())
+            .stroke(Stroke::new(1.0, theme.accent_dim()));
+    } else {
+        btn = btn.frame_when_inactive(false);
+    }
+    let response = ui.add(btn);
     if response.enabled() {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     }
     response.on_hover_text(label)
 }
 
-fn text_button(label: &str) -> Button<'_> {
-    Button::new(RichText::new(label).size(13.0))
-        .frame_when_inactive(false)
-        .min_size(vec2(26.0, 28.0))
+pub(crate) fn terminal_button<'a>(theme: &OrcaTheme, label: &'a str, selected: bool) -> Button<'a> {
+    let mut text = RichText::new(label).size(10.5).monospace();
+    text = if selected {
+        text.strong().color(theme.accent())
+    } else {
+        text.color(theme.text_2())
+    };
+    let mut btn = Button::new(text)
+        .corner_radius(CornerRadius::same(2))
+        .min_size(vec2(24.0, 22.0))
+        .selected(selected);
+    if selected {
+        btn = btn
+            .fill(theme.sel())
+            .stroke(Stroke::new(1.0, theme.accent_dim()));
+    } else {
+        btn = btn.frame_when_inactive(false);
+    }
+    btn
 }
 
-fn icon_text_button(icon: Icon, label: &str) -> Button<'static> {
-    icon.as_button_with_label(vec2(20.0, 20.0), RichText::new(label.to_owned()).size(13.0))
-        .frame_when_inactive(false)
-        .min_size(vec2(32.0, 28.0))
+fn icon_text_button(
+    theme: &OrcaTheme,
+    icon: Icon,
+    label: &str,
+    selected: bool,
+) -> Button<'static> {
+    let mut text = RichText::new(label.to_owned()).size(10.5).monospace();
+    text = if selected {
+        text.strong().color(theme.accent())
+    } else {
+        text.color(theme.text_2())
+    };
+    let mut btn = icon
+        .as_button_with_label(vec2(14.0, 14.0), text)
+        .corner_radius(CornerRadius::same(2))
+        .min_size(vec2(30.0, 22.0))
+        .selected(selected);
+    if selected {
+        btn = btn
+            .fill(theme.sel())
+            .stroke(Stroke::new(1.0, theme.accent_dim()));
+    } else {
+        btn = btn.frame_when_inactive(false);
+    }
+    btn
 }
 
 fn separator(ui: &mut Ui, theme: &OrcaTheme) {
-    let (rect, _) = ui.allocate_exact_size(vec2(1.0, 21.0), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, theme.line_2());
+    let (rect, _) = ui.allocate_exact_size(vec2(1.0, 16.0), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, theme.line());
 }
 
-fn menu_item(ui: &mut Ui, label: &str, next: Action, action: &mut Option<Action>) {
-    if ui.button(label).clicked() {
-        *action = Some(next);
-        ui.close();
-    }
+fn rail_divider(ui: &mut Ui, theme: &OrcaTheme) {
+    ui.add_space(2.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(20.0, 1.0), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, theme.line());
+    ui.add_space(2.0);
+}
+
+pub(crate) fn render_code_badge(
+    ui: &mut Ui,
+    theme: &OrcaTheme,
+    code: &str,
+    height: f32,
+    fg: Color32,
+) {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(code.to_owned(), egui::FontId::monospace(10.5), fg);
+    let width = (galley.size().x + 14.0).max(40.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::ZERO, theme.code_bg());
+    painter.line_segment(
+        [rect.right_top(), rect.right_bottom()],
+        Stroke::new(1.0, theme.line()),
+    );
+    painter.galley(
+        egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        fg,
+    );
 }
 
 pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Option<Action> {
     let mut action = None;
-    let compact = ui.available_width() < 1150.0;
+    let total_w = ui.available_width();
+    let compact = total_w < 1150.0;
+    let inline_tf = total_w >= 1220.0;
+    let bar_h = TOOLBAR_HEIGHT - 1.0;
+
     Frame::NONE
-        .inner_margin(Margin::symmetric(6, 0))
+        .inner_margin(Margin {
+            left: 0,
+            right: 6,
+            top: 0,
+            bottom: 0,
+        })
         .show(ui, |ui| {
             ui.horizontal_centered(|ui| {
-                ui.set_height(TOOLBAR_HEIGHT - 1.0);
+                ui.set_height(bar_h);
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let menu = icon_button(ui, icons::MENU, "Workspace menu", false, 36.0);
-                egui::Popup::menu(&menu).show(|ui| {
-                    for entry in VIEW_NAVIGATION {
-                        let label = match entry.id {
-                            ViewId::Monitor => "Monitor",
-                            ViewId::Alpha => "ORCA Alpha",
-                            ViewId::Heatmap => "Heatmap",
-                            ViewId::GlobalMap => "Global Map",
-                            ViewId::News => "News",
-                            ViewId::SystemLog => "System Log",
-                            ViewId::Settings => "Settings",
-                            ViewId::Research => "Research",
-                        };
-                        menu_item(
-                            ui,
-                            &format!("{}  {label}", entry.fkey),
-                            Action::Navigate(entry.id),
-                            &mut action,
-                        );
-                    }
-                    if view.research_enabled {
-                        menu_item(
-                            ui,
-                            "Research",
-                            Action::Navigate(ViewId::Research),
-                            &mut action,
-                        );
-                    }
-                    ui.separator();
-                    menu_item(ui, "Command line  /", Action::Command, &mut action);
-                    menu_item(ui, "Account", Action::Account, &mut action);
-                    menu_item(ui, "Help", Action::Help, &mut action);
-                });
+
+                render_code_badge(ui, theme, "ALPHA", bar_h, theme.accent());
+
                 let symbol = compact_symbol(view.symbol);
-                if ui
-                    .add(
-                        icon_text_button(icons::QUICK_SEARCH, &symbol)
-                            .fill(theme.panel())
-                            .corner_radius(14)
-                            .min_size(vec2(125.0, 27.0)),
+                let sym_btn = icons::QUICK_SEARCH
+                    .as_button_with_label(
+                        vec2(14.0, 14.0),
+                        RichText::new(&symbol)
+                            .size(11.0)
+                            .strong()
+                            .monospace()
+                            .color(theme.text()),
                     )
-                    .on_hover_text(view.symbol)
+                    .fill(theme.panel())
+                    .stroke(Stroke::new(1.0, theme.line()))
+                    .corner_radius(CornerRadius::same(2))
+                    .min_size(vec2(108.0, 22.0));
+                if ui
+                    .add(sym_btn)
+                    .on_hover_text(format!("{} · Switch symbol", view.symbol))
                     .clicked()
                 {
                     action = Some(Action::Symbols);
                 }
-                if icon_button(ui, icons::COMPARE_ADD, "Find another symbol", false, 30.0).clicked()
-                {
-                    action = Some(Action::Symbols);
+
+                if !compact {
+                    if let Some(price) = view.last_price {
+                        ui.label(
+                            RichText::new(format_price(price))
+                                .size(11.0)
+                                .strong()
+                                .monospace()
+                                .color(theme.text()),
+                        );
+                    }
+                    if let Some(pct) = view.pct_24h.filter(|p| p.is_finite()) {
+                        let col = if pct >= 0.0 { theme.up() } else { theme.down() };
+                        ui.label(
+                            RichText::new(format!("{pct:+.2}%"))
+                                .size(10.5)
+                                .monospace()
+                                .color(col),
+                        );
+                    }
                 }
+
                 separator(ui, theme);
+
                 let timeframe = TIMEFRAMES
                     .iter()
                     .find_map(|(label, id)| (*id == view.timeframe).then_some(*label))
                     .unwrap_or(view.timeframe);
-                let tf = ui.add(text_button(timeframe)).on_hover_text("Timeframe");
-                egui::Popup::menu(&tf).show(|ui| {
-                    for (label, id) in TIMEFRAMES {
-                        if ui.selectable_label(view.timeframe == id, label).clicked() {
+                if inline_tf {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for (label, id) in QUICK_TIMEFRAMES {
+                        if ui
+                            .add(terminal_button(theme, label, view.timeframe == id))
+                            .clicked()
+                        {
                             action = Some(Action::Timeframe(id));
-                            ui.close();
                         }
                     }
-                });
+                    let extra_tf_label = if QUICK_TIMEFRAMES
+                        .iter()
+                        .any(|(_, id)| *id == view.timeframe)
+                    {
+                        "▾".to_owned()
+                    } else {
+                        format!("{timeframe} ▾")
+                    };
+                    let tf = ui
+                        .add(terminal_button(
+                            theme,
+                            &extra_tf_label,
+                            !QUICK_TIMEFRAMES.iter().any(|(_, id)| *id == view.timeframe),
+                        ))
+                        .on_hover_text("All timeframes");
+                    egui::Popup::menu(&tf).show(|ui| {
+                        for (label, id) in TIMEFRAMES {
+                            if ui.selectable_label(view.timeframe == id, label).clicked() {
+                                action = Some(Action::Timeframe(id));
+                                ui.close();
+                            }
+                        }
+                    });
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                } else {
+                    let tf_label = format!("{timeframe} ▾");
+                    let tf = ui
+                        .add(terminal_button(theme, &tf_label, true))
+                        .on_hover_text("Timeframe");
+                    egui::Popup::menu(&tf).show(|ui| {
+                        for (label, id) in TIMEFRAMES {
+                            if ui.selectable_label(view.timeframe == id, label).clicked() {
+                                action = Some(Action::Timeframe(id));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+
                 separator(ui, theme);
+
                 let type_icon = CHART_TYPES
                     .iter()
                     .find_map(|(_, kind, icon)| (*kind == view.chart_type).then_some(*icon))
                     .unwrap_or(icons::CHART_CANDLES);
-                let types = icon_button(ui, type_icon, "Chart type", false, 34.0);
+                let types = icon_button(
+                    ui,
+                    theme,
+                    type_icon,
+                    "Chart style",
+                    false,
+                    vec2(26.0, 22.0),
+                );
                 egui::Popup::menu(&types).show(|ui| {
                     for (label, kind, icon) in CHART_TYPES {
                         if ui
-                            .add(icon_text_button(icon, label).selected(kind == view.chart_type))
+                            .add(icon_text_button(
+                                theme,
+                                icon,
+                                label,
+                                kind == view.chart_type,
+                            ))
                             .clicked()
                         {
                             action = Some(Action::ChartType(kind));
@@ -240,30 +401,107 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                         }
                     }
                 });
+
                 separator(ui, theme);
-                let studies = ui.add(icon_text_button(icons::INDICATORS, "Indicators"));
+
+                let ind_label = if view.active_studies.is_empty() {
+                    "IND".to_owned()
+                } else {
+                    format!("IND ({})", view.active_studies.len())
+                };
+                let studies = ui
+                    .add(icon_text_button(
+                        theme,
+                        icons::INDICATORS,
+                        &ind_label,
+                        !view.active_studies.is_empty(),
+                    ))
+                    .on_hover_text("Indicators & studies");
                 egui::Popup::menu(&studies).show(|ui| {
-                    ui.set_min_width(220.0);
+                    ui.set_min_width(245.0);
                     if ui
-                        .selectable_label(view.preset, "Alpha study preset")
+                        .selectable_label(view.preset, "Alpha intraday preset")
                         .clicked()
                     {
                         action = Some(Action::Preset(!view.preset));
                     }
                     ui.separator();
                     if !view.active_studies.is_empty() {
-                        ui.label(RichText::new("On this chart").color(theme.muted()));
-                        for (id, name) in view.active_studies {
-                            if ui.button(format!("Remove {name}")).clicked() {
-                                action = Some(Action::RemoveStudy(*id));
-                            }
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "ACTIVE ON CHART ({})",
+                                    view.active_studies.len()
+                                ))
+                                .size(10.0)
+                                .strong()
+                                .monospace()
+                                .color(theme.muted()),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let clr = Button::new(
+                                    RichText::new("CLEAR ALL")
+                                        .size(9.5)
+                                        .strong()
+                                        .monospace()
+                                        .color(theme.down()),
+                                )
+                                .frame_when_inactive(false)
+                                .corner_radius(CornerRadius::same(2));
+                                if ui.add(clr).clicked() {
+                                    action = Some(Action::RemoveAllStudies);
+                                }
+                            });
+                        });
+                        for (id, name, is_preset) in view.active_studies {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(RichText::new(name).size(11.0).color(theme.text()));
+                                if *is_preset {
+                                    ui.label(
+                                        RichText::new("[PRESET]")
+                                            .size(9.0)
+                                            .monospace()
+                                            .color(theme.muted()),
+                                    );
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let rm = Button::new(
+                                        RichText::new("×")
+                                            .size(13.0)
+                                            .strong()
+                                            .color(theme.down()),
+                                    )
+                                    .frame_when_inactive(false)
+                                    .corner_radius(CornerRadius::same(2))
+                                    .min_size(vec2(20.0, 18.0));
+                                    if ui
+                                        .add(rm)
+                                        .on_hover_text(format!("Remove {name}"))
+                                        .clicked()
+                                    {
+                                        action = Some(Action::RemoveStudy(*id));
+                                    }
+                                });
+                            });
                         }
                         ui.separator();
                     }
+                    ui.add(
+                        egui::TextEdit::singleline(view.study_filter)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Search indicators…")
+                            .font(egui::FontId::monospace(10.5)),
+                    );
+                    let q = view.study_filter.trim().to_ascii_lowercase();
+                    ui.add_space(3.0);
                     egui::ScrollArea::vertical()
-                        .max_height(270.0)
+                        .max_height(260.0)
                         .show(ui, |ui| {
                             for name in view.available_studies {
+                                if !q.is_empty() && !name.to_ascii_lowercase().contains(&q) {
+                                    continue;
+                                }
                                 if ui.button(name).clicked() {
                                     action = Some(Action::AddStudy(name.clone()));
                                     ui.close();
@@ -271,94 +509,65 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                             }
                         });
                 });
-                let tools = icon_button(
-                    ui,
-                    icons::LAYOUT_GRID,
-                    "Alpha tools",
-                    view.panel.is_some(),
-                    30.0,
-                );
-                egui::Popup::menu(&tools).show(|ui| {
-                    for (panel, name) in AlphaPanel::ALL {
-                        menu_item(ui, name, Action::Panel(panel), &mut action);
-                    }
-                });
+
                 separator(ui, theme);
+
                 if ui
-                    .add(
-                        icon_text_button(icons::ALERTS, "Alert")
-                            .selected(view.panel == Some(AlphaPanel::Alerts)),
-                    )
-                    .clicked()
-                {
-                    action = Some(Action::Panel(AlphaPanel::Alerts));
-                }
-                if ui
-                    .add(icon_text_button(icons::REPLAY, "Replay").selected(view.replay))
+                    .add(icon_text_button(
+                        theme,
+                        icons::REPLAY,
+                        "REPLAY",
+                        view.replay,
+                    ))
+                    .on_hover_text("Bar replay")
                     .clicked()
                 {
                     action = Some(Action::Replay);
                 }
-                separator(ui, theme);
                 for (icon, label, next) in [
                     (icons::UNDO, "Undo", Action::Undo),
                     (icons::REDO, "Redo", Action::Redo),
                 ] {
-                    if icon_button(ui, icon, label, false, 29.0).clicked() {
+                    if icon_button(ui, theme, icon, label, false, vec2(24.0, 22.0)).clicked() {
                         action = Some(next);
                     }
                 }
+
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(
-                            text_button("Trade")
-                                .selected(view.panel == Some(AlphaPanel::Paper))
-                                .stroke(Stroke::new(1.0, theme.line()))
-                                .corner_radius(14)
-                                .min_size(vec2(56.0, 27.0)),
-                        )
-                        .on_hover_text("Paper trading")
-                        .clicked()
-                    {
-                        action = Some(Action::Panel(AlphaPanel::Paper));
-                    }
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     for (icon, label, next) in [
-                        (icons::CAMERA, "Export chart PNG", Action::Snapshot),
                         (icons::FULLSCREEN, "Toggle fullscreen", Action::Fullscreen),
-                        (
-                            icons::SETTINGS_NUT,
-                            "Settings",
-                            Action::Navigate(ViewId::Settings),
-                        ),
+                        (icons::CAMERA, "Export chart PNG", Action::Snapshot),
                     ] {
-                        if icon_button(ui, icon, label, false, 30.0).clicked() {
+                        if icon_button(ui, theme, icon, label, false, vec2(24.0, 22.0)).clicked() {
                             action = Some(next);
                         }
                     }
-                    separator(ui, theme);
                     if ui
-                        .add(text_button("Save"))
+                        .add(terminal_button(theme, "POP", false))
+                        .on_hover_text("Detach chart into an independent window")
+                        .clicked()
+                    {
+                        action = Some(Action::DetachChart);
+                    }
+                    let fp_hint = if view.footprint_supported {
+                        "Toggle Footprint orderflow cluster view"
+                    } else {
+                        "Footprint preview supports BTC / ETH / SOL feeds"
+                    };
+                    if ui
+                        .add(terminal_button(theme, "FP", view.footprint_active))
+                        .on_hover_text(fp_hint)
+                        .clicked()
+                    {
+                        action = Some(Action::ToggleFootprint);
+                    }
+                    if ui
+                        .add(terminal_button(theme, "SAVE", false))
                         .on_hover_text("Save chart drawings and indicators locally")
                         .clicked()
                     {
                         action = Some(Action::Save);
-                    }
-                    if !compact {
-                        let layout = ui.add(icon_text_button(icons::LAYOUT_SINGLE, "Intraday"));
-                        egui::Popup::menu(&layout).show(|ui| {
-                            menu_item(
-                                ui,
-                                "Intraday study preset",
-                                Action::Preset(true),
-                                &mut action,
-                            );
-                            menu_item(
-                                ui,
-                                "Price chart without preset",
-                                Action::Preset(false),
-                                &mut action,
-                            );
-                        });
                     }
                 });
             });
@@ -376,6 +585,7 @@ fn compact_symbol(symbol: &str) -> String {
 
 pub(crate) fn drawing_rail(
     ui: &mut Ui,
+    theme: &OrcaTheme,
     current: Option<DrawingToolType>,
     magnet: bool,
     locked: bool,
@@ -384,8 +594,8 @@ pub(crate) fn drawing_rail(
     use DrawingToolType as Tool;
     let mut action = None;
     ui.vertical_centered(|ui| {
-        ui.spacing_mut().item_spacing.y = 6.0;
-        ui.add_space(3.0);
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.add_space(4.0);
         for (icon, label, tool) in [
             (icons::CROSSHAIR, "Crosshair", None),
             (icons::TREND_LINE, "Trend line", Some(Tool::TrendLine)),
@@ -408,11 +618,11 @@ pub(crate) fn drawing_rail(
             (icons::TEXT, "Text", Some(Tool::TextLabel)),
             (icons::EMOJI_ICON, "Chart icon", Some(Tool::FontIcon)),
         ] {
-            if icon_button(ui, icon, label, current == tool, 36.0).clicked() {
+            if icon_button(ui, theme, icon, label, current == tool, vec2(28.0, 26.0)).clicked() {
                 action = Some(Action::Drawing(tool.filter(|_| current != tool)));
             }
         }
-        ui.separator();
+        rail_divider(ui, theme);
         for (icon, label, selected, next) in [
             (
                 icons::MEASURE,
@@ -452,7 +662,7 @@ pub(crate) fn drawing_rail(
                 Action::RemoveDrawing,
             ),
         ] {
-            if icon_button(ui, icon, label, selected, 36.0).clicked() {
+            if icon_button(ui, theme, icon, label, selected, vec2(28.0, 26.0)).clicked() {
                 action = Some(next);
             }
         }
@@ -460,80 +670,99 @@ pub(crate) fn drawing_rail(
     action
 }
 
-pub(crate) fn tools_rail(ui: &mut Ui, panel: Option<AlphaPanel>) -> Option<Action> {
+pub(crate) fn tools_rail(
+    ui: &mut Ui,
+    theme: &OrcaTheme,
+    active_sidebar: Option<SidebarTab>,
+    ai_busy: bool,
+) -> Option<Action> {
     let mut action = None;
+    let total_rect = ui.available_rect_before_wrap();
     ui.vertical_centered(|ui| {
-        ui.spacing_mut().item_spacing.y = 11.0;
-        ui.add_space(5.0);
-        for (icon, label, target, next) in [
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.add_space(4.0);
+        for (icon, label, target) in [
             (
                 icons::WIDGET_BAR_WATCHLIST,
-                "Find symbols",
-                None,
-                Action::Symbols,
+                "Watchlist (Right Sidebar)",
+                SidebarTab::Watchlist,
             ),
             (
-                icons::ALERTS,
-                "Price alerts",
-                Some(AlphaPanel::Alerts),
-                Action::Panel(AlphaPanel::Alerts),
-            ),
-            (
-                icons::WIDGET_BAR_LAYERS,
-                "PiaScript",
-                Some(AlphaPanel::PiaScript),
-                Action::Panel(AlphaPanel::PiaScript),
-            ),
-        ] {
-            if icon_button(ui, icon, label, target.is_some() && target == panel, 36.0).clicked() {
-                action = Some(next);
-            }
-        }
-        ui.add_space((ui.available_height() - 314.0).max(8.0));
-        for (icon, label, target, next) in [
-            (
-                icons::WIDGET_BAR_SCREENER,
-                "Screener",
-                Some(AlphaPanel::Screener),
-                Action::Panel(AlphaPanel::Screener),
-            ),
-            (
-                icons::SETTINGS_TRADING,
-                "Paper trading",
-                Some(AlphaPanel::Paper),
-                Action::Panel(AlphaPanel::Paper),
-            ),
-            (
-                icons::WIDGET_BAR_CALENDAR,
-                "Go to date",
-                None,
-                Action::GoToDate,
+                icons::WIDGET_BAR_CHATS,
+                "AI Market Intelligence (Right Sidebar)",
+                SidebarTab::AiAgent,
             ),
             (
                 icons::WIDGET_BAR_NEWS,
-                "News",
-                None,
-                Action::Navigate(ViewId::News),
+                "News Wire (Right Sidebar)",
+                SidebarTab::News,
             ),
             (
-                icons::WIDGET_BAR_NOTIFICATIONS,
-                "Alerts",
-                Some(AlphaPanel::Alerts),
-                Action::Panel(AlphaPanel::Alerts),
+                icons::ALERTS,
+                "Price Alerts (Right Sidebar)",
+                SidebarTab::Alerts,
             ),
-            (
-                icons::WIDGET_BAR_PRODUCTS,
-                "Monitor",
-                None,
-                Action::Navigate(ViewId::Monitor),
-            ),
-            (icons::WIDGET_BAR_HELP, "Help", None, Action::Help),
         ] {
-            if icon_button(ui, icon, label, target.is_some() && target == panel, 36.0).clicked() {
-                action = Some(next);
+            let resp = icon_button(
+                ui,
+                theme,
+                icon,
+                label,
+                active_sidebar == Some(target),
+                vec2(28.0, 26.0),
+            );
+            if target == SidebarTab::AiAgent && ai_busy {
+                ui.painter().circle_filled(
+                    egui::pos2(resp.rect.right() - 4.0, resp.rect.top() + 4.0),
+                    2.5,
+                    theme.accent(),
+                );
+            }
+            if resp.clicked() {
+                action = Some(Action::ToggleSidebar(target));
             }
         }
     });
+
+    // Bottom utility icons (Help & Settings) pinned to bottom of right icon rail
+    let bottom_rect = egui::Rect::from_min_max(
+        egui::pos2(total_rect.left(), (total_rect.bottom() - 68.0).max(total_rect.top())),
+        total_rect.max,
+    );
+    let mut bot_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("tools_rail_bottom")
+            .max_rect(bottom_rect)
+            .layout(Layout::bottom_up(Align::Center)),
+    );
+    bot_ui.spacing_mut().item_spacing.y = 4.0;
+    bot_ui.add_space(4.0);
+    if icon_button(
+        &mut bot_ui,
+        theme,
+        icons::SETTINGS_NUT,
+        "Terminal Settings (F7)",
+        false,
+        vec2(28.0, 26.0),
+    )
+    .clicked()
+    {
+        action = Some(Action::OpenSettings);
+    }
+    if icon_button(
+        &mut bot_ui,
+        theme,
+        icons::WIDGET_BAR_HELP,
+        "Help",
+        false,
+        vec2(28.0, 26.0),
+    )
+    .clicked()
+    {
+        action = Some(Action::Help);
+    }
+    rail_divider(&mut bot_ui, theme);
+
     action
 }
 
@@ -561,7 +790,7 @@ pub(crate) fn range_bar(
                     ("YTD", Range::YearToDate),
                     ("1Y", Range::Days(365)),
                     ("5Y", Range::Days(1825)),
-                    ("All", Range::All),
+                    ("ALL", Range::All),
                 ] {
                     let enabled = match range {
                         Range::Days(days) => data_span >= days * 86_400,
@@ -570,7 +799,7 @@ pub(crate) fn range_bar(
                     if ui
                         .add_enabled(
                             enabled,
-                            text_button(label).selected(selected == Some(range)),
+                            terminal_button(theme, label, selected == Some(range)),
                         )
                         .on_disabled_hover_text("Not enough loaded history for this range")
                         .clicked()
@@ -579,35 +808,48 @@ pub(crate) fn range_bar(
                     }
                 }
                 separator(ui, theme);
-                if icon_button(ui, icons::GO_TO_DATE, "Go to date", false, 34.0).clicked() {
+                if icon_button(
+                    ui,
+                    theme,
+                    icons::GO_TO_DATE,
+                    "Go to date",
+                    false,
+                    vec2(24.0, 20.0),
+                )
+                .clicked()
+                {
                     action = Some(Action::GoToDate);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let label = if theme.resolved() == ResolvedTheme::Dark {
-                        "Dark"
-                    } else {
-                        "Light"
-                    };
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     if ui
-                        .add(text_button(label))
-                        .on_hover_text("Toggle light or dark theme")
-                        .clicked()
-                    {
-                        action = Some(Action::ToggleTheme);
-                    }
-                    if ui
-                        .add(text_button("Latest"))
+                        .add(terminal_button(theme, "LATEST", false))
                         .on_hover_text("Return to the most recent candle")
                         .clicked()
                     {
                         action = Some(Action::Latest);
                     }
                     separator(ui, theme);
-                    ui.label(RichText::new(status).size(11.0).color(theme.muted()));
+                    let (status_label, status_color) = match status {
+                        "Replay" | "REPLAY" => ("REPLAY", theme.warn()),
+                        "Live" | "LIVE" => ("LIVE", theme.up()),
+                        "Sample data" | "SAMPLE" => ("SAMPLE", theme.muted()),
+                        _ => ("HISTORY", theme.text_2()),
+                    };
+                    ui.label(
+                        RichText::new(status_label)
+                            .size(10.0)
+                            .strong()
+                            .monospace()
+                            .color(status_color),
+                    );
                     if let Some(message) = message {
                         ui.add(
                             egui::Label::new(
-                                RichText::new(message).size(11.0).color(theme.text_2()),
+                                RichText::new(message)
+                                    .size(10.5)
+                                    .monospace()
+                                    .color(theme.text_2()),
                             )
                             .truncate(),
                         );
@@ -615,5 +857,82 @@ pub(crate) fn range_bar(
                 });
             });
         });
+    action
+}
+
+pub(crate) fn bottom_dock_strip(
+    ui: &mut Ui,
+    theme: &OrcaTheme,
+    active: Option<BottomTab>,
+) -> Option<Action> {
+    let mut action = None;
+    let hdr_h = BOTTOM_STRIP_HEIGHT;
+    let hdr_w = ui.available_width().max(1.0);
+    let (hdr_rect, _) = ui.allocate_exact_size(vec2(hdr_w, hdr_h), Sense::hover());
+    ui.painter()
+        .rect_filled(hdr_rect, CornerRadius::ZERO, theme.bar_2());
+    if active.is_some() {
+        ui.painter().line_segment(
+            [hdr_rect.left_bottom(), hdr_rect.right_bottom()],
+            Stroke::new(1.0, theme.line()),
+        );
+    }
+
+    let mut hdr_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("alpha_bottom_strip_hdr")
+            .max_rect(hdr_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    hdr_ui.set_clip_rect(hdr_rect.intersect(ui.clip_rect()));
+    hdr_ui.spacing_mut().item_spacing.x = 2.0;
+    hdr_ui.add_space(6.0);
+
+    for (tab, label) in BottomTab::ALL {
+        let is_active = active == Some(tab);
+        let mut text = RichText::new(label).size(10.0).monospace();
+        text = if is_active {
+            text.strong().color(theme.text())
+        } else {
+            text.color(theme.muted())
+        };
+        let btn = Button::new(text)
+            .frame_when_inactive(false)
+            .corner_radius(CornerRadius::ZERO)
+            .min_size(vec2(52.0, hdr_h - 1.0));
+        let resp = hdr_ui.add(btn);
+        if is_active {
+            hdr_ui.painter().rect_filled(
+                egui::Rect::from_min_size(
+                    egui::pos2(resp.rect.left(), hdr_rect.bottom() - 2.0),
+                    vec2(resp.rect.width(), 2.0),
+                ),
+                CornerRadius::ZERO,
+                theme.accent(),
+            );
+        }
+        if resp.clicked() {
+            action = Some(Action::ToggleBottom(tab));
+        }
+    }
+
+    if active.is_some() {
+        hdr_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(4.0);
+            if icon_button(
+                ui,
+                theme,
+                icons::CLOSE,
+                "Collapse bottom panel",
+                false,
+                vec2(20.0, 18.0),
+            )
+            .clicked()
+            {
+                action = Some(Action::CloseBottom);
+            }
+        });
+    }
+
     action
 }

@@ -6,6 +6,8 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 pub const THUMB_DECODE_W: u32 = 168;
 pub const THUMB_DECODE_H: u32 = 116;
+pub const SOCIAL_MEDIA_MAX_W: u32 = 640;
+pub const SOCIAL_MEDIA_MAX_H: u32 = 420;
 pub const MAX_THUMB_CACHE: usize = 96;
 pub const MAX_CONCURRENT_THUMB_FETCHES: usize = 6;
 
@@ -37,6 +39,36 @@ pub fn decode_cover_thumbnail(
     ))
 }
 
+/// Decode encoded image bytes and preserve original aspect ratio without upscaling or cropping.
+pub fn decode_fit_image(
+    bytes: &[u8],
+    max_w: u32,
+    max_h: u32,
+) -> Result<egui::ColorImage, String> {
+    if bytes.is_empty() || max_w == 0 || max_h == 0 {
+        return Err("Empty image payload or zero max dimensions".to_string());
+    }
+    let reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("Failed to inspect image format: {e}"))?;
+    let decoded = reader
+        .decode()
+        .map_err(|e| format!("Failed to decode image: {e}"))?;
+    if decoded.width() == 0 || decoded.height() == 0 {
+        return Err("Decoded image has zero dimensions".to_string());
+    }
+    let fitted = if decoded.width() > max_w || decoded.height() > max_h {
+        decoded.resize(max_w, max_h, FilterType::Triangle)
+    } else {
+        decoded
+    };
+    let rgba = fitted.to_rgba8();
+    Ok(egui::ColorImage::from_rgba_unmultiplied(
+        [rgba.width() as usize, rgba.height() as usize],
+        rgba.as_raw(),
+    ))
+}
+
 fn is_supported_image_url(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
 }
@@ -53,6 +85,7 @@ struct ThumbSlot {
 }
 
 pub struct NewsThumbCache {
+    texture_prefix: &'static str,
     entries: HashMap<String, ThumbSlot>,
     seq: u64,
     max_entries: usize,
@@ -73,8 +106,17 @@ impl NewsThumbCache {
     }
 
     pub fn with_limits(max_entries: usize, max_concurrent: usize) -> Self {
+        Self::with_prefix("news-thumb", max_entries, max_concurrent)
+    }
+
+    pub fn with_prefix(
+        texture_prefix: &'static str,
+        max_entries: usize,
+        max_concurrent: usize,
+    ) -> Self {
         let (tx, rx) = unbounded_channel();
         Self {
+            texture_prefix,
             entries: HashMap::new(),
             seq: 0,
             max_entries: max_entries.max(1),
@@ -165,7 +207,7 @@ impl NewsThumbCache {
             let entry = match outcome {
                 Ok(color_image) => {
                     let tex = ctx.load_texture(
-                        format!("news-thumb:{url}"),
+                        format!("{}:{url}", self.texture_prefix),
                         color_image,
                         egui::TextureOptions::LINEAR,
                     );
@@ -183,18 +225,16 @@ impl NewsThumbCache {
             .retain(|_, slot| !matches!(slot.entry, ThumbEntry::Failed));
     }
 
-    #[cfg(test)]
-    fn is_in_flight(&self, url: &str) -> bool {
+    pub fn is_in_flight(&self, url: &str) -> bool {
         matches!(
-            self.entries.get(url).map(|s| &s.entry),
+            self.entries.get(url.trim()).map(|s| &s.entry),
             Some(ThumbEntry::InFlight)
         )
     }
 
-    #[cfg(test)]
-    fn is_failed(&self, url: &str) -> bool {
+    pub fn is_failed(&self, url: &str) -> bool {
         matches!(
-            self.entries.get(url).map(|s| &s.entry),
+            self.entries.get(url.trim()).map(|s| &s.entry),
             Some(ThumbEntry::Failed)
         )
     }
@@ -314,5 +354,23 @@ mod tests {
             cache.request_missing(["https://example.com/err.png"]),
             vec!["https://example.com/err.png".to_string()]
         );
+    }
+
+    #[test]
+    fn decode_fit_image_preserves_aspect_ratio_without_upscaling_or_cropping() {
+        let wide = encode_test_png(1200, 600);
+        let wide_fit = decode_fit_image(&wide, SOCIAL_MEDIA_MAX_W, SOCIAL_MEDIA_MAX_H)
+            .expect("wide image should fit cleanly");
+        assert_eq!(wide_fit.size, [640, 320]);
+
+        let tall = encode_test_png(400, 800);
+        let tall_fit = decode_fit_image(&tall, SOCIAL_MEDIA_MAX_W, SOCIAL_MEDIA_MAX_H)
+            .expect("tall image should fit cleanly");
+        assert_eq!(tall_fit.size, [210, 420]);
+
+        let small = encode_test_png(200, 100);
+        let small_fit = decode_fit_image(&small, SOCIAL_MEDIA_MAX_W, SOCIAL_MEDIA_MAX_H)
+            .expect("small image should preserve original size");
+        assert_eq!(small_fit.size, [200, 100]);
     }
 }

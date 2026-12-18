@@ -1,5 +1,6 @@
 pub mod feeds;
 pub mod heatmap;
+pub mod logos;
 pub mod models;
 pub mod orderbook;
 pub mod pulse;
@@ -24,11 +25,12 @@ use self::feeds::{
     render_us_liquidity_panel, CalendarPanelFilter, NewsPanelAction, NewsPanelFilter,
 };
 use self::heatmap::{render_market_map_panel, HeatmapPanelAction, HeatmapUniverse};
+use self::logos::SymbolLogoCache;
 use self::models::{
     apply_tick_to_row, decode_calendar_items, decode_fear_greed, decode_news_items,
-    decode_orderbook, decode_prices_rows, decode_us_liquidity, has_news_items_array,
-    row_from_treasury, FearGreedView, MacroCalendarItem, NewsWireItem, OrderBookView,
-    TradeTapeEntry, UsLiquidityView, WatchlistRow,
+    decode_orderbook, decode_prices_rows, decode_social_posts, decode_us_liquidity,
+    has_news_items_array, row_from_treasury, FearGreedView, MacroCalendarItem, NewsWireItem,
+    OrderBookView, SocialPostItem, TradeTapeEntry, UsLiquidityView, WatchlistRow,
 };
 use self::orderbook::{render_orderbook_panel, render_trade_tape_panel};
 use self::pulse::{push_tick_pulse_point, render_tick_pulse_panel, TickPulsePoint};
@@ -44,23 +46,61 @@ const PRICES_CONNECTED_INTERVAL: Duration = Duration::from_secs(30);
 const ORDERBOOK_INTERVAL: Duration = Duration::from_secs(3);
 const NEWS_INTERVAL: Duration = Duration::from_secs(60);
 const NEWS_RETRY_INTERVAL: Duration = Duration::from_secs(10);
+const SOCIAL_INTERVAL: Duration = Duration::from_secs(60);
+const SOCIAL_RETRY_INTERVAL: Duration = Duration::from_secs(15);
 const CALENDAR_INTERVAL: Duration = Duration::from_secs(300);
 const US_LIQUIDITY_INTERVAL: Duration = Duration::from_secs(21_600);
 const US_LIQUIDITY_RETRY_INTERVAL: Duration = Duration::from_secs(900);
 const FEAR_GREED_INTERVAL: Duration = Duration::from_secs(300);
 const TREASURY_INTERVAL: Duration = Duration::from_secs(30);
+pub const DAILY_CHANGE_BASIS: &str = "Cached hourly baseline (approx.)";
+const DAILY_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+const DAILY_CACHE_RETRY_TTL: Duration = Duration::from_secs(5 * 60);
+const DAILY_CACHE_MAX_SYMBOLS: usize = 500;
+const MACRO_BENCHMARK_SYMBOLS: &[&str] = &["DXY", "FH_SPX500", "XTIUSD", "XAUUSD", "FH_NAS100"];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
+pub struct DailyChangeCacheEntry {
+    pub baseline_close: Option<f64>,
+    pub spark_closes: Vec<f64>,
+    pub fetched_at: Instant,
+    pub ok: bool,
+}
+
+fn apply_daily_cache_to_row(
+    row: &mut WatchlistRow,
+    cache: &HashMap<String, DailyChangeCacheEntry>,
+) {
+    let key = row.symbol.trim().to_ascii_uppercase();
+    let Some(entry) = cache.get(&key) else {
+        return;
+    };
+    if row.spark.len() < 2 && entry.spark_closes.len() >= 2 {
+        row.spark = entry.spark_closes.clone();
+    }
+    if row.pct_24h.is_none() || row.change_basis.as_deref() == Some(DAILY_CHANGE_BASIS) {
+        if let Some(base) = entry.baseline_close {
+            if let Some(pct) = orca_core::daily_change::pct_change_from_baseline(row.last, base) {
+                row.pct_24h = Some(pct);
+                row.change_basis = Some(DAILY_CHANGE_BASIS.to_string());
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum MonitorAction {
     SelectSymbol(String),
     SelectTimeframe(String),
     RefreshNews,
     RefreshCalendar,
-    OpenArticleUrl(String),
+    OpenArticle(NewsWireItem),
     DetachChart { symbol: String, timeframe: String },
     OpenUniverse,
     OpenHeatmap,
     FetchNewsThumbnails(Vec<String>),
+    FetchSymbolLogos(Vec<String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -121,6 +161,7 @@ pub struct MonitorPollDue {
     pub prices: bool,
     pub orderbook: bool,
     pub news: bool,
+    pub social: bool,
     pub calendar: bool,
     pub us_liquidity: bool,
     pub fear_greed: bool,
@@ -132,6 +173,7 @@ impl MonitorPollDue {
         self.prices
             || self.orderbook
             || self.news
+            || self.social
             || self.calendar
             || self.us_liquidity
             || self.fear_greed
@@ -144,11 +186,13 @@ pub struct MonitorPollTimers {
     last_prices: Option<Instant>,
     last_orderbook: Option<Instant>,
     last_news: Option<Instant>,
+    last_social: Option<Instant>,
     last_calendar: Option<Instant>,
     last_us_liquidity: Option<Instant>,
     last_fear_greed: Option<Instant>,
     last_treasury: Option<Instant>,
     pub news_had_error: bool,
+    pub social_had_error: bool,
     pub us_liquidity_had_error: bool,
 }
 
@@ -185,11 +229,18 @@ impl MonitorPollTimers {
         } else {
             NEWS_INTERVAL
         };
+        let social_interval = if self.social_had_error {
+            SOCIAL_RETRY_INTERVAL
+        } else {
+            SOCIAL_INTERVAL
+        };
 
         MonitorPollDue {
             prices: is_elapsed(self.last_prices, now, prices_interval),
             orderbook: is_monitor && is_elapsed(self.last_orderbook, now, ORDERBOOK_INTERVAL),
             news: is_news_active && is_elapsed(self.last_news, now, news_interval),
+            social: active_view == ViewId::News
+                && is_elapsed(self.last_social, now, social_interval),
             calendar: is_monitor && is_elapsed(self.last_calendar, now, CALENDAR_INTERVAL),
             us_liquidity: is_monitor && is_elapsed(self.last_us_liquidity, now, liquidity_interval),
             fear_greed: is_monitor && is_elapsed(self.last_fear_greed, now, FEAR_GREED_INTERVAL),
@@ -206,6 +257,9 @@ impl MonitorPollTimers {
         }
         if due.news {
             self.last_news = Some(now);
+        }
+        if due.social {
+            self.last_social = Some(now);
         }
         if due.calendar {
             self.last_calendar = Some(now);
@@ -229,12 +283,20 @@ impl MonitorPollTimers {
         self.last_news = Some(now);
     }
 
+    pub fn mark_social_dispatched(&mut self, now: Instant) {
+        self.last_social = Some(now);
+    }
+
     pub fn mark_calendar_dispatched(&mut self, now: Instant) {
         self.last_calendar = Some(now);
     }
 
     pub fn set_news_error(&mut self, had_error: bool) {
         self.news_had_error = had_error;
+    }
+
+    pub fn set_social_error(&mut self, had_error: bool) {
+        self.social_had_error = had_error;
     }
 
     pub fn set_us_liquidity_error(&mut self, had_error: bool) {
@@ -251,6 +313,7 @@ pub struct MonitorState {
     pub heatmap_universe: HeatmapUniverse,
     pub movers_category: String,
     pub watchlist_rows: Vec<WatchlistRow>,
+    pub daily_cache: HashMap<String, DailyChangeCacheEntry>,
     pub treasury_row: Option<WatchlistRow>,
     pub orderbook: Option<OrderBookView>,
     pub orderbook_error: Option<String>,
@@ -260,7 +323,12 @@ pub struct MonitorState {
     pub news_filter: NewsPanelFilter,
     pub news_syncing: bool,
     pub news_error: Option<String>,
+    pub social_posts: Vec<SocialPostItem>,
+    pub social_syncing: bool,
+    pub social_error: Option<String>,
     pub news_thumbs: NewsThumbCache,
+    pub social_media: NewsThumbCache,
+    pub symbol_logos: SymbolLogoCache,
     pub calendar: Vec<MacroCalendarItem>,
     pub calendar_filter: CalendarPanelFilter,
     pub us_liquidity: Option<UsLiquidityView>,
@@ -269,6 +337,8 @@ pub struct MonitorState {
     pub fear_greed_error: Option<String>,
     pub live_tv: LiveTvPlayer,
     pub poll_timers: MonitorPollTimers,
+    #[cfg(test)]
+    pub last_workspace_scroll_y: f32,
 }
 
 impl MonitorState {
@@ -278,6 +348,7 @@ impl MonitorState {
             heatmap_universe: HeatmapUniverse::UsTech,
             movers_category: "ALL".to_string(),
             watchlist_rows: Vec::new(),
+            daily_cache: HashMap::new(),
             treasury_row: None,
             orderbook: None,
             orderbook_error: None,
@@ -287,7 +358,12 @@ impl MonitorState {
             news_filter: NewsPanelFilter::default(),
             news_syncing: false,
             news_error: None,
+            social_posts: Vec::new(),
+            social_syncing: false,
+            social_error: None,
             news_thumbs: NewsThumbCache::new(),
+            social_media: NewsThumbCache::with_prefix("social-media", 64, 6),
+            symbol_logos: SymbolLogoCache::new(),
             calendar: Vec::new(),
             calendar_filter: CalendarPanelFilter::default(),
             us_liquidity: None,
@@ -296,6 +372,8 @@ impl MonitorState {
             fear_greed_error: None,
             live_tv: LiveTvPlayer::new(repaint),
             poll_timers: MonitorPollTimers::default(),
+            #[cfg(test)]
+            last_workspace_scroll_y: 0.0,
         }
     }
 
@@ -309,7 +387,118 @@ impl MonitorState {
         {
             return;
         }
-        self.watchlist_rows = decode_prices_rows(payload);
+        let mut rows = decode_prices_rows(payload);
+        for row in &mut rows {
+            apply_daily_cache_to_row(row, &self.daily_cache);
+        }
+        self.watchlist_rows = rows;
+    }
+
+    pub fn on_daily_change_loaded(
+        &mut self,
+        symbol: &str,
+        baseline_close: Option<f64>,
+        spark_closes: Vec<f64>,
+        ok: bool,
+    ) {
+        let sym = symbol.trim().to_ascii_uppercase();
+        if sym.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        if !ok {
+            let prev = self.daily_cache.get(&sym).cloned();
+            self.daily_cache.insert(
+                sym.clone(),
+                DailyChangeCacheEntry {
+                    baseline_close: prev.as_ref().and_then(|p| p.baseline_close),
+                    spark_closes: prev.map(|p| p.spark_closes).unwrap_or_default(),
+                    fetched_at: now,
+                    ok: false,
+                },
+            );
+        } else {
+            self.daily_cache.insert(
+                sym.clone(),
+                DailyChangeCacheEntry {
+                    baseline_close,
+                    spark_closes,
+                    fetched_at: now,
+                    ok: true,
+                },
+            );
+        }
+
+        while self.daily_cache.len() > DAILY_CACHE_MAX_SYMBOLS {
+            if let Some(oldest_key) = self
+                .daily_cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.fetched_at)
+                .map(|(k, _)| k.clone())
+            {
+                self.daily_cache.remove(&oldest_key);
+            } else {
+                break;
+            }
+        }
+
+        for row in &mut self.watchlist_rows {
+            if row.symbol.eq_ignore_ascii_case(&sym) {
+                apply_daily_cache_to_row(row, &self.daily_cache);
+            }
+        }
+    }
+
+    pub fn clear_daily_cache(&mut self) {
+        self.daily_cache.clear();
+    }
+
+    pub fn collect_daily_change_targets(&self, active_symbol: &str) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut candidates = Vec::new();
+
+        let active = active_symbol.trim().to_ascii_uppercase();
+        if !active.is_empty() && seen.insert(active.clone()) {
+            candidates.push(active);
+        }
+
+        if self.watchlist_rows.is_empty() {
+            for &sym in crate::shell::PRIORITY_SYMBOLS {
+                let clean = sym.trim().to_ascii_uppercase();
+                if !clean.is_empty() && seen.insert(clean.clone()) {
+                    candidates.push(clean);
+                }
+            }
+        } else {
+            for row in self.watchlist_rows.iter().take(40) {
+                let clean = row.symbol.trim().to_ascii_uppercase();
+                if !clean.is_empty() && seen.insert(clean.clone()) {
+                    candidates.push(clean);
+                }
+            }
+        }
+
+        for &sym in MACRO_BENCHMARK_SYMBOLS {
+            let clean = sym.trim().to_ascii_uppercase();
+            if !clean.is_empty() && seen.insert(clean.clone()) {
+                candidates.push(clean);
+            }
+        }
+
+        candidates
+            .into_iter()
+            .filter(|sym| match self.daily_cache.get(sym) {
+                None => true,
+                Some(entry) => {
+                    let ttl = if entry.ok {
+                        DAILY_CACHE_TTL
+                    } else {
+                        DAILY_CACHE_RETRY_TTL
+                    };
+                    entry.fetched_at.elapsed() >= ttl
+                }
+            })
+            .collect()
     }
 
     pub fn on_orderbook_loaded(&mut self, symbol: &str, active_symbol: &str, payload: &Value) {
@@ -349,6 +538,21 @@ impl MonitorState {
         self.news = decode_news_items(payload);
         self.news_error = None;
         self.poll_timers.set_news_error(false);
+    }
+
+    pub fn on_social_posts_loaded(&mut self, payload: &Value) {
+        self.social_syncing = false;
+        match decode_social_posts(payload) {
+            Ok(posts) => {
+                self.social_posts = posts;
+                self.social_error = None;
+                self.poll_timers.set_social_error(false);
+            }
+            Err(err) => {
+                self.social_error = Some(err);
+                self.poll_timers.set_social_error(true);
+            }
+        }
     }
 
     pub fn on_calendar_loaded(&mut self, payload: &Value) {
@@ -412,6 +616,20 @@ impl MonitorState {
             .find(|r| r.symbol.eq_ignore_ascii_case(sym))
         {
             apply_tick_to_row(row, tick);
+            if tick.chg24.is_none()
+                && (row.change_basis.is_none()
+                    || row.change_basis.as_deref() == Some(DAILY_CHANGE_BASIS))
+            {
+                let key = row.symbol.trim().to_ascii_uppercase();
+                if let Some(base) = self.daily_cache.get(&key).and_then(|e| e.baseline_close) {
+                    if let Some(pct) =
+                        orca_core::daily_change::pct_change_from_baseline(row.last, base)
+                    {
+                        row.pct_24h = Some(pct);
+                        row.change_basis = Some(DAILY_CHANGE_BASIS.to_string());
+                    }
+                }
+            }
         }
         if sym.eq_ignore_ascii_case(active_symbol) {
             push_tick_pulse_point(&mut self.tick_pulse, tick.p, Utc::now().timestamp_millis());
@@ -450,8 +668,9 @@ impl MonitorState {
         let mut actions = Vec::new();
         let now_ms = Utc::now().timestamp_millis();
         self.news_thumbs.poll_uploads(ui.ctx());
+        self.symbol_logos.poll_uploads(ui.ctx());
 
-        egui::ScrollArea::vertical()
+        let outer_scroll = egui::ScrollArea::vertical()
             .id_salt("f1_monitor_workspace_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -469,6 +688,7 @@ impl MonitorState {
                         theme,
                         &mut self.watchlist_tab,
                         &self.watchlist_rows,
+                        &self.daily_cache,
                         self.treasury_row.as_ref(),
                         ticks,
                         active_symbol,
@@ -523,9 +743,7 @@ impl MonitorState {
                                 actions.push(MonitorAction::RefreshNews);
                             }
                             NewsPanelAction::OpenArticle(item) => {
-                                if !item.url.trim().is_empty() {
-                                    actions.push(MonitorAction::OpenArticleUrl(item.url));
-                                }
+                                actions.push(MonitorAction::OpenArticle(item));
                             }
                         }
                     }
@@ -549,16 +767,21 @@ impl MonitorState {
                         grid.row2_h,
                     );
 
-                    if let Some(map_act) = render_market_map_panel(
+                    let (map_act, missing_logos) = render_market_map_panel(
                         ui,
                         theme,
                         &mut self.heatmap_universe,
                         &self.watchlist_rows,
                         ticks,
                         active_symbol,
+                        &mut self.symbol_logos,
                         grid.col_widths[2],
                         grid.row2_h,
-                    ) {
+                    );
+                    if !missing_logos.is_empty() {
+                        actions.push(MonitorAction::FetchSymbolLogos(missing_logos));
+                    }
+                    if let Some(map_act) = map_act {
                         match map_act {
                             HeatmapPanelAction::SelectSymbol(sym) => {
                                 actions.push(MonitorAction::SelectSymbol(sym));
@@ -656,6 +879,11 @@ impl MonitorState {
                     );
                 });
             });
+        #[cfg(test)]
+        {
+            self.last_workspace_scroll_y = outer_scroll.state.clamped_offset().y;
+        }
+        let _ = outer_scroll;
 
         actions
     }
@@ -1310,6 +1538,7 @@ mod tests {
         assert!(hidden.prices);
         assert!(!hidden.orderbook);
         assert!(!hidden.news);
+        assert!(!hidden.social);
         assert!(!hidden.calendar);
         assert!(!hidden.us_liquidity);
         assert!(!hidden.fear_greed);
@@ -1317,12 +1546,14 @@ mod tests {
 
         let news_view = timers.due_feeds(t0, ViewId::News, false);
         assert!(news_view.news);
+        assert!(news_view.social);
         assert!(!news_view.orderbook);
 
         let active = timers.due_feeds(t0, ViewId::Monitor, false);
         assert!(active.prices);
         assert!(active.orderbook);
         assert!(active.news);
+        assert!(!active.social);
         assert!(active.calendar);
         assert!(active.us_liquidity);
         assert!(active.fear_greed);
@@ -1345,5 +1576,135 @@ mod tests {
         let after_900s_err =
             timers.due_feeds(t0 + Duration::from_secs(900), ViewId::Monitor, true);
         assert!(after_900s_err.us_liquidity);
+    }
+
+    #[test]
+    fn monitor_chart_and_inner_panels_isolate_mouse_wheel_from_outer_scroll() {
+        let theme = OrcaTheme::default();
+        let repaint: RepaintHook = std::sync::Arc::new(|| {});
+        let mut state = MonitorState::new(repaint);
+        let mut chart_panel = OrcaChartPanel::new("BTCUSDT_PERP", "5", &theme);
+        chart_panel.load_sample_bars();
+        let ticks = HashMap::new();
+        let symbols = vec!["BTCUSDT_PERP".to_string(), "ETHUSDT_PERP".to_string()];
+        let ctx = egui::Context::default();
+        let vp_size = egui::vec2(1280.0, 720.0);
+        let grid = compute_monitor_grid((vp_size.x - 4.0).floor());
+
+        let run_frame = |state: &mut MonitorState,
+                         chart_panel: &mut OrcaChartPanel,
+                         events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp_size)),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default()
+                    .frame(Frame::NONE.fill(theme.bg()))
+                    .show(ui, |ui| {
+                        let _ = state.show(
+                            ui,
+                            &theme,
+                            chart_panel,
+                            &ticks,
+                            &symbols,
+                            "BTCUSDT_PERP",
+                            "5",
+                            true,
+                            false,
+                            0,
+                            Some("SAMPLE"),
+                        );
+                    });
+            })
+            .drop_without_applying_deltas();
+        };
+
+        // Warmup layout pass
+        run_frame(&mut state, &mut chart_panel, vec![]);
+        let initial_spacing = chart_panel.chart().get_time_scale_state().0;
+
+        // 1. Scroll over Monitor Chart -> zooms chart and keeps outer workspace scroll at 0.
+        let chart_pos = Pos2::new(
+            grid.col_widths[0] + grid.gap + (grid.col_widths[1] + grid.col_widths[2]) * 0.45,
+            180.0,
+        );
+        run_frame(&mut state, &mut chart_panel, vec![egui::Event::PointerMoved(chart_pos)]);
+        run_frame(
+            &mut state,
+            &mut chart_panel,
+            vec![
+                egui::Event::PointerMoved(chart_pos),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -180.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                },
+            ],
+        );
+        run_frame(&mut state, &mut chart_panel, vec![egui::Event::PointerMoved(chart_pos)]);
+        assert!(
+            state.last_workspace_scroll_y.abs() < 0.1,
+            "scrolling over Monitor Chart leaked to outer workspace scroll: {}",
+            state.last_workspace_scroll_y
+        );
+        assert_ne!(
+            chart_panel.chart().get_time_scale_state().0,
+            initial_spacing,
+            "expected mouse wheel over Monitor Chart to zoom the chart time scale"
+        );
+
+        // 2. Scroll over inner Watchlist -> does NOT chain to outer workspace scroll.
+        let watchlist_pos = Pos2::new(grid.col_widths[0] * 0.5, 120.0);
+        run_frame(&mut state, &mut chart_panel, vec![egui::Event::PointerMoved(watchlist_pos)]);
+        run_frame(
+            &mut state,
+            &mut chart_panel,
+            vec![
+                egui::Event::PointerMoved(watchlist_pos),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -180.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                },
+            ],
+        );
+        run_frame(&mut state, &mut chart_panel, vec![egui::Event::PointerMoved(watchlist_pos)]);
+        assert!(
+            state.last_workspace_scroll_y.abs() < 0.1,
+            "scrolling over inner Watchlist panel leaked to outer workspace scroll: {}",
+            state.last_workspace_scroll_y
+        );
+
+        // 3. Scroll over non-scrollable Monitor card (Row 2 col 0 LiveTV) -> outer workspace scrolls down.
+        let outer_scroll_pos = Pos2::new(grid.col_widths[0] * 0.5, grid.row1_h + grid.gap + 80.0);
+        run_frame(&mut state, &mut chart_panel, vec![egui::Event::PointerMoved(outer_scroll_pos)]);
+        run_frame(
+            &mut state,
+            &mut chart_panel,
+            vec![
+                egui::Event::PointerMoved(outer_scroll_pos),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -180.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                },
+            ],
+        );
+        run_frame(&mut state, &mut chart_panel, vec![egui::Event::PointerMoved(outer_scroll_pos)]);
+        assert!(
+            state.last_workspace_scroll_y > 1.0,
+            "expected mouse wheel outside chart/inner scroll panels to scroll Monitor workspace, got {}",
+            state.last_workspace_scroll_y
+        );
+
+        state.live_tv.shutdown();
     }
 }

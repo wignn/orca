@@ -140,6 +140,20 @@ pub struct NewsWireItem {
     pub category: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SocialPostItem {
+    pub id: String,
+    pub platform: String,
+    pub author_display_name: String,
+    pub author_username: String,
+    pub text: String,
+    pub url: Option<String>,
+    pub created_at: Option<i64>,
+    pub created_at_raw: Option<String>,
+    pub media_urls: Vec<String>,
+    pub sentiment: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CalendarImpact {
     High,
@@ -944,6 +958,217 @@ fn extract_news_array(payload: &Value) -> Option<Vec<Value>> {
 
 pub fn has_news_items_array(payload: &Value) -> bool {
     extract_news_array(payload).is_some()
+}
+
+pub fn is_valid_x_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("https://x.com/")
+        || lower.starts_with("https://www.x.com/")
+        || lower.starts_with("https://twitter.com/")
+        || lower.starts_with("https://www.twitter.com/")
+}
+
+fn is_x_platform(platform: &str) -> bool {
+    let p = platform.trim();
+    p.is_empty()
+        || p.eq_ignore_ascii_case("x")
+        || p.eq_ignore_ascii_case("twitter")
+        || p.to_ascii_lowercase().contains("twitter")
+}
+
+fn normalize_https_image_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix("//") {
+        Some(format!("https://{rest}"))
+    } else if trimmed
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+    {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+fn push_media_value(val: &Value, out: &mut Vec<String>, depth: u8) {
+    if depth > 2 || out.len() >= 8 {
+        return;
+    }
+    match val {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.starts_with('[') {
+                if let Ok(parsed) = serde_json::from_str::<Vec<Value>>(trimmed) {
+                    for entry in &parsed {
+                        push_media_value(entry, out, depth + 1);
+                    }
+                    return;
+                }
+            }
+            if let Some(url) = normalize_https_image_url(trimmed) {
+                if !out.contains(&url) {
+                    out.push(url);
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for entry in arr {
+                push_media_value(entry, out, depth + 1);
+                if out.len() >= 8 {
+                    break;
+                }
+            }
+        }
+        Value::Object(map) => {
+            for key in [
+                "url",
+                "media_url_https",
+                "media_url",
+                "image_url",
+                "src",
+                "preview_image_url",
+            ] {
+                if let Some(candidate) = map.get(key).and_then(json_str) {
+                    if let Some(url) = normalize_https_image_url(&candidate) {
+                        if !out.contains(&url) {
+                            out.push(url);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_social_media_urls(item: &Value) -> Vec<String> {
+    let mut urls = Vec::new();
+    for key in [
+        "media_urls",
+        "mediaUrls",
+        "media",
+        "images",
+        "attachments",
+        "media_url",
+        "image_url",
+        "image",
+    ] {
+        if let Some(val) = item.get(key) {
+            push_media_value(val, &mut urls, 0);
+            if urls.len() >= 8 {
+                break;
+            }
+        }
+    }
+    urls.truncate(8);
+    urls
+}
+
+pub fn decode_social_posts(payload: &Value) -> Result<Vec<SocialPostItem>, String> {
+    let root = payload
+        .get("data")
+        .filter(|v| v.is_object())
+        .unwrap_or(payload);
+
+    if let Some(err) = root
+        .get("error")
+        .or_else(|| payload.get("error"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Err(err.to_string());
+    }
+
+    let items = root
+        .get("items")
+        .or_else(|| root.get("posts"))
+        .or_else(|| root.get("data"))
+        .or_else(|| payload.get("items"))
+        .and_then(Value::as_array)
+        .or_else(|| payload.as_array())
+        .ok_or_else(|| "Invalid social response".to_string())?;
+
+    let mut out = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        if !item.is_object() {
+            continue;
+        }
+        let platform =
+            json_first_str(item, &["platform", "source"]).unwrap_or_else(|| "x".to_string());
+        if !is_x_platform(&platform) {
+            continue;
+        }
+
+        let id = json_first_str(item, &["event_id", "post_id", "id"])
+            .or_else(|| {
+                item.get("event_id")
+                    .or_else(|| item.get("post_id"))
+                    .or_else(|| item.get("id"))
+                    .and_then(|v| v.as_i64().map(|n| n.to_string()))
+            })
+            .unwrap_or_else(|| format!("social-{idx}"));
+
+        let author_username = json_first_str(item, &["author_username", "author_handle", "handle"])
+            .unwrap_or_default()
+            .trim()
+            .trim_start_matches('@')
+            .to_string();
+        let author_display_name = json_first_str(item, &["author_display_name", "author"])
+            .unwrap_or_else(|| {
+                if !author_username.is_empty() {
+                    author_username.clone()
+                } else {
+                    "X user".to_string()
+                }
+            });
+
+        let text = json_first_str(item, &["text", "content"])
+            .map(|s| decode_html_entities(&s))
+            .unwrap_or_default();
+        let url = json_first_str(item, &["url", "permalink"]).filter(|u| is_valid_x_url(u));
+        let created_at = item
+            .get("created_at")
+            .or_else(|| item.get("posted_at"))
+            .or_else(|| item.get("timestamp"))
+            .and_then(json_timestamp_secs);
+        let created_at_raw = json_first_str(item, &["created_at", "posted_at"]);
+
+        let media_urls = extract_social_media_urls(item);
+
+        let sentiment = json_first_str(item, &["sentiment"]).map(|s| s.to_ascii_uppercase());
+
+        out.push(SocialPostItem {
+            id,
+            platform,
+            author_display_name,
+            author_username,
+            text,
+            url,
+            created_at,
+            created_at_raw,
+            media_urls,
+            sentiment,
+        });
+    }
+
+    out.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    Ok(out)
+}
+
+pub fn social_post_matches_query(post: &SocialPostItem, query: &str) -> bool {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    post.text.to_ascii_lowercase().contains(&q)
+        || post.author_display_name.to_ascii_lowercase().contains(&q)
+        || post.author_username.to_ascii_lowercase().contains(&q)
 }
 
 pub fn decode_news_items(payload: &Value) -> Vec<NewsWireItem> {
@@ -2063,5 +2288,95 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].id, "new-2");
         assert_eq!(items[1].id, "old-1");
+    }
+
+    #[test]
+    fn decode_social_posts_filters_platforms_validates_urls_and_sorts_newest_first() {
+        let payload = json!({
+            "data": {
+                "items": [
+                    {
+                        "event_id": "x-old",
+                        "platform": "twitter",
+                        "author_display_name": "Desk Alpha",
+                        "author_username": "@DeskAlpha",
+                        "text": "Yields &amp; DXY steady ahead of FOMC",
+                        "url": "https://x.com/DeskAlpha/status/111",
+                        "created_at": 1_700_000_000,
+                        "media_urls": ["//pbs.twimg.com/media/abc.jpg", "http://insecure.example/x.png"],
+                        "sentiment": "bullish"
+                    },
+                    {
+                        "post_id": "x-new",
+                        "platform": "x",
+                        "author_username": "WatcherGuru",
+                        "text": "Spot BTC ETF flows surge",
+                        "url": "javascript:alert(1)",
+                        "created_at": 1_700_005_000,
+                        "media_urls": ["https://pbs.twimg.com/media/xyz.png"]
+                    },
+                    {
+                        "id": "x-mid",
+                        "platform": "twitter",
+                        "author_username": "MacroDesk",
+                        "text": "Chart breakdown across formats",
+                        "created_at": 1_700_002_500,
+                        "media_urls": "[{\"media_url_https\": \"https://pbs.twimg.com/media/json_arr.jpg\"}, \"https://pbs.twimg.com/media/dup.png\"]",
+                        "media": [
+                            { "media_url_https": "https://pbs.twimg.com/media/obj.png" },
+                            { "url": "https://pbs.twimg.com/media/dup.png" }
+                        ],
+                        "media_url": "https://pbs.twimg.com/media/single.jpg"
+                    },
+                    {
+                        "id": "ig-1",
+                        "platform": "instagram",
+                        "text": "Should be ignored"
+                    }
+                ]
+            }
+        });
+
+        let posts = decode_social_posts(&payload).expect("valid social payload");
+        assert_eq!(posts.len(), 3);
+        assert_eq!(posts[0].id, "x-new");
+        assert_eq!(posts[0].author_display_name, "WatcherGuru");
+        assert_eq!(posts[0].author_username, "WatcherGuru");
+        assert!(posts[0].url.is_none(), "javascript: URL must be rejected");
+        assert_eq!(
+            posts[0].media_urls,
+            vec!["https://pbs.twimg.com/media/xyz.png".to_string()]
+        );
+
+        assert_eq!(posts[1].id, "x-mid");
+        assert_eq!(
+            posts[1].media_urls,
+            vec![
+                "https://pbs.twimg.com/media/json_arr.jpg".to_string(),
+                "https://pbs.twimg.com/media/dup.png".to_string(),
+                "https://pbs.twimg.com/media/obj.png".to_string(),
+                "https://pbs.twimg.com/media/single.jpg".to_string(),
+            ]
+        );
+
+        assert_eq!(posts[2].id, "x-old");
+        assert_eq!(posts[2].text, "Yields & DXY steady ahead of FOMC");
+        assert_eq!(
+            posts[2].url.as_deref(),
+            Some("https://x.com/DeskAlpha/status/111")
+        );
+        assert_eq!(
+            posts[2].media_urls,
+            vec!["https://pbs.twimg.com/media/abc.jpg".to_string()]
+        );
+        assert_eq!(posts[2].sentiment.as_deref(), Some("BULLISH"));
+        assert!(social_post_matches_query(&posts[2], "deskalpha"));
+        assert!(!social_post_matches_query(&posts[2], "ethereum"));
+
+        let err_payload = json!({ "data": { "error": "upstream rate limit" } });
+        assert_eq!(
+            decode_social_posts(&err_payload).unwrap_err(),
+            "upstream rate limit"
+        );
     }
 }

@@ -62,11 +62,14 @@ pub struct VideoFrame {
     pub rgba: Vec<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LiveTvStatus {
     Idle,
     Resolving,
-    InstallingYtDlp,
+    Provisioning {
+        detail: String,
+        progress: Option<f32>,
+    },
     Playing,
     PausedHidden,
     Unavailable(String),
@@ -99,7 +102,13 @@ fn is_bare_youtube_id(raw: &str) -> bool {
 }
 
 pub fn classify_stream_url(raw: &str) -> Result<StreamUrlKind, String> {
-    let trimmed = raw.trim();
+    let mut trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trimmed = trimmed[1..trimmed.len() - 1].trim();
+    }
     if trimmed.is_empty() {
         return Err("Stream URL cannot be empty".to_string());
     }
@@ -115,15 +124,30 @@ pub fn classify_stream_url(raw: &str) -> Result<StreamUrlKind, String> {
         )));
     }
 
-    let lower = trimmed.to_ascii_lowercase();
-    let rest = if let Some(r) = lower
-        .strip_prefix("https://")
-        .or_else(|| lower.strip_prefix("http://"))
+    let lower_raw = trimmed.to_ascii_lowercase();
+    let normalized = if lower_raw.starts_with("https://") || lower_raw.starts_with("http://") {
+        trimmed.to_string()
+    } else if [
+        "youtube.com/",
+        "www.youtube.com/",
+        "m.youtube.com/",
+        "youtu.be/",
+        "youtube-nocookie.com/",
+        "www.youtube-nocookie.com/",
+    ]
+    .iter()
+    .any(|prefix| lower_raw.starts_with(prefix))
     {
-        r
+        format!("https://{trimmed}")
     } else {
         return Err("Only http:// or https:// stream URLs are supported".to_string());
     };
+
+    let lower = normalized.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .ok_or_else(|| "Only http:// or https:// stream URLs are supported".to_string())?;
 
     let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..auth_end];
@@ -144,7 +168,7 @@ pub fn classify_stream_url(raw: &str) -> Result<StreamUrlKind, String> {
     }
 
     if is_youtube_host(host) {
-        return Ok(StreamUrlKind::YouTube(trimmed.to_string()));
+        return Ok(StreamUrlKind::YouTube(normalized));
     }
 
     let path_and_more = &rest[auth_end..];
@@ -153,7 +177,7 @@ pub fn classify_stream_url(raw: &str) -> Result<StreamUrlKind, String> {
         .next()
         .unwrap_or("");
     if path_only.ends_with(".m3u8") {
-        return Ok(StreamUrlKind::DirectHls(trimmed.to_string()));
+        return Ok(StreamUrlKind::DirectHls(normalized));
     }
 
     Err("Custom URL must be a direct HLS (.m3u8) playlist or YouTube stream".to_string())
@@ -270,6 +294,21 @@ struct BinaryPaths {
     ffplay: Option<PathBuf>,
     mpv: Option<PathBuf>,
     ytdlp: Option<PathBuf>,
+    js_runtime: Option<(String, PathBuf)>,
+}
+
+fn discover_js_runtime() -> Option<(String, PathBuf)> {
+    for (runtime_name, bin_stem) in [
+        ("deno", "deno"),
+        ("bun", "bun"),
+        ("node", "node"),
+        ("quickjs", "qjs"),
+    ] {
+        if let Some(path) = find_binary(bin_stem, runtime_name == "deno") {
+            return Some((runtime_name.to_string(), path));
+        }
+    }
+    None
 }
 
 impl BinaryPaths {
@@ -279,6 +318,7 @@ impl BinaryPaths {
             ffplay: find_binary("ffplay", true),
             mpv: find_binary("mpv", false),
             ytdlp: find_binary("yt-dlp", true),
+            js_runtime: discover_js_runtime(),
         }
     }
 }
@@ -308,12 +348,25 @@ fn binary_in_dir(dir: &Path, file_name: &str, stem: &str) -> Option<PathBuf> {
     None
 }
 
+fn find_binary_in_sidecar_dirs(exe_dir: &Path, file_name: &str, stem: &str) -> Option<PathBuf> {
+    for dir in [
+        exe_dir.to_path_buf(),
+        exe_dir.join("bin"),
+        exe_dir.join("resources").join("bin"),
+    ] {
+        if let Some(found) = binary_in_dir(&dir, file_name, stem) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 fn find_binary(stem: &str, check_sidecar: bool) -> Option<PathBuf> {
     let file_name = exe_file_name(stem);
     if check_sidecar {
         if let Ok(exe_path) = std::env::current_exe() {
             if let Some(dir) = exe_path.parent() {
-                if let Some(found) = binary_in_dir(dir, &file_name, stem) {
+                if let Some(found) = find_binary_in_sidecar_dirs(dir, &file_name, stem) {
                     return Some(found);
                 }
             }
@@ -339,9 +392,15 @@ fn find_binary(stem: &str, check_sidecar: bool) -> Option<PathBuf> {
         PathBuf::from("/usr/local/bin"),
         PathBuf::from("/opt/homebrew/bin"),
     ];
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        fallback_dirs.insert(0, home.join(".cargo/bin"));
-        fallback_dirs.insert(0, home.join(".local/bin"));
+    #[cfg(windows)]
+    fallback_dirs.push(PathBuf::from(r"C:\Program Files\nodejs"));
+    for env_key in ["USERPROFILE", "HOME"] {
+        if let Some(home) = std::env::var_os(env_key).map(PathBuf::from) {
+            fallback_dirs.insert(0, home.join(".deno/bin"));
+            fallback_dirs.insert(0, home.join(".bun/bin"));
+            fallback_dirs.insert(0, home.join(".cargo/bin"));
+            fallback_dirs.insert(0, home.join(".local/bin"));
+        }
     }
     for dir in fallback_dirs {
         if let Some(found) = binary_in_dir(&dir, &file_name, stem) {
@@ -358,6 +417,17 @@ struct ChildHandles {
     audio: Option<Child>,
 }
 
+fn hide_console_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 fn kill_and_reap(child_opt: Option<Child>) {
     if let Some(mut child) = child_opt {
         let _ = child.kill();
@@ -367,67 +437,80 @@ fn kill_and_reap(child_opt: Option<Child>) {
 
 fn spawn_audio_child(binaries: &BinaryPaths, url: &str) -> Option<Child> {
     if let Some(ffplay) = &binaries.ffplay {
-        if let Ok(child) = Command::new(ffplay)
-            .args([
-                "-vn",
-                "-nodisp",
-                "-loglevel",
-                "quiet",
-                "-autoexit",
-                "-reconnect",
-                "1",
-                "-reconnect_streamed",
-                "1",
-                "-reconnect_delay_max",
-                "5",
-                "-rw_timeout",
-                "10000000",
-                url,
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
+        let mut cmd = Command::new(ffplay);
+        cmd.args([
+            "-vn",
+            "-nodisp",
+            "-loglevel",
+            "quiet",
+            "-autoexit",
+            "-reconnect",
+            "1",
+            "-reconnect_streamed",
+            "1",
+            "-reconnect_delay_max",
+            "5",
+            "-rw_timeout",
+            "10000000",
+            url,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        hide_console_window(&mut cmd);
+        if let Ok(child) = cmd.spawn() {
             return Some(child);
         }
     }
     if let Some(mpv) = &binaries.mpv {
-        if let Ok(child) = Command::new(mpv)
-            .args(["--no-video", "--really-quiet", url])
+        let mut cmd = Command::new(mpv);
+        cmd.args(["--no-video", "--really-quiet", url])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
+            .stderr(Stdio::null());
+        hide_console_window(&mut cmd);
+        if let Ok(child) = cmd.spawn() {
             return Some(child);
         }
     }
     None
 }
 
+/// Builds `yt-dlp` CLI arguments, passing `--js-runtimes` when a JS runtime is available.
+pub fn build_ytdlp_args(youtube_url: &str, js_runtime: Option<&(String, PathBuf)>) -> Vec<String> {
+    let mut args = vec!["--no-playlist".to_string(), "--no-warnings".to_string()];
+    if let Some((name, path)) = js_runtime {
+        args.push("--js-runtimes".to_string());
+        args.push(format!("{name}:{}", path.display()));
+    }
+    args.extend([
+        "-g".to_string(),
+        "-f".to_string(),
+        "best[height<=720][protocol^=m3u8]/best[height<=720]/bestvideo[height<=720]/best"
+            .to_string(),
+        "--".to_string(),
+        youtube_url.to_string(),
+    ]);
+    args
+}
+
 fn resolve_youtube_url(
     ytdlp_path: &Path,
     youtube_url: &str,
+    js_runtime: Option<&(String, PathBuf)>,
     handles: &Arc<Mutex<ChildHandles>>,
     stop_flag: &AtomicBool,
 ) -> Result<String, String> {
     if stop_flag.load(Ordering::SeqCst) {
         return Err("Cancelled".to_string());
     }
-    let mut child = Command::new(ytdlp_path)
-        .args([
-            "--no-playlist",
-            "--no-warnings",
-            "-g",
-            "-f",
-            "best[height<=720][protocol^=m3u8]/best[height<=720]/best",
-            "--",
-            youtube_url,
-        ])
+    let mut cmd = Command::new(ytdlp_path);
+    cmd.args(build_ytdlp_args(youtube_url, js_runtime))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    hide_console_window(&mut cmd);
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to start yt-dlp: {e}"))?;
 
@@ -481,6 +564,14 @@ fn resolve_youtube_url(
     Ok(resolved.to_string())
 }
 
+#[derive(Debug, Clone, Default)]
+struct InstalledBinaries {
+    ffmpeg: Option<PathBuf>,
+    ffplay: Option<PathBuf>,
+    ytdlp: Option<PathBuf>,
+    js_runtime: Option<(String, PathBuf)>,
+}
+
 pub struct LiveTvPlayer {
     repaint: RepaintHook,
     binaries: BinaryPaths,
@@ -489,7 +580,7 @@ pub struct LiveTvPlayer {
     custom_url_input: String,
     active_target_url: Option<String>,
     resolved_url: Arc<Mutex<Option<String>>>,
-    installed_ytdlp: Arc<Mutex<Option<PathBuf>>>,
+    installed_binaries: Arc<Mutex<InstalledBinaries>>,
     show_custom_input: bool,
     muted: bool,
     view_active: bool,
@@ -519,6 +610,7 @@ impl LiveTvPlayer {
             ffplay: has_ffmpeg.then(|| PathBuf::from("ffplay")),
             mpv: None,
             ytdlp: has_ytdlp.then(|| PathBuf::from("yt-dlp")),
+            js_runtime: has_ytdlp.then(|| ("deno".to_string(), PathBuf::from("deno"))),
         };
         Self::with_config(repaint, binaries, false)
     }
@@ -532,7 +624,7 @@ impl LiveTvPlayer {
             custom_url_input: String::new(),
             active_target_url: None,
             resolved_url: Arc::new(Mutex::new(None)),
-            installed_ytdlp: Arc::new(Mutex::new(None)),
+            installed_binaries: Arc::new(Mutex::new(InstalledBinaries::default())),
             show_custom_input: false,
             muted: true,
             view_active: true,
@@ -550,6 +642,27 @@ impl LiveTvPlayer {
     #[cfg(test)]
     pub fn status(&self) -> LiveTvStatus {
         lock_or_recover(&self.status).clone()
+    }
+
+    pub fn missing_media_tools(&self) -> (bool, bool) {
+        (self.binaries.ffmpeg.is_none(), self.binaries.ytdlp.is_none())
+    }
+
+    pub fn apply_runtime_paths(
+        &mut self,
+        ffmpeg: Option<PathBuf>,
+        ffplay: Option<PathBuf>,
+        ytdlp: Option<PathBuf>,
+    ) {
+        if let Some(p) = ffmpeg {
+            self.binaries.ffmpeg = Some(p);
+        }
+        if let Some(p) = ffplay {
+            self.binaries.ffplay = Some(p);
+        }
+        if let Some(p) = ytdlp {
+            self.binaries.ytdlp = Some(p);
+        }
     }
 
     pub fn play_preset(&mut self, id: &str) {
@@ -663,33 +776,37 @@ impl LiveTvPlayer {
         };
         self.active_target_url = Some(target_str);
 
-        if self.spawn_enabled
-            && (self.binaries.ffmpeg.is_none()
-                || (matches!(kind, StreamUrlKind::YouTube(_)) && self.binaries.ytdlp.is_none()))
-        {
-            self.binaries = BinaryPaths::discover();
-        }
-
-        if self.binaries.ffmpeg.is_none() {
-            *lock_or_recover(&self.status) = LiveTvStatus::Unavailable(
-                "ffmpeg binary not found (install ffmpeg or bundle next to executable)".to_string(),
-            );
-            (self.repaint)();
-            return;
-        }
-        if matches!(kind, StreamUrlKind::YouTube(_)) && self.binaries.ytdlp.is_none() {
-            *lock_or_recover(&self.status) = LiveTvStatus::Unavailable(
-                "yt-dlp not found on PATH (required for YouTube URLs; direct HLS presets work without it)".to_string(),
-            );
-            (self.repaint)();
-            return;
-        }
-
         if !self.spawn_enabled {
+            if self.binaries.ffmpeg.is_none() {
+                *lock_or_recover(&self.status) = LiveTvStatus::Unavailable(
+                    "ffmpeg binary not found (install ffmpeg or bundle next to executable)".to_string(),
+                );
+                (self.repaint)();
+                return;
+            }
+            if matches!(kind, StreamUrlKind::YouTube(_)) && self.binaries.ytdlp.is_none() {
+                *lock_or_recover(&self.status) = LiveTvStatus::Unavailable(
+                    "yt-dlp not found on PATH (required for YouTube URLs; direct HLS presets work without it)".to_string(),
+                );
+                (self.repaint)();
+                return;
+            }
             *lock_or_recover(&self.status) = LiveTvStatus::Playing;
             (self.repaint)();
             return;
         }
+
+        let is_youtube = matches!(kind, StreamUrlKind::YouTube(_));
+        if self.binaries.ffmpeg.is_none()
+            || self.binaries.ffplay.is_none()
+            || (is_youtube && (self.binaries.ytdlp.is_none() || self.binaries.js_runtime.is_none()))
+        {
+            self.binaries = BinaryPaths::discover();
+        }
+
+        let need_ffmpeg = self.binaries.ffmpeg.is_none();
+        let need_ytdlp = is_youtube && self.binaries.ytdlp.is_none();
+        let need_js_runtime = is_youtube && self.binaries.js_runtime.is_none();
 
         self.stop_flag = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&self.stop_flag);
@@ -697,16 +814,148 @@ impl LiveTvPlayer {
         let latest_frame = Arc::clone(&self.latest_frame);
         let handles = Arc::clone(&self.handles);
         let resolved_slot = Arc::clone(&self.resolved_url);
+        let installed_slot = Arc::clone(&self.installed_binaries);
         let repaint = Arc::clone(&self.repaint);
-        let binaries = self.binaries.clone();
+        let mut binaries = self.binaries.clone();
         let start_muted = self.muted;
 
-        *lock_or_recover(&status) = LiveTvStatus::Resolving;
+        *lock_or_recover(&status) = if need_ffmpeg || need_ytdlp || need_js_runtime {
+            LiveTvStatus::Provisioning {
+                detail: "Preparing bundled media runtime…".to_string(),
+                progress: None,
+            }
+        } else {
+            LiveTvStatus::Resolving
+        };
         repaint();
 
         let worker = std::thread::Builder::new()
             .name("orca-live-tv".to_string())
             .spawn(move || {
+                if need_ffmpeg || need_ytdlp || need_js_runtime {
+                    let paths = match orca_core::paths::AppPaths::resolve() {
+                        Ok(p) => p,
+                        Err(err) => {
+                            if !stop_flag.load(Ordering::SeqCst) {
+                                *lock_or_recover(&status) = LiveTvStatus::Error(err);
+                                repaint();
+                            }
+                            return;
+                        }
+                    };
+                    let rt = match tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        Ok(rt) => rt,
+                        Err(err) => {
+                            if !stop_flag.load(Ordering::SeqCst) {
+                                *lock_or_recover(&status) = LiveTvStatus::Error(format!(
+                                    "Failed starting media installer runtime: {err}"
+                                ));
+                                repaint();
+                            }
+                            return;
+                        }
+                    };
+
+                    if need_ffmpeg {
+                        let res = rt.block_on(orca_core::ffmpeg::ensure_ffmpeg_with_progress(
+                            &paths,
+                            &stop_flag,
+                            |p| {
+                                *lock_or_recover(&status) = LiveTvStatus::Provisioning {
+                                    detail: p.label(),
+                                    progress: p.fraction(),
+                                };
+                                repaint();
+                            },
+                        ));
+                        match res {
+                            Ok(installed) => {
+                                binaries.ffmpeg = Some(installed.ffmpeg.clone());
+                                if installed.ffplay.is_some() {
+                                    binaries.ffplay = installed.ffplay.clone();
+                                }
+                                let mut slot = lock_or_recover(&installed_slot);
+                                slot.ffmpeg = Some(installed.ffmpeg);
+                                if installed.ffplay.is_some() {
+                                    slot.ffplay = installed.ffplay;
+                                }
+                            }
+                            Err(err) => {
+                                if !stop_flag.load(Ordering::SeqCst) {
+                                    *lock_or_recover(&status) = LiveTvStatus::Error(err);
+                                    repaint();
+                                }
+                                return;
+                            }
+                        }
+                    }
+
+                    if need_ytdlp && !stop_flag.load(Ordering::SeqCst) {
+                        let res = rt.block_on(orca_core::ytdlp::ensure_ytdlp_with_progress(
+                            &paths,
+                            &stop_flag,
+                            |p| {
+                                *lock_or_recover(&status) = LiveTvStatus::Provisioning {
+                                    detail: p.label(),
+                                    progress: p.fraction(),
+                                };
+                                repaint();
+                            },
+                        ));
+                        match res {
+                            Ok(path) => {
+                                binaries.ytdlp = Some(path.clone());
+                                lock_or_recover(&installed_slot).ytdlp = Some(path);
+                            }
+                            Err(err) => {
+                                if !stop_flag.load(Ordering::SeqCst) {
+                                    *lock_or_recover(&status) = LiveTvStatus::Error(err);
+                                    repaint();
+                                }
+                                return;
+                            }
+                        }
+                    }
+
+                    if need_js_runtime && !stop_flag.load(Ordering::SeqCst) {
+                        let res = rt.block_on(orca_core::ytdlp::ensure_deno_with_progress(
+                            &paths,
+                            &stop_flag,
+                            |p| {
+                                *lock_or_recover(&status) = LiveTvStatus::Provisioning {
+                                    detail: p.label(),
+                                    progress: p.fraction(),
+                                };
+                                repaint();
+                            },
+                        ));
+                        match res {
+                            Ok(path) => {
+                                let pair = ("deno".to_string(), path);
+                                binaries.js_runtime = Some(pair.clone());
+                                lock_or_recover(&installed_slot).js_runtime = Some(pair);
+                            }
+                            Err(err) => {
+                                if !stop_flag.load(Ordering::SeqCst) {
+                                    *lock_or_recover(&status) = LiveTvStatus::Error(err);
+                                    repaint();
+                                }
+                                return;
+                            }
+                        }
+                    }
+                }
+
+                if stop_flag.load(Ordering::SeqCst) {
+                    return;
+                }
+
+                *lock_or_recover(&status) = LiveTvStatus::Resolving;
+                repaint();
+
                 let Some(ffmpeg_path) = binaries.ffmpeg.as_ref() else {
                     *lock_or_recover(&status) =
                         LiveTvStatus::Unavailable("ffmpeg binary unavailable".to_string());
@@ -723,7 +972,13 @@ impl LiveTvPlayer {
                             repaint();
                             return;
                         };
-                        match resolve_youtube_url(ytdlp_path, &yt_url, &handles, &stop_flag) {
+                        match resolve_youtube_url(
+                            ytdlp_path,
+                            &yt_url,
+                            binaries.js_runtime.as_ref(),
+                            &handles,
+                            &stop_flag,
+                        ) {
                             Ok(u) => u,
                             Err(err) => {
                                 if !stop_flag.load(Ordering::SeqCst) {
@@ -742,13 +997,15 @@ impl LiveTvPlayer {
 
                 *lock_or_recover(&resolved_slot) = Some(stream_url.clone());
 
-                let mut child = match Command::new(ffmpeg_path)
+                let mut ffmpeg_cmd = Command::new(ffmpeg_path);
+                ffmpeg_cmd
                     .args(build_ffmpeg_args(&stream_url))
                     .stdin(Stdio::null())
                     .stdout(Stdio::piped())
-                    .stderr(Stdio::null())
-                    .spawn()
-                {
+                    .stderr(Stdio::null());
+                hide_console_window(&mut ffmpeg_cmd);
+
+                let mut child = match ffmpeg_cmd.spawn() {
                     Ok(c) => c,
                     Err(err) => {
                         *lock_or_recover(&status) =
@@ -822,78 +1079,6 @@ impl LiveTvPlayer {
         }
     }
 
-    pub fn start_ytdlp_install(&mut self) {
-        self.stop_processes_and_join();
-        if !self.spawn_enabled {
-            *lock_or_recover(&self.status) = LiveTvStatus::InstallingYtDlp;
-            (self.repaint)();
-            return;
-        }
-
-        self.stop_flag = Arc::new(AtomicBool::new(false));
-        let stop_flag = Arc::clone(&self.stop_flag);
-        let status = Arc::clone(&self.status);
-        let installed_slot = Arc::clone(&self.installed_ytdlp);
-        let repaint = Arc::clone(&self.repaint);
-
-        *lock_or_recover(&status) = LiveTvStatus::InstallingYtDlp;
-        repaint();
-
-        let worker = std::thread::Builder::new()
-            .name("orca-ytdlp-install".to_string())
-            .spawn(move || {
-                let paths = match orca_core::paths::AppPaths::resolve() {
-                    Ok(p) => p,
-                    Err(err) => {
-                        if !stop_flag.load(Ordering::SeqCst) {
-                            *lock_or_recover(&status) = LiveTvStatus::Error(err);
-                            repaint();
-                        }
-                        return;
-                    }
-                };
-                let rt = match tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    Ok(rt) => rt,
-                    Err(err) => {
-                        if !stop_flag.load(Ordering::SeqCst) {
-                            *lock_or_recover(&status) = LiveTvStatus::Error(format!(
-                                "Failed starting yt-dlp installer runtime: {err}"
-                            ));
-                            repaint();
-                        }
-                        return;
-                    }
-                };
-                match rt.block_on(orca_core::ytdlp::download_official_ytdlp_with_cancel(
-                    &paths, &stop_flag,
-                )) {
-                    Ok(path) => {
-                        *lock_or_recover(&installed_slot) = Some(path);
-                        *lock_or_recover(&status) = LiveTvStatus::Resolving;
-                        repaint();
-                    }
-                    Err(err) => {
-                        if !stop_flag.load(Ordering::SeqCst) {
-                            *lock_or_recover(&status) = LiveTvStatus::Error(err);
-                            repaint();
-                        }
-                    }
-                }
-            });
-
-        match worker {
-            Ok(handle) => self.worker = Some(handle),
-            Err(err) => {
-                *lock_or_recover(&self.status) =
-                    LiveTvStatus::Error(format!("Failed to start yt-dlp installer: {err}"));
-                (self.repaint)();
-            }
-        }
-    }
-
     fn active_label(&self) -> &str {
         if self.active_channel_id == "custom" {
             "CUSTOM STREAM"
@@ -922,14 +1107,13 @@ impl LiveTvPlayer {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, theme: &OrcaTheme, width: f32, height: f32) {
-        let installed_opt = lock_or_recover(&self.installed_ytdlp).take();
-        if let Some(installed_path) = installed_opt {
-            self.binaries.ytdlp = Some(installed_path);
-            if let Some(target) = self.active_target_url.clone() {
-                self.start_stream(&target);
-            } else {
-                *lock_or_recover(&self.status) = LiveTvStatus::Idle;
-            }
+        let installed = {
+            let mut slot = lock_or_recover(&self.installed_binaries);
+            std::mem::take(&mut *slot)
+        };
+        self.apply_runtime_paths(installed.ffmpeg, installed.ffplay, installed.ytdlp);
+        if let Some(js) = installed.js_runtime {
+            self.binaries.js_runtime = Some(js);
         }
 
         if let Some(frame) = lock_or_recover(&self.latest_frame).take() {
@@ -949,14 +1133,15 @@ impl LiveTvPlayer {
         let current_status = lock_or_recover(&self.status).clone();
         let is_playing = matches!(
             current_status,
-            LiveTvStatus::Playing | LiveTvStatus::Resolving | LiveTvStatus::InstallingYtDlp
+            LiveTvStatus::Playing
+                | LiveTvStatus::Resolving
+                | LiveTvStatus::Provisioning { .. }
         );
 
         let mut select_preset: Option<&'static str> = None;
         let mut toggle_play = false;
         let mut toggle_mute = false;
         let mut start_custom = false;
-        let mut install_ytdlp = false;
         let mut open_browser_url: Option<String> = None;
 
         let hdr_h = 24.0;
@@ -1016,7 +1201,7 @@ impl LiveTvPlayer {
         let (badge, badge_color) = match &current_status {
             LiveTvStatus::Playing => ("LIVE", theme.up()),
             LiveTvStatus::Resolving => ("CONN", theme.warn()),
-            LiveTvStatus::InstallingYtDlp => ("SETUP", theme.warn()),
+            LiveTvStatus::Provisioning { .. } => ("SETUP", theme.warn()),
             LiveTvStatus::PausedHidden => ("PAUSED", theme.warn()),
             LiveTvStatus::Unavailable(_) => ("NO BIN", theme.warn()),
             LiveTvStatus::Error(_) => ("ERR", theme.down()),
@@ -1269,10 +1454,9 @@ impl LiveTvPlayer {
                                 "Connecting HLS broadcast stream…",
                                 theme.accent(),
                             ),
-                            LiveTvStatus::InstallingYtDlp => (
-                                "Downloading official yt-dlp helper (SHA-256 verified)…",
-                                theme.accent(),
-                            ),
+                            LiveTvStatus::Provisioning { detail, .. } => {
+                                (detail.as_str(), theme.accent())
+                            }
                             LiveTvStatus::Playing => (
                                 "Buffering initial video frames…",
                                 theme.accent(),
@@ -1290,61 +1474,98 @@ impl LiveTvPlayer {
                             )
                             .wrap(),
                         );
+                        if let LiveTvStatus::Provisioning {
+                            progress: Some(frac),
+                            ..
+                        } = &current_status
+                        {
+                            ui.add_space(4.0);
+                            let bar_w = (inner_w - 40.0).clamp(80.0, 160.0);
+                            let (bar_rect, _) = ui
+                                .allocate_exact_size(egui::vec2(bar_w, 6.0), egui::Sense::hover());
+                            ui.painter()
+                                .rect_filled(bar_rect, CornerRadius::same(2), theme.bar());
+                            let fill_w = (bar_rect.width() * frac.clamp(0.0, 1.0)).max(2.0);
+                            ui.painter().rect_filled(
+                                egui::Rect::from_min_size(
+                                    bar_rect.min,
+                                    egui::vec2(fill_w, bar_rect.height()),
+                                ),
+                                CornerRadius::same(2),
+                                theme.accent(),
+                            );
+                        }
                         ui.add_space(6.0);
-                        let missing_ytdlp = matches!(
-                            &current_status,
-                            LiveTvStatus::Unavailable(m) if m.contains("yt-dlp")
-                        );
-                        if missing_ytdlp {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                let install_btn = egui::Button::new(
-                                    RichText::new("INSTALL YT-DLP")
-                                        .size(9.5)
+                        match &current_status {
+                            LiveTvStatus::Provisioning { .. } => {
+                                let cancel_btn = egui::Button::new(
+                                    RichText::new("■ CANCEL")
+                                        .size(10.0)
                                         .strong()
                                         .monospace()
                                         .color(theme.on_accent()),
                                 )
                                 .fill(theme.accent())
                                 .corner_radius(CornerRadius::same(2));
-                                if ui.add(install_btn).clicked() {
-                                    install_ytdlp = true;
+                                if ui.add(cancel_btn).clicked() {
+                                    toggle_play = true;
                                 }
-                                if let Some(target_url) = &self.active_target_url {
-                                    let open_btn = egui::Button::new(
-                                        RichText::new("OPEN BROWSER")
+                            }
+                            LiveTvStatus::Error(_) => {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let retry_btn = egui::Button::new(
+                                        RichText::new("↻ RETRY")
                                             .size(9.5)
                                             .strong()
                                             .monospace()
-                                            .color(theme.text_2()),
+                                            .color(theme.on_accent()),
                                     )
-                                    .fill(theme.bar())
-                                    .stroke(Stroke::new(1.0, theme.line()))
+                                    .fill(theme.accent())
                                     .corner_radius(CornerRadius::same(2));
-                                    if ui.add(open_btn).clicked() {
-                                        open_browser_url = Some(target_url.clone());
+                                    if ui.add(retry_btn).clicked() {
+                                        toggle_play = true;
                                     }
+                                    if let Some(target_url) = &self.active_target_url {
+                                        if matches!(
+                                            classify_stream_url(target_url),
+                                            Ok(StreamUrlKind::YouTube(_))
+                                        ) {
+                                            let open_btn = egui::Button::new(
+                                                RichText::new("OPEN BROWSER")
+                                                    .size(9.5)
+                                                    .strong()
+                                                    .monospace()
+                                                    .color(theme.text_2()),
+                                            )
+                                            .fill(theme.bar())
+                                            .stroke(Stroke::new(1.0, theme.line()))
+                                            .corner_radius(CornerRadius::same(2));
+                                            if ui.add(open_btn).clicked() {
+                                                open_browser_url = Some(target_url.clone());
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                            _ => {
+                                let action_lbl = if is_playing {
+                                    "■ STOP STREAM"
+                                } else {
+                                    "> LOAD STREAM"
+                                };
+                                let load_btn = egui::Button::new(
+                                    RichText::new(action_lbl)
+                                        .size(10.0)
+                                        .strong()
+                                        .monospace()
+                                        .color(theme.on_accent()),
+                                )
+                                .fill(theme.accent())
+                                .corner_radius(CornerRadius::same(2));
+                                if ui.add(load_btn).clicked() {
+                                    toggle_play = true;
                                 }
-                            });
-                        } else {
-                            let action_lbl = if current_status == LiveTvStatus::InstallingYtDlp {
-                                "■ CANCEL"
-                            } else if is_playing {
-                                "■ STOP STREAM"
-                            } else {
-                                "> LOAD STREAM"
-                            };
-                            let load_btn = egui::Button::new(
-                                RichText::new(action_lbl)
-                                    .size(10.0)
-                                    .strong()
-                                    .monospace()
-                                    .color(theme.on_accent()),
-                            )
-                            .fill(theme.accent())
-                            .corner_radius(CornerRadius::same(2));
-                            if ui.add(load_btn).clicked() {
-                                toggle_play = true;
                             }
                         }
                     });
@@ -1358,9 +1579,6 @@ impl LiveTvPlayer {
             egui::StrokeKind::Inside,
         );
 
-        if install_ytdlp {
-            self.start_ytdlp_install();
-        }
         if let Some(url) = open_browser_url {
             let _ = open::that(url);
         }
@@ -1624,5 +1842,88 @@ mod tests {
                 "badge exceeds panel at w={w}: badge={badge_rect:?}, panel={panel_rect:?}"
             );
         }
+    }
+
+    #[test]
+    fn live_tv_provisioning_ui_renders_progress_without_overlap() {
+        let theme = OrcaTheme::default();
+        let mut player = LiveTvPlayer::with_test_binaries(Arc::new(|| {}), false, false);
+        *lock_or_recover(&player.status) = LiveTvStatus::Provisioning {
+            detail: "Downloading ffmpeg… 45.0/114.0 MB (39%)".to_string(),
+            progress: Some(0.39),
+        };
+
+        for w in [210.0_f32, 265.0] {
+            let ctx = egui::Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(w, 250.0),
+                )),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default()
+                    .frame(Frame::NONE)
+                    .show(ui, |ui| {
+                        player.show(ui, &theme, w, 250.0);
+                    });
+            })
+            .drop_without_applying_deltas();
+
+            let (panel_rect, controls_rect, badge_rect) =
+                player.last_hdr_rects.expect("header rects recorded");
+            assert!(controls_rect.right() < badge_rect.left());
+            assert!(badge_rect.right() <= panel_rect.right() + 0.5);
+        }
+    }
+
+    #[test]
+    fn find_binary_in_sidecar_dirs_discovers_nested_bin_subfolders() {
+        let dir = std::env::temp_dir().join(format!("orca-sidecar-test-{}", uuid::Uuid::new_v4()));
+        let bin_dir = dir.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let file_name = exe_file_name("ffmpeg");
+        let bin_path = bin_dir.join(&file_name);
+        std::fs::write(&bin_path, b"stub").unwrap();
+
+        let found = find_binary_in_sidecar_dirs(&dir, &file_name, "ffmpeg");
+        assert_eq!(found, Some(bin_path));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn classify_stream_url_accepts_schemeless_and_quoted_youtube_urls() {
+        assert_eq!(
+            classify_stream_url("\"https://www.youtube.com/watch?v=uG2S27w0ASU\""),
+            Ok(StreamUrlKind::YouTube(
+                "https://www.youtube.com/watch?v=uG2S27w0ASU".to_string()
+            ))
+        );
+        assert_eq!(
+            classify_stream_url("www.youtube.com/watch?v=uG2S27w0ASU"),
+            Ok(StreamUrlKind::YouTube(
+                "https://www.youtube.com/watch?v=uG2S27w0ASU".to_string()
+            ))
+        );
+        assert_eq!(
+            classify_stream_url("youtu.be/uG2S27w0ASU"),
+            Ok(StreamUrlKind::YouTube(
+                "https://youtu.be/uG2S27w0ASU".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn build_ytdlp_args_includes_js_runtime_when_available() {
+        let rt = ("bun".to_string(), PathBuf::from(r"C:\bin\bun.exe"));
+        let args = build_ytdlp_args("https://www.youtube.com/watch?v=uG2S27w0ASU", Some(&rt));
+        let js_idx = args
+            .iter()
+            .position(|a| a == "--js-runtimes")
+            .expect("expected --js-runtimes flag");
+        assert_eq!(args[js_idx + 1], r"bun:C:\bin\bun.exe");
+        assert!(args.iter().any(|a| a.contains("bestvideo[height<=720]")));
     }
 }

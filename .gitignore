@@ -1,36 +1,33 @@
-# Dependencies
-node_modules/
-.pnp
-.pnp.js
-
-# Build outputs & Tauri target
-dist/
-dist-ssr/
-*.local
+# Rust build & release artifacts
 target/
-src-tauri/target/
-src-tauri/binaries/
+dist-native/
+dist-release/
+release-meta.json
+release-notes.md
 
-# Sidecars & heavy runtime binaries (exceeds GitHub 100MB limit)
-src-tauri/resources/kronos-runtime/
-src-tauri/resources/
-.superpowers/
-.worktrees/
-
-# Python artifacts
-*.pyc
-*.pyo
-*.pyd
-__pycache__/
-python/.venv-sidecar/
-python/build-sidecar/
-python/*.spec
-python/*.egg-info/
-python/**/__pycache__/
-
-# Logs and OS
+# Logs, OS & temporary artifacts
 *.log
-.DS_Store
-Thumbs.db
 *.tmp
 *.bak
+*.local
+.DS_Store
+Thumbs.db
+node_modules/
+
+# AI assistant & agent artifacts
+.claude/
+.codex/
+.cursor/
+.windsurf/
+.gemini/
+.agent/
+.agents/
+.aider*
+.superpowers/
+.worktrees/
+.antislop-pixel/
+graphify-out/
+docs/superpowers/
+CLAUDE.md
+AGENTS.md
+GEMINI.md

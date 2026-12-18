@@ -9,7 +9,7 @@ use crate::paths::AppPaths;
 /// Standard 16-byte SQLite database file header magic.
 pub const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StoredIndicator {
     pub id: String,
     pub symbol: String,
@@ -77,6 +77,20 @@ impl Database {
         }
 
         Self::open_at(&dev_path)
+    }
+
+    /// Directly takes over `pia-terminal.db` for production cutover, creating a one-time
+    /// `.pre-egui.bak` backup of any valid legacy database before running schema migrations.
+    pub fn takeover_legacy_with_backup(paths: &AppPaths) -> Result<Self, String> {
+        paths.ensure_dirs()?;
+        let legacy_path = paths.legacy_db_path();
+        if legacy_path.is_file() {
+            let backup_path = legacy_path.with_extension("db.pre-egui.bak");
+            if !backup_path.exists() {
+                try_clone_valid_legacy(&legacy_path, &backup_path);
+            }
+        }
+        Self::open_at(&legacy_path)
     }
 
     /// Opens or creates a SQLite database at `path` with WAL mode and v1-v5 schema migrations.
@@ -1362,5 +1376,35 @@ mod tests {
         assert!(layouts.iter().any(|l| l.id == "lay-1" && l.is_favorite));
         db.delete_chart_layout("lay-1").expect("delete layout");
         assert!(!db.list_chart_layouts().expect("list after delete").iter().any(|l| l.id == "lay-1"));
+    }
+
+    #[test]
+    fn takeover_legacy_with_backup_creates_backup_once_and_preserves_data() {
+        let dir = TempDirGuard::new("orca-db-takeover");
+        let paths = dir.paths();
+        paths.ensure_dirs().unwrap();
+        let legacy_path = paths.legacy_db_path();
+
+        {
+            let legacy = Database::open_at(&legacy_path).expect("seed legacy db");
+            legacy
+                .set_setting("legacy_pref", r#"{"ok":true}"#)
+                .expect("write setting");
+        }
+
+        let db = Database::takeover_legacy_with_backup(&paths).expect("takeover");
+        let backup_path = legacy_path.with_extension("db.pre-egui.bak");
+        assert!(backup_path.is_file(), "expected backup at {:?}", backup_path);
+        assert_eq!(
+            db.get_setting("legacy_pref").expect("read setting"),
+            Some(r#"{"ok":true}"#.to_string())
+        );
+
+        db.set_setting("after_takeover", "1").expect("write new setting");
+        drop(db);
+
+        let _db2 = Database::takeover_legacy_with_backup(&paths).expect("second takeover");
+        let backup_db = Database::open_at(&backup_path).expect("open backup");
+        assert_eq!(backup_db.get_setting("after_takeover").unwrap(), None);
     }
 }
