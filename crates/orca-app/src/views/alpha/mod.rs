@@ -1,10 +1,13 @@
 pub mod ai_agent;
 #[allow(dead_code)] // Wired into AlphaWorkspaceState in Step 6.
 pub mod alerts;
+pub mod dom;
+pub mod journal;
 #[allow(dead_code)] // Wired into AlphaWorkspaceState in Step 6.
 pub mod paper;
 #[allow(dead_code)] // Wired into AlphaWorkspaceState in Step 6.
 pub mod piascript;
 #[allow(dead_code)] // Wired into AlphaWorkspaceState in Step 6.
 pub mod screener;
+pub mod split;
 pub mod workspace;

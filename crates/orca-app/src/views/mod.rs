@@ -1,5 +1,6 @@
 pub mod alpha;
 pub mod auth_screen;
+pub mod command_palette;
 pub mod detached;
 pub mod global_map;
 pub mod heatmap;
@@ -9,3 +10,4 @@ pub mod news;
 pub mod research;
 pub mod settings;
 pub mod symbol_picker;
+pub mod watchlist_groups;

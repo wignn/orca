@@ -10,6 +10,7 @@ use super::models::{
 use super::{render_monitor_panel, DailyChangeCacheEntry, DAILY_CHANGE_BASIS};
 use crate::shell::{format_price, PRIORITY_SYMBOLS};
 use crate::theme::OrcaTheme;
+use crate::views::watchlist_groups::{WatchlistGroupsState, GROUP_ALL_ID, GROUP_FAVORITES_ID};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WatchlistTab {
@@ -22,6 +23,15 @@ pub enum WatchlistTab {
 pub enum WatchlistPanelAction {
     SelectSymbol(String),
     OpenUniverse,
+    GroupsChanged,
+}
+
+#[derive(Debug, Clone)]
+enum RowContextOp {
+    ToggleFavorite(String),
+    AddToGroup { group_id: String, symbol: String },
+    RemoveFromGroup { group_id: String, symbol: String },
+    MoveInGroup { group_id: String, symbol: String, delta: isize },
 }
 
 /// Normalizes a price series into unit `[0.0, 1.0]` `(x, y)` coordinates for `egui::Painter`.
@@ -231,6 +241,9 @@ fn render_watchlist_row(
     daily_entry: Option<&DailyChangeCacheEntry>,
     tick: Option<&MarketTick>,
     is_selected: bool,
+    is_favorite: bool,
+    groups: Option<&WatchlistGroupsState>,
+    menu_op: &mut Option<RowContextOp>,
 ) -> bool {
     let (base, badge) = split_symbol_label(&row.symbol);
     let last_price = tick
@@ -307,6 +320,9 @@ fn render_watchlist_row(
         ui.set_clip_rect(cols.sym.intersect(clip_base));
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
+            if is_favorite {
+                ui.label(RichText::new("★").size(9.5).color(theme.warn()));
+            }
             ui.label(
                 RichText::new(base)
                     .size(10.5)
@@ -346,7 +362,86 @@ fn render_watchlist_row(
     );
     draw_sparkline_in_rect(ui, spark_rect, &spark_pts, spark_color, theme.muted());
 
-    resp.clicked()
+    let clicked = resp.clicked();
+    if let Some(grp_state) = groups {
+        let sym = row.symbol.clone();
+        let active_gid = grp_state.active_group_id.clone();
+        let custom_gid = grp_state.active_custom_group_id().map(str::to_string);
+        let group_choices: Vec<(String, String)> = grp_state
+            .groups
+            .iter()
+            .map(|g| (g.id.clone(), g.name.clone()))
+            .collect();
+        resp.context_menu(|ui| {
+            let fav_lbl = if is_favorite {
+                "Unpin Favorite"
+            } else {
+                "Pin Favorite"
+            };
+            if ui.button(fav_lbl).clicked() {
+                *menu_op = Some(RowContextOp::ToggleFavorite(sym.clone()));
+                ui.close();
+            }
+            if !group_choices.is_empty() {
+                ui.separator();
+                for (gid, gname) in &group_choices {
+                    if ui.button(format!("Add to {gname}")).clicked() {
+                        *menu_op = Some(RowContextOp::AddToGroup {
+                            group_id: gid.clone(),
+                            symbol: sym.clone(),
+                        });
+                        ui.close();
+                    }
+                }
+            }
+            if let Some(cid) = custom_gid.as_deref() {
+                ui.separator();
+                if ui.button("Move Up").clicked() {
+                    *menu_op = Some(RowContextOp::MoveInGroup {
+                        group_id: cid.to_string(),
+                        symbol: sym.clone(),
+                        delta: -1,
+                    });
+                    ui.close();
+                }
+                if ui.button("Move Down").clicked() {
+                    *menu_op = Some(RowContextOp::MoveInGroup {
+                        group_id: cid.to_string(),
+                        symbol: sym.clone(),
+                        delta: 1,
+                    });
+                    ui.close();
+                }
+                if ui.button("Remove from group").clicked() {
+                    *menu_op = Some(RowContextOp::RemoveFromGroup {
+                        group_id: cid.to_string(),
+                        symbol: sym.clone(),
+                    });
+                    ui.close();
+                }
+            } else if active_gid == GROUP_FAVORITES_ID && is_favorite {
+                ui.separator();
+                if ui.button("Move Favorite Up").clicked() {
+                    *menu_op = Some(RowContextOp::MoveInGroup {
+                        group_id: GROUP_FAVORITES_ID.to_string(),
+                        symbol: sym.clone(),
+                        delta: -1,
+                    });
+                    ui.close();
+                }
+                if ui.button("Move Favorite Down").clicked() {
+                    *menu_op = Some(RowContextOp::MoveInGroup {
+                        group_id: GROUP_FAVORITES_ID.to_string(),
+                        symbol: sym.clone(),
+                        delta: 1,
+                    });
+                    ui.close();
+                }
+            }
+        });
+    }
+
+    clicked
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -354,6 +449,7 @@ pub fn render_watchlist_panel(
     ui: &mut egui::Ui,
     theme: &OrcaTheme,
     tab: &mut WatchlistTab,
+    groups: &mut WatchlistGroupsState,
     rows: &[WatchlistRow],
     daily_cache: &HashMap<String, DailyChangeCacheEntry>,
     treasury_row: Option<&WatchlistRow>,
@@ -363,7 +459,7 @@ pub fn render_watchlist_panel(
     width: f32,
     height: f32,
 ) -> Option<WatchlistPanelAction> {
-    let mut state_bundle = (tab, None::<WatchlistPanelAction>);
+    let mut state_bundle = (tab, groups, active_symbol, None::<WatchlistPanelAction>);
 
     let (hdr_act, body_act) = render_monitor_panel(
         ui,
@@ -375,14 +471,9 @@ pub fn render_watchlist_panel(
         false,
         24.0,
         &mut state_bundle,
-        |ui, (tab, _)| {
+        |ui, (_, _, _, _)| {
             let mut act = None;
-            let title = if **tab == WatchlistTab::Watchlist {
-                "WATCHLIST"
-            } else {
-                "CROSS-ASSET MONITOR"
-            };
-            ui.label(RichText::new(title).size(11.0).strong().color(theme.text()));
+            ui.label(RichText::new("WATCHLIST").size(11.0).strong().color(theme.text()));
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
@@ -421,7 +512,7 @@ pub fn render_watchlist_panel(
             });
             act
         },
-        |ui, (tab, _), body_h| {
+        |ui, (tab, groups, active_sym, _), body_h| {
             let mut body_act = None;
             let body_w = ui.available_width().max(60.0);
 
@@ -478,6 +569,173 @@ pub fn render_watchlist_panel(
 
             match **tab {
                 WatchlistTab::Watchlist => {
+                    // Compact custom watchlist group pill strip
+                    let group_bar_h = 22.0;
+                    let (group_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(body_w, group_bar_h), Sense::hover());
+                    ui.painter()
+                        .rect_filled(group_rect, CornerRadius::ZERO, theme.bar());
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(group_rect.left(), group_rect.bottom()),
+                            Pos2::new(group_rect.right(), group_rect.bottom()),
+                        ],
+                        Stroke::new(1.0, theme.line_2()),
+                    );
+                    let plus_w = 24.0;
+                    let pills_rect = Rect::from_min_max(
+                        Pos2::new(group_rect.left() + 4.0, group_rect.top() + 2.0),
+                        Pos2::new(
+                            (group_rect.right() - plus_w - 4.0).max(group_rect.left() + 30.0),
+                            group_rect.bottom() - 2.0,
+                        ),
+                    );
+                    let mut pills_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt("mon_wl_group_pills")
+                            .max_rect(pills_rect)
+                            .layout(Layout::left_to_right(Align::Center)),
+                    );
+                    pills_ui.set_clip_rect(pills_rect.intersect(ui.clip_rect()));
+                    egui::ScrollArea::horizontal()
+                        .id_salt("mon_wl_groups_hscroll")
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(&mut pills_ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            let mut next_active: Option<String> = None;
+                            let pill_btn = |ui: &mut egui::Ui, lbl: &str, selected: bool| -> bool {
+                                let btn = egui::Button::new(
+                                    RichText::new(lbl)
+                                        .size(9.5)
+                                        .monospace()
+                                        .strong()
+                                        .color(if selected { theme.accent() } else { theme.text_2() }),
+                                )
+                                .fill(if selected { theme.sel() } else { theme.panel() })
+                                .stroke(Stroke::new(
+                                    1.0,
+                                    if selected { theme.accent_dim() } else { theme.line_2() },
+                                ))
+                                .corner_radius(CornerRadius::same(2))
+                                .min_size(egui::vec2(20.0, 16.0));
+                                ui.add(btn).clicked()
+                            };
+                            if pill_btn(ui, "ALL", groups.active_group_id == GROUP_ALL_ID) {
+                                next_active = Some(GROUP_ALL_ID.to_string());
+                            }
+                            if pill_btn(
+                                ui,
+                                &format!("★{}", groups.favorites.len()),
+                                groups.active_group_id == GROUP_FAVORITES_ID,
+                            ) {
+                                next_active = Some(GROUP_FAVORITES_ID.to_string());
+                            }
+                            for g in &groups.groups {
+                                let short: String = if g.name.chars().count() > 11 {
+                                    format!("{}…", g.name.chars().take(10).collect::<String>())
+                                } else {
+                                    g.name.clone()
+                                };
+                                if pill_btn(ui, &short, groups.active_group_id == g.id) {
+                                    next_active = Some(g.id.clone());
+                                }
+                            }
+                            if let Some(id) = next_active {
+                                groups.active_group_id = id;
+                                body_act = Some(WatchlistPanelAction::GroupsChanged);
+                            }
+                        });
+
+                    let plus_rect = Rect::from_min_max(
+                        Pos2::new(
+                            (group_rect.right() - plus_w - 2.0).max(pills_rect.right()),
+                            group_rect.top() + 2.0,
+                        ),
+                        Pos2::new(group_rect.right() - 3.0, group_rect.bottom() - 2.0),
+                    );
+                    let mut plus_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt("mon_wl_group_plus")
+                            .max_rect(plus_rect)
+                            .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+                    );
+                    let plus_resp = plus_ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("+").size(10.5).strong().color(theme.accent()),
+                            )
+                            .fill(theme.panel())
+                            .stroke(Stroke::new(1.0, theme.line_2()))
+                            .corner_radius(CornerRadius::same(2)),
+                        )
+                        .on_hover_text("Manage watchlist groups");
+                    egui::Popup::menu(&plus_resp).show(|ui| {
+                        ui.set_min_width(205.0);
+                        ui.label(
+                            RichText::new("WATCHLIST GROUPS")
+                                .size(9.5)
+                                .strong()
+                                .monospace()
+                                .color(theme.accent()),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.add_sized(
+                                [130.0, 20.0],
+                                egui::TextEdit::singleline(&mut groups.new_group_name)
+                                    .hint_text("Group name")
+                                    .font(egui::FontId::monospace(10.0)),
+                            );
+                            if ui.small_button("CREATE").clicked() {
+                                let name = groups.new_group_name.clone();
+                                match groups.create_group(&name) {
+                                    Ok(_) => {
+                                        groups.new_group_name.clear();
+                                        body_act = Some(WatchlistPanelAction::GroupsChanged);
+                                    }
+                                    Err(err) => groups.group_error = Some(err),
+                                }
+                            }
+                        });
+                        if let Some(err) = &groups.group_error {
+                            ui.label(RichText::new(err).size(9.5).color(theme.down()));
+                        }
+                        if let Some(cid) = groups.active_custom_group_id().map(str::to_string) {
+                            if ui
+                                .button(format!("+ Add {active_sym} to active group"))
+                                .clicked()
+                            {
+                                if groups.add_symbol_to_group(&cid, active_sym) {
+                                    body_act = Some(WatchlistPanelAction::GroupsChanged);
+                                }
+                                ui.close();
+                            }
+                        }
+                        if !groups.groups.is_empty() {
+                            ui.separator();
+                            let mut del_id = None;
+                            for g in &groups.groups {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("{} ({})", g.name, g.symbols.len()))
+                                            .size(10.0)
+                                            .monospace()
+                                            .color(theme.text()),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui.small_button("×").clicked() {
+                                            del_id = Some(g.id.clone());
+                                        }
+                                    });
+                                });
+                            }
+                            if let Some(id) = del_id {
+                                if groups.delete_group(&id) {
+                                    body_act = Some(WatchlistPanelAction::GroupsChanged);
+                                }
+                            }
+                        }
+                    });
+
                     // Sticky table header: SYM | LAST | 24H | SPARK
                     let col_hdr_h = 20.0;
                     let (hdr_rect, _) =
@@ -530,15 +788,27 @@ pub fn render_watchlist_panel(
                             theme.accent_dim(),
                         );
 
-                    let scroll_h = (body_h - tab_h - col_hdr_h).max(40.0);
+                    let mut menu_op: Option<RowContextOp> = None;
+                    let scroll_h = (body_h - tab_h - group_bar_h - col_hdr_h).max(36.0);
                     let scroll_out = egui::ScrollArea::vertical()
                         .id_salt("monitor_watchlist_scroll")
                         .max_height(scroll_h)
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             if !rows.is_empty() {
-                                for row in rows.iter().take(60) {
+                                let filtered = groups.filter_rows(rows);
+                                if filtered.is_empty() {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new("No instruments in this group. Right-click a symbol to add.")
+                                            .size(9.5)
+                                            .monospace()
+                                            .color(theme.muted()),
+                                    );
+                                }
+                                for row in filtered.into_iter().take(80) {
                                     let is_selected = row.symbol.eq_ignore_ascii_case(active_symbol);
+                                    let is_fav = groups.is_favorite(&row.symbol);
                                     let tick = ticks.get(&row.symbol);
                                     let daily_entry =
                                         daily_cache.get(&row.symbol.trim().to_ascii_uppercase());
@@ -549,14 +819,26 @@ pub fn render_watchlist_panel(
                                         daily_entry,
                                         tick,
                                         is_selected,
+                                        is_fav,
+                                        Some(&*groups),
+                                        &mut menu_op,
                                     ) {
                                         body_act = Some(WatchlistPanelAction::SelectSymbol(row.symbol.clone()));
                                     }
                                 }
                             } else {
-                                for &sym in PRIORITY_SYMBOLS {
+                                let owned_syms: Vec<String>;
+                                let syms: Vec<&str> =
+                                    if let Some(custom) = groups.ordered_symbols_for_active() {
+                                        owned_syms = custom.to_vec();
+                                        owned_syms.iter().map(String::as_str).collect()
+                                    } else {
+                                        PRIORITY_SYMBOLS.to_vec()
+                                    };
+                                for sym in syms {
                                     let is_selected = sym.eq_ignore_ascii_case(active_symbol);
-                                    let daily_entry = daily_cache.get(sym);
+                                    let is_fav = groups.is_favorite(sym);
+                                    let daily_entry = daily_cache.get(&sym.to_ascii_uppercase());
                                     if let Some(tick) = ticks.get(sym) {
                                         if let Some(row) = row_from_tick(tick) {
                                             if render_watchlist_row(
@@ -566,6 +848,9 @@ pub fn render_watchlist_panel(
                                                 daily_entry,
                                                 Some(tick),
                                                 is_selected,
+                                                is_fav,
+                                                Some(&*groups),
+                                                &mut menu_op,
                                             ) {
                                                 body_act = Some(WatchlistPanelAction::SelectSymbol(sym.to_string()));
                                             }
@@ -596,6 +881,9 @@ pub fn render_watchlist_panel(
                                         daily_entry,
                                         None,
                                         is_selected,
+                                        is_fav,
+                                        Some(&*groups),
+                                        &mut menu_op,
                                     ) {
                                         body_act = Some(WatchlistPanelAction::SelectSymbol(sym.to_string()));
                                     }
@@ -603,9 +891,32 @@ pub fn render_watchlist_panel(
                             }
                         });
                     crate::shell::consume_scroll_if_hovered(ui, scroll_out.inner_rect);
+                    if let Some(op) = menu_op {
+                        let changed = match op {
+                            RowContextOp::ToggleFavorite(sym) => {
+                                groups.toggle_favorite(&sym);
+                                true
+                            }
+                            RowContextOp::AddToGroup { group_id, symbol } => {
+                                groups.add_symbol_to_group(&group_id, &symbol)
+                            }
+                            RowContextOp::RemoveFromGroup { group_id, symbol } => {
+                                groups.remove_symbol_from_group(&group_id, &symbol)
+                            }
+                            RowContextOp::MoveInGroup {
+                                group_id,
+                                symbol,
+                                delta,
+                            } => groups.move_symbol(&group_id, &symbol, delta),
+                        };
+                        if changed {
+                            body_act = Some(WatchlistPanelAction::GroupsChanged);
+                        }
+                    }
                 }
                 WatchlistTab::CrossAsset => {
-                    let groups = group_cross_assets(rows, 3);
+                    let cross_groups = group_cross_assets(rows, 3);
+                    let mut menu_op: Option<RowContextOp> = None;
                     let scroll_h = (body_h - tab_h).max(40.0);
                     let scroll_out = egui::ScrollArea::vertical()
                         .id_salt("monitor_cross_asset_scroll")
@@ -622,7 +933,7 @@ pub fn render_watchlist_panel(
                                             .color(theme.text_2()),
                                     );
                                 });
-                            if groups.is_empty() && treasury_row.is_none() {
+                            if cross_groups.is_empty() && treasury_row.is_none() {
                                 Frame::NONE
                                     .inner_margin(Margin::same(8))
                                     .show(ui, |ui| {
@@ -636,7 +947,7 @@ pub fn render_watchlist_panel(
                                 return;
                             }
                             let mut has_bonds_group = false;
-                            for group in groups {
+                            for group in cross_groups {
                                 let is_bonds = group.category.eq_ignore_ascii_case("bonds");
                                 if is_bonds {
                                     has_bonds_group = true;
@@ -672,6 +983,7 @@ pub fn render_watchlist_panel(
                                     });
                                 for row in &group.rows {
                                     let is_selected = row.symbol.eq_ignore_ascii_case(active_symbol);
+                                    let is_fav = groups.is_favorite(&row.symbol);
                                     let tick = ticks.get(&row.symbol);
                                     let daily_entry =
                                         daily_cache.get(&row.symbol.trim().to_ascii_uppercase());
@@ -682,6 +994,9 @@ pub fn render_watchlist_panel(
                                         daily_entry,
                                         tick,
                                         is_selected,
+                                        is_fav,
+                                        Some(&*groups),
+                                        &mut menu_op,
                                     ) {
                                         body_act = Some(WatchlistPanelAction::SelectSymbol(row.symbol.clone()));
                                     }
@@ -711,6 +1026,28 @@ pub fn render_watchlist_panel(
                             }
                         });
                     crate::shell::consume_scroll_if_hovered(ui, scroll_out.inner_rect);
+                    if let Some(op) = menu_op {
+                        let changed = match op {
+                            RowContextOp::ToggleFavorite(sym) => {
+                                groups.toggle_favorite(&sym);
+                                true
+                            }
+                            RowContextOp::AddToGroup { group_id, symbol } => {
+                                groups.add_symbol_to_group(&group_id, &symbol)
+                            }
+                            RowContextOp::RemoveFromGroup { group_id, symbol } => {
+                                groups.remove_symbol_from_group(&group_id, &symbol)
+                            }
+                            RowContextOp::MoveInGroup {
+                                group_id,
+                                symbol,
+                                delta,
+                            } => groups.move_symbol(&group_id, &symbol, delta),
+                        };
+                        if changed {
+                            body_act = Some(WatchlistPanelAction::GroupsChanged);
+                        }
+                    }
                 }
             }
             body_act
@@ -1305,6 +1642,7 @@ mod tests {
             },
         );
         let ticks = HashMap::new();
+        let mut groups = WatchlistGroupsState::default();
 
         for w in [210.0_f32, 270.0] {
             let ctx = egui::Context::default();
@@ -1320,6 +1658,7 @@ mod tests {
                             ui,
                             &theme,
                             &mut tab,
+                            &mut groups,
                             &rows,
                             &daily_cache,
                             None,

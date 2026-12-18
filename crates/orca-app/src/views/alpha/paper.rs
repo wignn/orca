@@ -86,6 +86,12 @@ pub struct ClosedPaperTrade {
     pub exit_price: f64,
     pub realized_pnl: f64,
     pub exit_reason: String,
+    #[serde(default)]
+    pub stop_loss: Option<f64>,
+    #[serde(default)]
+    pub take_profit: Option<f64>,
+    #[serde(default)]
+    pub opened_at_ms: i64,
     pub closed_at_ms: i64,
 }
 
@@ -137,9 +143,11 @@ impl Default for PaperTradingState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PaperPanelAction {
     Changed,
+    Opened(String),
+    Closed(ClosedPaperTrade),
     FocusSymbol(String),
 }
 
@@ -671,6 +679,9 @@ impl PaperTradingState {
             exit_price: close_price,
             realized_pnl,
             exit_reason: reason.to_string(),
+            stop_loss: pos.stop_loss,
+            take_profit: pos.take_profit,
+            opened_at_ms: pos.opened_at_ms,
             closed_at_ms: Utc::now().timestamp_millis(),
         };
         self.account.history.push(closed.clone());
@@ -915,10 +926,10 @@ pub fn render_paper_trading_panel(
         if ui.add_enabled(can_trade, buy_btn).clicked() {
             if let (Some(q), Some(px)) = (qty, active_price) {
                 match state.open_market_order(active_symbol, PositionSide::Buy, q, px, sl, tp) {
-                    Ok(_) => {
+                    Ok(pos_id) => {
                         state.last_status =
                             Some(format!("Opened BUY {q} {active_symbol} @ {}", format_price(px)));
-                        action = Some(PaperPanelAction::Changed);
+                        action = Some(PaperPanelAction::Opened(pos_id));
                     }
                     Err(e) => state.last_status = Some(e),
                 }
@@ -937,10 +948,10 @@ pub fn render_paper_trading_panel(
         if ui.add_enabled(can_trade, sell_btn).clicked() {
             if let (Some(q), Some(px)) = (qty, active_price) {
                 match state.open_market_order(active_symbol, PositionSide::Sell, q, px, sl, tp) {
-                    Ok(_) => {
+                    Ok(pos_id) => {
                         state.last_status =
                             Some(format!("Opened SELL {q} {active_symbol} @ {}", format_price(px)));
-                        action = Some(PaperPanelAction::Changed);
+                        action = Some(PaperPanelAction::Opened(pos_id));
                     }
                     Err(e) => state.last_status = Some(e),
                 }
@@ -1019,8 +1030,8 @@ pub fn render_paper_trading_panel(
                 ui.add_space(2.0);
             }
             if let Some((id, px)) = close_req {
-                if state.close_position(&id, px, "MANUAL").is_some() {
-                    action = Some(PaperPanelAction::Changed);
+                if let Some(closed) = state.close_position(&id, px, "MANUAL") {
+                    action = Some(PaperPanelAction::Closed(closed));
                 }
             }
         });

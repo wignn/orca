@@ -5,6 +5,7 @@ use std::time::Duration;
 
 pub mod ai_agent;
 pub mod ai_credentials;
+pub mod alert_delivery;
 pub mod auth;
 pub mod chart_history;
 pub mod daily_change;
@@ -130,6 +131,10 @@ pub enum CoreEvent {
         total: Option<u64>,
     },
     UpdateDownloadFinished(Result<std::path::PathBuf, String>),
+    AlertDeliveryFinished {
+        summary: String,
+        ok: bool,
+    },
     Error(String),
 }
 

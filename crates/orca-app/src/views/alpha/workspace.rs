@@ -8,6 +8,7 @@ use egui_charts::{
 
 use crate::shell::format_price;
 use crate::theme::OrcaTheme;
+use crate::views::alpha::split::{SplitGridMode, SplitSyncConfig, SplitSyncField};
 
 pub(crate) const TOOLBAR_HEIGHT: f32 = 32.0;
 pub(crate) const RANGE_HEIGHT: f32 = 26.0;
@@ -21,14 +22,16 @@ pub(crate) enum SidebarTab {
     AiAgent,
     News,
     Alerts,
+    Dom,
 }
 
 impl SidebarTab {
-    pub(crate) const ALL: [(Self, &'static str); 4] = [
-        (Self::Watchlist, "WATCHLIST"),
-        (Self::AiAgent, "AI AGENT"),
-        (Self::News, "NEWS WIRE"),
-        (Self::Alerts, "ALERTS"),
+    pub(crate) const ALL: [(Self, &'static str); 5] = [
+        (Self::Watchlist, "WL"),
+        (Self::AiAgent, "AI"),
+        (Self::News, "NEWS"),
+        (Self::Alerts, "ALRT"),
+        (Self::Dom, "DOM"),
     ];
 }
 
@@ -37,13 +40,15 @@ pub(crate) enum BottomTab {
     Screener,
     PiaScript,
     Paper,
+    Journal,
 }
 
 impl BottomTab {
-    pub(crate) const ALL: [(Self, &'static str); 3] = [
+    pub(crate) const ALL: [(Self, &'static str); 4] = [
         (Self::Screener, "SCREENER"),
         (Self::PiaScript, "PIASCRIPT"),
         (Self::Paper, "PAPER TRADING"),
+        (Self::Journal, "JOURNAL"),
     ];
 }
 
@@ -73,7 +78,11 @@ pub(crate) enum Action {
     Snapshot,
     Fullscreen,
     ToggleFootprint,
+    ToggleSessionVp,
+    ToggleCvd,
     DetachChart,
+    SetSplitMode(SplitGridMode),
+    ToggleSplitSync(SplitSyncField),
     Range(Range),
     GoToDate,
     Latest,
@@ -135,6 +144,10 @@ pub(crate) struct Toolbar<'a> {
     pub replay: bool,
     pub footprint_active: bool,
     pub footprint_supported: bool,
+    pub show_session_vp: bool,
+    pub show_cvd: bool,
+    pub split_mode: SplitGridMode,
+    pub split_sync: SplitSyncConfig,
 }
 
 pub(crate) fn icon_button(
@@ -550,6 +563,66 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                     {
                         action = Some(Action::DetachChart);
                     }
+                    let layout_label = format!("{} v", view.split_mode.short_label());
+                    let layout_btn = ui
+                        .add(terminal_button(
+                            theme,
+                            &layout_label,
+                            view.split_mode != SplitGridMode::Single,
+                        ))
+                        .on_hover_text("Multi-chart split layout and sync controls");
+                    egui::Popup::menu(&layout_btn).show(|ui| {
+                        ui.set_min_width(178.0);
+                        ui.label(
+                            RichText::new("SPLIT LAYOUT")
+                                .size(10.0)
+                                .strong()
+                                .monospace()
+                                .color(theme.muted()),
+                        );
+                        for mode in SplitGridMode::ALL {
+                            if ui
+                                .selectable_label(view.split_mode == mode, mode.menu_label())
+                                .clicked()
+                            {
+                                action = Some(Action::SetSplitMode(mode));
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        ui.label(
+                            RichText::new("PANE SYNC")
+                                .size(10.0)
+                                .strong()
+                                .monospace()
+                                .color(theme.muted()),
+                        );
+                        for (field, label, active) in [
+                            (
+                                SplitSyncField::Symbol,
+                                "Sync Symbol",
+                                view.split_sync.sync_symbol,
+                            ),
+                            (
+                                SplitSyncField::Crosshair,
+                                "Sync Crosshair",
+                                view.split_sync.sync_crosshair,
+                            ),
+                            (
+                                SplitSyncField::TimeRange,
+                                "Sync Time Range",
+                                view.split_sync.sync_time_range,
+                            ),
+                        ] {
+                            let mark = if active { "[x]" } else { "[ ]" };
+                            if ui
+                                .selectable_label(active, format!("{mark} {label}"))
+                                .clicked()
+                            {
+                                action = Some(Action::ToggleSplitSync(field));
+                            }
+                        }
+                    });
                     let fp_hint = if view.footprint_supported {
                         "Toggle Footprint orderflow cluster view"
                     } else {
@@ -562,6 +635,47 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                     {
                         action = Some(Action::ToggleFootprint);
                     }
+                    let flow_active = view.show_session_vp || view.show_cvd;
+                    let flow_btn = ui
+                        .add(terminal_button(theme, "FLOW v", flow_active))
+                        .on_hover_text("Orderflow overlays: Session Volume Profile & CVD");
+                    egui::Popup::menu(&flow_btn).show(|ui| {
+                        ui.set_min_width(248.0);
+                        ui.label(
+                            RichText::new("ORDERFLOW OVERLAYS")
+                                .size(10.0)
+                                .strong()
+                                .monospace()
+                                .color(theme.muted()),
+                        );
+                        let vp_mark = if view.show_session_vp { "[x]" } else { "[ ]" };
+                        if ui
+                            .selectable_label(
+                                view.show_session_vp,
+                                format!("{vp_mark} Session Volume Profile (POC/VAH/VAL)"),
+                            )
+                            .clicked()
+                        {
+                            action = Some(Action::ToggleSessionVp);
+                            ui.close();
+                        }
+                        let cvd_mark = if view.show_cvd { "[x]" } else { "[ ]" };
+                        if ui
+                            .selectable_label(
+                                view.show_cvd,
+                                format!("{cvd_mark} Cumulative Volume Delta (CVD)"),
+                            )
+                            .clicked()
+                        {
+                            action = Some(Action::ToggleCvd);
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("Open DOM Ladder").clicked() {
+                            action = Some(Action::ToggleSidebar(SidebarTab::Dom));
+                            ui.close();
+                        }
+                    });
                     if ui
                         .add(terminal_button(theme, "SAVE", false))
                         .on_hover_text("Save chart drawings and indicators locally")
@@ -701,6 +815,11 @@ pub(crate) fn tools_rail(
                 icons::ALERTS,
                 "Price Alerts (Right Sidebar)",
                 SidebarTab::Alerts,
+            ),
+            (
+                icons::CHART_BARS,
+                "DOM Ladder & Order Flow (Right Sidebar)",
+                SidebarTab::Dom,
             ),
         ] {
             let resp = icon_button(

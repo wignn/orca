@@ -8,6 +8,7 @@ use orca_core::{
     ai_agent::{
         provider_endpoint, remote_http_origin, AgentProtocol, AiAgentConfig, AI_PROVIDER_PRESETS,
     },
+    alert_delivery::AlertDeliveryConfig,
     discord_rpc::DiscordRpcStatus,
     news_reader::DetectedLocale,
     AuthProfile,
@@ -233,6 +234,9 @@ pub struct SettingsViewState {
     pub discord_prefs: DiscordRpcPrefs,
     pub discord_status: Option<DiscordRpcStatus>,
     pub refreshing_discord: bool,
+    pub alert_delivery: AlertDeliveryConfig,
+    pub testing_alert_delivery: bool,
+    pub alert_test_status: Option<(String, bool)>,
     pub updater: UpdaterUiState,
 }
 
@@ -255,6 +259,9 @@ impl Default for SettingsViewState {
             discord_prefs: DiscordRpcPrefs::default(),
             discord_status: None,
             refreshing_discord: false,
+            alert_delivery: AlertDeliveryConfig::default(),
+            testing_alert_delivery: false,
+            alert_test_status: None,
             updater: UpdaterUiState::default(),
         }
     }
@@ -293,6 +300,8 @@ pub enum SettingsAction {
     NewsLocaleChanged,
     DiscordPrefsChanged,
     RefreshDiscordRpc,
+    AlertDeliveryChanged,
+    TestAlertDelivery,
     CheckForUpdates,
     DownloadUpdate,
     OpenDownloadedInstaller,
@@ -1697,6 +1706,188 @@ fn render_column_two(
                         .color(theme.text_2()),
                 );
             }
+        },
+    );
+
+    // 08 ALERT DELIVERY & WEBHOOKS
+    let ad_badge = if state.alert_delivery.has_remote_channels() {
+        ("WEBHOOK READY", theme.up())
+    } else if state.alert_delivery.desktop_toast || state.alert_delivery.audio_chime {
+        ("LOCAL ON", theme.accent())
+    } else {
+        ("MUTED", theme.muted())
+    };
+    panel_card(
+        ui,
+        theme,
+        "08",
+        "ALERT DELIVERY & WEBHOOKS",
+        Some(ad_badge),
+        false,
+        |ui| {
+            matrix_row(
+                ui,
+                theme,
+                "Desktop Toast Alerts",
+                "Show native OS notification when a price alert fires",
+                false,
+                |ui| {
+                    let lbl = if state.alert_delivery.desktop_toast {
+                        "ON"
+                    } else {
+                        "OFF"
+                    };
+                    if ui
+                        .add(kbtn_toggle(theme, lbl, state.alert_delivery.desktop_toast))
+                        .clicked()
+                    {
+                        state.alert_delivery.desktop_toast = !state.alert_delivery.desktop_toast;
+                        actions.push(SettingsAction::AlertDeliveryChanged);
+                    }
+                },
+            );
+
+            matrix_row(
+                ui,
+                theme,
+                "Alert Sound Chime",
+                "Play crisp two-tone chime on alert triggers",
+                false,
+                |ui| {
+                    let lbl = if state.alert_delivery.audio_chime {
+                        "ON"
+                    } else {
+                        "OFF"
+                    };
+                    if ui
+                        .add(kbtn_toggle(theme, lbl, state.alert_delivery.audio_chime))
+                        .clicked()
+                    {
+                        state.alert_delivery.audio_chime = !state.alert_delivery.audio_chime;
+                        actions.push(SettingsAction::AlertDeliveryChanged);
+                    }
+                },
+            );
+
+            matrix_row(
+                ui,
+                theme,
+                "Background Alert Watcher",
+                "Keep active price alerts monitored across all workspace tabs",
+                false,
+                |ui| {
+                    let lbl = if state.alert_delivery.background_keep_alive {
+                        "ON"
+                    } else {
+                        "OFF"
+                    };
+                    if ui
+                        .add(kbtn_toggle(
+                            theme,
+                            lbl,
+                            state.alert_delivery.background_keep_alive,
+                        ))
+                        .clicked()
+                    {
+                        state.alert_delivery.background_keep_alive =
+                            !state.alert_delivery.background_keep_alive;
+                        actions.push(SettingsAction::AlertDeliveryChanged);
+                    }
+                },
+            );
+
+            matrix_row(
+                ui,
+                theme,
+                "Discord Webhook URL",
+                "Optional HTTPS webhook for alert embeds",
+                false,
+                |ui| {
+                    let w = ui.available_width().clamp(90.0, 185.0);
+                    if ui
+                        .add(
+                            TextEdit::singleline(&mut state.alert_delivery.discord_webhook_url)
+                                .desired_width(w)
+                                .hint_text("https://discord.com/api/webhooks/...")
+                                .font(egui::FontId::monospace(10.0)),
+                        )
+                        .changed()
+                    {
+                        state.alert_test_status = None;
+                        actions.push(SettingsAction::AlertDeliveryChanged);
+                    }
+                },
+            );
+
+            matrix_row(
+                ui,
+                theme,
+                "Telegram Bot Token",
+                "Format: <bot_id>:<secret>",
+                false,
+                |ui| {
+                    let w = ui.available_width().clamp(90.0, 185.0);
+                    if ui
+                        .add(
+                            TextEdit::singleline(&mut state.alert_delivery.telegram_bot_token)
+                                .password(true)
+                                .desired_width(w)
+                                .hint_text("123456789:ABC...")
+                                .font(egui::FontId::monospace(10.0)),
+                        )
+                        .changed()
+                    {
+                        state.alert_test_status = None;
+                        actions.push(SettingsAction::AlertDeliveryChanged);
+                    }
+                },
+            );
+
+            matrix_row(
+                ui,
+                theme,
+                "Telegram Chat ID",
+                "Target user, group, or channel chat ID",
+                false,
+                |ui| {
+                    let w = ui.available_width().clamp(90.0, 185.0);
+                    if ui
+                        .add(
+                            TextEdit::singleline(&mut state.alert_delivery.telegram_chat_id)
+                                .desired_width(w)
+                                .hint_text("-100123456789")
+                                .font(egui::FontId::monospace(10.0)),
+                        )
+                        .changed()
+                    {
+                        state.alert_test_status = None;
+                        actions.push(SettingsAction::AlertDeliveryChanged);
+                    }
+                },
+            );
+
+            let test_subtitle = state
+                .alert_test_status
+                .as_ref()
+                .map(|(msg, _)| msg.clone())
+                .unwrap_or_else(|| {
+                    "Send a test alert across enabled local and webhook channels".to_string()
+                });
+            matrix_row(ui, theme, "Channel Diagnostics", &test_subtitle, true, |ui| {
+                let lbl = if state.testing_alert_delivery {
+                    "SENDING…"
+                } else {
+                    "TEST ALERT"
+                };
+                if ui
+                    .add_enabled(!state.testing_alert_delivery, kbtn(theme, lbl))
+                    .clicked()
+                {
+                    state.testing_alert_delivery = true;
+                    state.alert_test_status = None;
+                    actions.push(SettingsAction::TestAlertDelivery);
+                }
+            });
         },
     );
 }

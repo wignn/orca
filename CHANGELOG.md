@@ -4,6 +4,16 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.2.0] - 2026-12-18
+
+### Added
+
+- Alert Engine Pro with native desktop toast notifications, pure-Rust WAV chime audio, Discord webhook and Telegram Bot delivery, `%` move alerts, recurring cooldown rules, in-app toast stack, and Settings Card `08 ALERT DELIVERY & WEBHOOKS`.
+- Custom Watchlist Groups & Favorites (`All`, `Favorites`, and SQLite-persisted custom groups shared across F1 Monitor and F2 Alpha) alongside the Universal Command Palette (`Ctrl+Shift+P` / TopBar `CMD`) and expanded multi-word commands.
+- Trading Journal & Performance Analytics (`BottomTab::Journal`) with win rate, profit factor, max drawdown, R-multiple, equity curve, entry/exit chart PNG snapshots, CSV/Markdown export, and AI Trade Review handoff.
+- Multi-Chart Split Layout in F2 Alpha supporting `1x1`, `2x1`, `1x2`, and `2x2` grids with optional symbol, crosshair, and visible time-range synchronization.
+- Interactive DOM Ladder (`SidebarTab::Dom`) and Order Flow overlays (`FLOW` menu: Session Volume Profile `POC`/`VAH`/`VAL` and Cumulative Volume Delta `CVD` sub-pane) with auto-bracket paper execution.
+
 ## [3.1.0] - 2026-12-18
 
 ### Added

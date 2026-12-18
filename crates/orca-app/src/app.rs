@@ -14,6 +14,7 @@ use orca_core::{
         AgentTurnContext, AiChartCommand, BarSnapshot,
     },
     ai_credentials,
+    alert_delivery::{deliver_alert, AlertDeliveryConfig, AlertNotificationPayload},
     auth::{self, AuthProfile},
     discord_rpc::DiscordPresenceUpdate,
     market_ipc::MarketTick,
@@ -26,7 +27,13 @@ use orca_core::{
 };
 
 use crate::charts::{
-    datafeed::OrcaDatafeed, replay::ReplayController, OrcaChartPanel, AI_DRAWING_GROUP,
+    datafeed::OrcaDatafeed,
+    orderflow::{
+        build_cvd_indicator, build_session_vp_price_lines, compute_cvd_series,
+        compute_session_volume_profile,
+    },
+    replay::ReplayController,
+    OrcaChartPanel, AI_DRAWING_GROUP,
 };
 use crate::shell::{
     command_bar_id, handle_frameless_window_chrome, paint_frameless_window_border,
@@ -41,7 +48,9 @@ use crate::views::alpha::{
         compute_committee_risk_assessment, evaluate_sentinel_confluence, render_ai_agent_panel,
         AiAgentPanelAction, AiAgentPanelState,
     },
-    alerts::{render_alerts_panel, AlertsPanelAction, AlertsState, TriggeredAlert},
+    alerts::{render_alerts_panel, AlertDirection, AlertsPanelAction, AlertsState, TriggeredAlert},
+    dom::{render_dom_ladder_panel, DomLadderState, DomPanelAction},
+    journal::{render_journal_panel, JournalPanelAction, TradeJournalState},
     paper::{
         render_import_export_modal, render_paper_trading_panel, PaperPanelAction, PaperTradingState,
     },
@@ -50,12 +59,19 @@ use crate::views::alpha::{
         PiaScriptPanelAction, PiaScriptPanelState,
     },
     screener::{render_screener_panel, ScreenerFilter},
+    split::{
+        render_split_grid, AlphaSplitState, SplitGridMode, SplitLayoutPrefs, SplitPaneAction,
+        SplitSyncField,
+    },
     workspace::{self, Action as AlphaAction, BottomTab, Range as AlphaRange, SidebarTab},
 };
 use crate::views::auth_screen::{
     decode_circular_avatar, load_login_bg_texture, paint_login_wallpaper, render_account_modal,
     render_help_modal, render_login_window, render_startup_update_screen, AuthScreenAction,
     StartupUpdateAction,
+};
+use crate::views::command_palette::{
+    render_command_palette, CommandPaletteAction, CommandPaletteState,
 };
 use crate::views::detached::{
     render_detached_chart_windows, DetachedChartAction, DetachedChartWindow, MAX_DETACHED_CHARTS,
@@ -79,6 +95,7 @@ use crate::views::settings::{
     AI_AGENT_CONFIG_KEY, AUDIO_CONFIG_KEY, DISCORD_RPC_KEY, NEWS_LOCALE_KEY,
 };
 use crate::views::symbol_picker::build_instruments;
+use crate::views::watchlist_groups::{WatchlistGroupsState, GROUP_ALL_ID, GROUP_FAVORITES_ID};
 use egui_charts::model::Instrument;
 use egui_charts::ui::top_toolbar::components::{SymbolSearchConfig, SymbolSearchDialog};
 use egui_charts::widget::SeriesId;
@@ -97,6 +114,15 @@ const MAX_RECENT_SYMBOLS: usize = 8;
 const MAX_CONCURRENT_DAILY_CHANGE: usize = 4;
 const MAX_DAILY_CHANGE_QUEUE: usize = 80;
 const STARTUP_UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(4);
+
+#[derive(Debug, Clone)]
+struct AlertToastBanner {
+    id: String,
+    symbol: String,
+    title: String,
+    detail: String,
+    expires_at: Instant,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StartupUpdateGate {
@@ -156,6 +182,7 @@ pub struct OrcaApp {
     show_help_modal: bool,
     show_auth_modal: bool,
     symbol_search: SymbolSearchDialog,
+    command_palette: CommandPaletteState,
     symbol_instruments: Vec<Instrument>,
     window_login_mode: Option<bool>,
     startup_update_gate: StartupUpdateGate,
@@ -167,7 +194,15 @@ pub struct OrcaApp {
     pub chart_panel: OrcaChartPanel,
     pub monitor: MonitorState,
     alpha_alerts: AlertsState,
+    alert_toasts: VecDeque<AlertToastBanner>,
     alpha_paper: PaperTradingState,
+    alpha_journal: TradeJournalState,
+    alpha_split: AlphaSplitState,
+    alpha_split_target_slot: Option<usize>,
+    alpha_dom: DomLadderState,
+    alpha_show_session_vp: bool,
+    alpha_show_cvd: bool,
+    alpha_cvd_series: Option<SeriesId>,
     alpha_piascript: PiaScriptPanelState,
     alpha_ai: AiAgentPanelState,
     alpha_screener: ScreenerFilter,
@@ -273,11 +308,14 @@ impl OrcaApp {
             "{initial_symbol} ({initial_tf}) · {} bars [SAMPLE]",
             chart_panel.bars().len()
         );
-        let monitor = MonitorState::new(Arc::clone(&repaint));
-        let alpha_alerts = AlertsState {
+        let mut monitor = MonitorState::new(Arc::clone(&repaint));
+        monitor.watchlist_groups = WatchlistGroupsState::load_from_db(core.db());
+        let mut alpha_alerts = AlertsState {
             alerts: core.db().list_alerts().unwrap_or_default(),
             ..AlertsState::default()
         };
+        alpha_alerts.load_meta_from_db(core.db());
+        let alert_delivery = AlertDeliveryConfig::load_from_db(core.db());
         let alpha_paper = core
             .db()
             .load_paper_account("default")
@@ -285,6 +323,9 @@ impl OrcaApp {
             .flatten()
             .and_then(|raw| PaperTradingState::from_json(&raw).ok())
             .unwrap_or_default();
+        let alpha_journal = TradeJournalState::load_from_db(core.db());
+        let split_prefs = SplitLayoutPrefs::load_from_db(core.db());
+        let alpha_split = AlphaSplitState::from_prefs(split_prefs, &initial_symbol, &theme, None);
 
         let raw_ai = core.db().get_setting(AI_AGENT_CONFIG_KEY).ok().flatten();
         let (ai_config, credential_error) = load_config_with_keyring(raw_ai.as_deref());
@@ -316,6 +357,7 @@ impl OrcaApp {
             audio,
             news_locale,
             discord_prefs,
+            alert_delivery,
             ..SettingsViewState::default()
         };
 
@@ -363,6 +405,7 @@ impl OrcaApp {
             show_help_modal: false,
             show_auth_modal: false,
             symbol_search,
+            command_palette: CommandPaletteState::default(),
             symbol_instruments,
             window_login_mode: None,
             startup_update_gate: StartupUpdateGate::Done,
@@ -374,7 +417,15 @@ impl OrcaApp {
             chart_panel,
             monitor,
             alpha_alerts,
+            alert_toasts: VecDeque::new(),
             alpha_paper,
+            alpha_journal,
+            alpha_split,
+            alpha_split_target_slot: None,
+            alpha_dom: DomLadderState::default(),
+            alpha_show_session_vp: false,
+            alpha_show_cvd: false,
+            alpha_cvd_series: None,
             alpha_piascript: PiaScriptPanelState::default(),
             alpha_ai: AiAgentPanelState::default(),
             alpha_screener: ScreenerFilter::default(),
@@ -776,6 +827,9 @@ impl OrcaApp {
                             }
                         }
                     }
+                    let _ = self
+                        .alpha_split
+                        .apply_candles(&symbol, &timeframe, &bars, &source);
                     self.push_log(
                         "INFO",
                         format!(
@@ -1181,6 +1235,14 @@ impl OrcaApp {
                         }
                     }
                 }
+                CoreEvent::AlertDeliveryFinished { summary, ok } => {
+                    self.settings_state.testing_alert_delivery = false;
+                    self.settings_state.alert_test_status = Some((summary.clone(), ok));
+                    self.push_log(
+                        if ok { "INFO" } else { "WARN" },
+                        format!("Alert delivery: {summary}"),
+                    );
+                }
             }
         }
 
@@ -1215,6 +1277,7 @@ impl OrcaApp {
                 }
                 let tick_sym = tick.s.trim();
                 if !tick_sym.is_empty() {
+                    self.alpha_split.apply_tick(&tick);
                     for win in &mut self.detached_charts {
                         if win.symbol.eq_ignore_ascii_case(tick_sym) {
                             win.last_price = Some(tick.p);
@@ -1246,6 +1309,7 @@ impl OrcaApp {
                         self.chart_panel.apply_tick(&tick);
                     }
                     if !tick_sym.is_empty() {
+                        self.alpha_split.apply_tick(&tick);
                         for win in &mut self.detached_charts {
                             if win.symbol.eq_ignore_ascii_case(tick_sym) {
                                 win.last_price = Some(tick.p);
@@ -1264,18 +1328,21 @@ impl OrcaApp {
         if had_new_ticks && !self.ticks.is_empty() {
             let closed = self.alpha_paper.update_marks(&self.ticks);
             if !closed.is_empty() {
+                for trade in &closed {
+                    self.alpha_journal
+                        .record_closed_trade(trade, &self.active_tf, None);
+                    self.push_log(
+                        "INFO",
+                        format!(
+                            "Paper position {} closed at {} ({})",
+                            trade.symbol,
+                            crate::shell::format_price(trade.exit_price),
+                            trade.exit_reason
+                        ),
+                    );
+                }
                 self.save_paper_account();
-            }
-            for trade in &closed {
-                self.push_log(
-                    "INFO",
-                    format!(
-                        "Paper position {} closed at {} ({})",
-                        trade.symbol,
-                        crate::shell::format_price(trade.exit_price),
-                        trade.exit_reason
-                    ),
-                );
+                self.save_trade_journal();
             }
             let now_ms = Utc::now().timestamp_millis();
             let triggered = self.alpha_alerts.evaluate_ticks(&self.ticks, now_ms);
@@ -1283,6 +1350,7 @@ impl OrcaApp {
                 self.persist_triggered_alert(alert);
             }
             if !triggered.is_empty() {
+                let _ = self.alpha_alerts.save_meta_to_db(self.core.db());
                 self.alpha_alerts.alerts = self
                     .core
                     .db()
@@ -1295,23 +1363,123 @@ impl OrcaApp {
         }
     }
 
+    fn push_alert_toast(&mut self, symbol: &str, title: String, detail: String) {
+        self.alert_toasts.push_front(AlertToastBanner {
+            id: uuid::Uuid::new_v4().to_string(),
+            symbol: symbol.to_string(),
+            title,
+            detail,
+            expires_at: Instant::now() + Duration::from_secs(10),
+        });
+        while self.alert_toasts.len() > 4 {
+            self.alert_toasts.pop_back();
+        }
+    }
+
     fn persist_triggered_alert(&mut self, triggered: &TriggeredAlert) {
-        if let Err(err) = self
+        if triggered.recurring {
+            if let Some(existing) = self
+                .alpha_alerts
+                .alerts
+                .iter()
+                .find(|a| a.id == triggered.id)
+                .cloned()
+            {
+                if let Err(err) = self.core.db().upsert_alert(&existing) {
+                    self.push_log("WARN", format!("Failed to persist recurring alert: {err}"));
+                }
+            }
+        } else if let Err(err) = self
             .core
             .db()
             .mark_alert_triggered(&triggered.id, Utc::now().timestamp_millis())
         {
             self.push_log("WARN", format!("Failed to persist triggered alert: {err}"));
         }
-        self.push_log(
-            "WARN",
-            format!(
-                "PRICE ALERT {} {} @ {}",
-                triggered.symbol,
-                triggered.direction.as_str().to_ascii_uppercase(),
-                crate::shell::format_price(triggered.triggered_price)
-            ),
+
+        let dir_lbl = triggered.direction.short_label();
+        let price_str = crate::shell::format_price(triggered.triggered_price);
+        let log_msg = format!(
+            "PRICE ALERT {} {} {} @ {}",
+            triggered.symbol, dir_lbl, triggered.target_desc, price_str
         );
+        self.push_log("WARN", &log_msg);
+
+        let title = format!("ALERT · {} {dir_lbl}", triggered.symbol);
+        let detail = match &triggered.note {
+            Some(note) if !note.trim().is_empty() => {
+                format!("{} @ {price_str} · {}", triggered.target_desc, note.trim())
+            }
+            _ => format!("Target {} @ {price_str}", triggered.target_desc),
+        };
+        self.push_alert_toast(&triggered.symbol, title.clone(), detail);
+
+        if !cfg!(test) && !self.core.is_cancelled() {
+            let cfg = self.settings_state.alert_delivery.clone();
+            let volume = if self.settings_state.audio.enabled && self.settings_state.audio.alerts {
+                self.settings_state.audio.volume
+            } else {
+                0.0
+            };
+            let payload = AlertNotificationPayload {
+                title,
+                symbol: triggered.symbol.clone(),
+                direction_label: dir_lbl.to_string(),
+                target_desc: triggered.target_desc.clone(),
+                triggered_price: triggered.triggered_price,
+                note: triggered.note.clone(),
+                timestamp_iso: Utc::now().to_rfc3339(),
+            };
+            let events = self.core.event_sink();
+            let has_remote = cfg.has_remote_channels();
+            self.core.spawn(async move {
+                let report = deliver_alert(&cfg, volume, &payload).await;
+                let (summary, ok) = report.summary();
+                if has_remote || !ok {
+                    events.emit(CoreEvent::AlertDeliveryFinished { summary, ok });
+                }
+            });
+        }
+    }
+
+    fn excluded_alpha_series(&self) -> Vec<SeriesId> {
+        let mut excluded = self.alpha_script_series.clone();
+        if let Some(cvd_id) = self.alpha_cvd_series {
+            excluded.push(cvd_id);
+        }
+        excluded
+    }
+
+    fn sync_alpha_cvd_study(&mut self) {
+        if let Some(id) = self.alpha_cvd_series.take() {
+            self.chart_panel.remove_study(id);
+        }
+        if self.alpha_show_cvd {
+            let id = self
+                .chart_panel
+                .add_custom_indicator(build_cvd_indicator(&self.theme));
+            self.alpha_cvd_series = Some(id);
+        }
+    }
+
+    fn toggle_alpha_session_vp(&mut self) {
+        self.alpha_show_session_vp = !self.alpha_show_session_vp;
+        self.sync_alpha_chart_overlays();
+        self.set_cmd_hint(if self.alpha_show_session_vp {
+            "Session Volume Profile (POC/VAH/VAL) enabled"
+        } else {
+            "Session Volume Profile hidden"
+        });
+    }
+
+    fn toggle_alpha_cvd(&mut self) {
+        self.alpha_show_cvd = !self.alpha_show_cvd;
+        self.sync_alpha_cvd_study();
+        self.set_cmd_hint(if self.alpha_show_cvd {
+            "Cumulative Volume Delta (CVD) pane enabled"
+        } else {
+            "Cumulative Volume Delta (CVD) pane hidden"
+        });
     }
 
     fn sync_alpha_chart_overlays(&mut self) {
@@ -1319,6 +1487,11 @@ impl OrcaApp {
         let theme = self.theme.clone();
         let mut lines: Vec<PriceLine> = self.alpha_alerts.build_alert_price_lines(&symbol, &theme);
         lines.extend(self.alpha_paper.build_chart_price_lines(&symbol, &theme));
+        if self.alpha_show_session_vp {
+            if let Some(profile) = compute_session_volume_profile(self.chart_panel.bars(), 24) {
+                lines.extend(build_session_vp_price_lines(&profile, &theme));
+            }
+        }
         self.chart_panel.set_price_lines(lines);
     }
 
@@ -1337,16 +1510,97 @@ impl OrcaApp {
         }
     }
 
+    fn save_trade_journal(&mut self) {
+        if let Err(err) = self.alpha_journal.save_to_db(self.core.db()) {
+            self.push_log("WARN", err);
+        }
+    }
+
+    fn capture_journal_snapshot(
+        &self,
+        ctx: &egui::Context,
+        pos_id: &str,
+        stage: &str,
+    ) -> Option<String> {
+        if cfg!(test) {
+            return None;
+        }
+        let dir = self
+            .core
+            .paths()
+            .app_data_dir()
+            .join("screenshots")
+            .join("journal");
+        let path = self.chart_panel.export_snapshot_png(ctx, &dir).ok()?;
+        let clean_sym: String = self
+            .active_symbol
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let clean_id: String = pos_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .take(12)
+            .collect();
+        let target = dir.join(format!("{clean_sym}_{clean_id}_{stage}.png"));
+        if std::fs::rename(&path, &target).is_ok() {
+            Some(target.display().to_string())
+        } else {
+            Some(path.display().to_string())
+        }
+    }
+
+    fn export_journal_file(&mut self, ext: &str, contents: String) {
+        if cfg!(test) {
+            self.alpha_journal.last_status = Some(format!("Exported {ext} in memory."));
+            return;
+        }
+        let dir = self.core.paths().app_data_dir().join("exports");
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            self.alpha_journal.last_status = Some(format!("Export failed: {err}"));
+            return;
+        }
+        let ts = Utc::now().format("%Y%m%d-%H%M%S");
+        let path = dir.join(format!("orca_journal_{ts}.{ext}"));
+        match std::fs::write(&path, contents) {
+            Ok(()) => {
+                let msg = format!("Exported {}", path.display());
+                self.alpha_journal.last_status = Some(msg.clone());
+                self.set_cmd_hint(msg);
+            }
+            Err(err) => {
+                self.alpha_journal.last_status = Some(format!("Export failed: {err}"));
+            }
+        }
+    }
+
     fn handle_alert_action(&mut self, action: AlertsPanelAction) {
         match action {
             AlertsPanelAction::Upsert(alert) => {
                 if let Err(err) = self.core.db().upsert_alert(&alert) {
                     self.push_log("WARN", format!("Failed to save alert: {err}"));
                 }
+                if let Err(err) = self.alpha_alerts.save_meta_to_db(self.core.db()) {
+                    self.push_log("WARN", err);
+                }
             }
             AlertsPanelAction::Delete(id) => {
                 if let Err(err) = self.core.db().delete_alert(&id) {
                     self.push_log("WARN", format!("Failed to delete alert: {err}"));
+                }
+                let _ = self.alpha_alerts.save_meta_to_db(self.core.db());
+            }
+            AlertsPanelAction::Reset(id) => {
+                if let Some(alert) = self.alpha_alerts.alerts.iter().find(|a| a.id == id).cloned() {
+                    if let Err(err) = self.core.db().upsert_alert(&alert) {
+                        self.push_log("WARN", format!("Failed to re-arm alert: {err}"));
+                    }
+                }
+                let _ = self.alpha_alerts.save_meta_to_db(self.core.db());
+            }
+            AlertsPanelAction::MetaChanged => {
+                if let Err(err) = self.alpha_alerts.save_meta_to_db(self.core.db()) {
+                    self.push_log("WARN", err);
                 }
             }
             AlertsPanelAction::FocusSymbol(symbol) => self.focus_alpha_symbol(symbol),
@@ -1409,12 +1663,14 @@ impl OrcaApp {
         let mut escape_pressed = false;
         let mut focus_cmd = false;
         let mut open_symbol_picker = false;
+        let mut open_command_palette = false;
         let mut toggle_fullscreen = None;
 
         let any_modal_open = self.social_lightbox.is_some()
             || self.news_reader.is_some()
             || self.show_help_modal
             || self.symbol_search.is_open()
+            || self.command_palette.open
             || self.show_auth_modal;
         let typing_active = ctx.text_edit_focused();
 
@@ -1475,6 +1731,15 @@ impl OrcaApp {
 
             if !typing_active
                 && !any_modal_open
+                && input.modifiers.command
+                && input.modifiers.shift
+                && input.key_pressed(Key::P)
+            {
+                open_command_palette = true;
+            }
+
+            if !typing_active
+                && !any_modal_open
                 && (input.key_pressed(Key::Slash) || input.key_pressed(Key::Backtick))
             {
                 focus_cmd = true;
@@ -1489,12 +1754,18 @@ impl OrcaApp {
             self.open_symbol_search();
         }
 
+        if open_command_palette {
+            self.command_palette.open();
+        }
+
         if let Some(view) = target_view {
             self.set_active_view(view);
         }
 
         if escape_pressed {
-            if self.social_lightbox.is_some() {
+            if self.command_palette.open {
+                self.command_palette.close();
+            } else if self.social_lightbox.is_some() {
                 self.social_lightbox = None;
             } else if self.news_reader.is_some() {
                 self.news_reader = None;
@@ -1678,9 +1949,9 @@ impl OrcaApp {
             .load_symbol_indicators(&self.active_symbol)
             .unwrap_or_default();
         self.chart_panel.sync_indicators_from_stored(&stored);
-        self.alpha_last_ind_fingerprint = self
-            .chart_panel
-            .indicators_fingerprint(&self.alpha_script_series);
+        self.sync_alpha_cvd_study();
+        let excluded = self.excluded_alpha_series();
+        self.alpha_last_ind_fingerprint = self.chart_panel.indicators_fingerprint(&excluded);
     }
 
     fn persist_alpha_chart_prefs(&self) {
@@ -1697,9 +1968,8 @@ impl OrcaApp {
     }
 
     fn persist_alpha_indicators(&mut self) -> Result<(), String> {
-        let mut studies = self
-            .chart_panel
-            .stored_user_indicators(&self.alpha_script_series);
+        let excluded = self.excluded_alpha_series();
+        let mut studies = self.chart_panel.stored_user_indicators(&excluded);
         let db = self.core.db();
         let previously_stored = db.load_symbol_indicators(&self.active_symbol)?;
         // Preserve studies hidden on F1 or created by older schema versions if F2 hasn't deleted them explicitly.
@@ -1713,9 +1983,7 @@ impl OrcaApp {
             }
         }
         db.save_symbol_indicators(&self.active_symbol, &studies)?;
-        self.alpha_last_ind_fingerprint = self
-            .chart_panel
-            .indicators_fingerprint(&self.alpha_script_series);
+        self.alpha_last_ind_fingerprint = self.chart_panel.indicators_fingerprint(&excluded);
         Ok(())
     }
 
@@ -1796,6 +2064,8 @@ impl OrcaApp {
                 self.spawn_candles_fetch_for(sym, tf);
             }
         }
+        let split_fetches = self.alpha_split.sync_primary_symbol(&clean);
+        self.spawn_split_fetches(split_fetches);
 
         if self.auth.is_some() {
             let pia = Arc::clone(self.core.pia());
@@ -2071,9 +2341,52 @@ impl OrcaApp {
         (last, pct_24h)
     }
 
+    fn persist_alpha_split_prefs(&self) {
+        if let Err(err) = self.alpha_split.to_prefs().save_to_db(self.core.db()) {
+            self.push_log_warn(&format!("Failed saving split layout prefs: {err}"));
+        }
+    }
+
+    fn spawn_split_fetches(&self, fetches: Vec<(String, String)>) {
+        if self.auth.is_none() || cfg!(test) || self.offline_preview || fetches.is_empty() {
+            return;
+        }
+        let mut unique_syms = Vec::new();
+        for (sym, tf) in fetches {
+            if !unique_syms
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(&sym))
+            {
+                unique_syms.push(sym.clone());
+            }
+            self.spawn_candles_fetch_for(sym, tf);
+        }
+        if !unique_syms.is_empty() && !self.core.is_cancelled() {
+            let pia = Arc::clone(self.core.pia());
+            self.core.spawn(async move {
+                let _ = pia
+                    .subscribe_symbols(unique_syms, None, Some(true))
+                    .await;
+            });
+        }
+    }
+
+    fn set_alpha_split_mode(&mut self, mode: SplitGridMode) {
+        let fetches = self
+            .alpha_split
+            .set_mode(mode, &self.active_symbol, &self.theme, None);
+        self.persist_alpha_split_prefs();
+        self.spawn_split_fetches(fetches);
+        self.set_cmd_hint(format!("Alpha layout: {}", mode.menu_label()));
+    }
+
     fn apply_theme_and_persist(&mut self, ctx: &egui::Context) {
         sync_theme_to_egui(ctx, &self.theme);
         self.chart_panel.set_theme(&self.theme);
+        if self.alpha_show_cvd {
+            self.sync_alpha_cvd_study();
+        }
+        self.alpha_split.apply_theme(&self.theme);
         for win in &mut self.detached_charts {
             win.chart_panel.set_theme(&self.theme);
         }
@@ -2111,7 +2424,115 @@ impl OrcaApp {
             }
             CommandAction::OpenHelp => self.show_help_modal = true,
             CommandAction::OpenUniverse => self.open_symbol_search(),
+            CommandAction::OpenCommandPalette => self.command_palette.open(),
             CommandAction::ToggleInspector => self.show_inspector = !self.show_inspector,
+            CommandAction::CreateAlert {
+                symbol,
+                target_price,
+                direction,
+                note,
+            } => {
+                let dir = direction
+                    .as_deref()
+                    .map(AlertDirection::parse)
+                    .unwrap_or(AlertDirection::Above);
+                let baseline = self.ticks.get(&symbol).map(|t| t.p);
+                let now_ms = Utc::now().timestamp_millis();
+                match self.alpha_alerts.add_alert_with_meta(
+                    &symbol,
+                    target_price,
+                    dir,
+                    note,
+                    now_ms,
+                    false,
+                    300,
+                    baseline,
+                ) {
+                    Ok(created) => {
+                        self.handle_alert_action(AlertsPanelAction::Upsert(created));
+                        self.set_cmd_hint(format!(
+                            "Alert armed: {symbol} {} {}",
+                            dir.short_label(),
+                            crate::shell::format_price(target_price)
+                        ));
+                    }
+                    Err(err) => self.set_cmd_hint(err),
+                }
+            }
+            CommandAction::SetAlphaLayout(mode) => {
+                if let Some(grid) = SplitGridMode::parse_mode(&mode) {
+                    self.set_active_view(ViewId::Alpha);
+                    self.set_alpha_split_mode(grid);
+                } else {
+                    self.set_cmd_hint(format!(
+                        "Unknown layout \"{mode}\" (use 1x1, 2x1, 1x2, 2x2)"
+                    ));
+                }
+            }
+            CommandAction::AddStudy(query) => {
+                let q = query.trim().to_ascii_lowercase();
+                if matches!(q.as_str(), "vp" | "svp" | "volume profile" | "session vp") {
+                    self.set_active_view(ViewId::Alpha);
+                    self.toggle_alpha_session_vp();
+                } else if matches!(q.as_str(), "cvd" | "orderflow" | "delta") {
+                    self.set_active_view(ViewId::Alpha);
+                    self.toggle_alpha_cvd();
+                } else {
+                    let found = self
+                        .alpha_study_catalog
+                        .iter()
+                        .find(|n| n.eq_ignore_ascii_case(query.trim()))
+                        .or_else(|| {
+                            self.alpha_study_catalog
+                                .iter()
+                                .find(|n| n.to_ascii_lowercase().contains(&q))
+                        })
+                        .cloned();
+                    if let Some(study_name) = found {
+                        self.set_active_view(ViewId::Alpha);
+                        if self.chart_panel.add_study_by_name(&study_name).is_some() {
+                            let _ = self.persist_alpha_indicators();
+                            self.persist_alpha_chart_prefs();
+                            self.set_cmd_hint(format!("Added study: {study_name}"));
+                        }
+                    } else {
+                        self.set_cmd_hint(format!("Study \"{query}\" not found"));
+                    }
+                }
+            }
+            CommandAction::AskAi(prompt) => {
+                self.set_active_view(ViewId::Alpha);
+                self.alpha_sidebar = Some(SidebarTab::AiAgent);
+                self.refresh_committee_risk();
+                self.start_ai_agent_run(prompt);
+            }
+            CommandAction::OpenAlphaTool(tool) => {
+                self.set_active_view(ViewId::Alpha);
+                match tool.as_str() {
+                    "alerts" => self.alpha_sidebar = Some(SidebarTab::Alerts),
+                    "dom" => self.alpha_sidebar = Some(SidebarTab::Dom),
+                    "paper" => self.alpha_bottom_panel = Some(BottomTab::Paper),
+                    "journal" => self.alpha_bottom_panel = Some(BottomTab::Journal),
+                    "screener" => self.alpha_bottom_panel = Some(BottomTab::Screener),
+                    "piascript" => self.alpha_bottom_panel = Some(BottomTab::PiaScript),
+                    _ => self.set_cmd_hint(format!("Alpha tool -> {}", tool.to_ascii_uppercase())),
+                }
+            }
+            CommandAction::SelectWatchlistGroup(query) => {
+                if self
+                    .monitor
+                    .watchlist_groups
+                    .select_group_by_name_or_id(&query)
+                {
+                    let _ = self.monitor.watchlist_groups.save_to_db(self.core.db());
+                    self.set_cmd_hint(format!(
+                        "Watchlist -> {}",
+                        self.monitor.watchlist_groups.active_group_label()
+                    ));
+                } else {
+                    self.set_cmd_hint(format!("Watchlist group \"{query}\" not found"));
+                }
+            }
             CommandAction::Unknown(cmd) => {
                 let msg = format!("UNKNOWN COMMAND \"{cmd}\" · TYPE HELP");
                 self.set_cmd_hint(msg.clone());
@@ -2473,6 +2894,11 @@ impl OrcaApp {
                 MonitorAction::OpenHeatmap => {
                     self.set_active_view(ViewId::Heatmap);
                 }
+                MonitorAction::WatchlistGroupsChanged => {
+                    if let Err(err) = self.monitor.watchlist_groups.save_to_db(self.core.db()) {
+                        self.push_log("WARN", err);
+                    }
+                }
                 MonitorAction::FetchNewsThumbnails(urls) => {
                     self.spawn_news_thumbnail_fetches(urls);
                 }
@@ -2581,9 +3007,8 @@ impl OrcaApp {
             .show_separator_line(true)
             .frame(Frame::NONE.fill(theme.bar()))
             .show(ui, |ui| {
-                let active_studies = self
-                    .chart_panel
-                    .removable_studies(&self.alpha_script_series);
+                let excluded = self.excluded_alpha_series();
+                let active_studies = self.chart_panel.removable_studies(&excluded);
                 let (last_price, pct_24h) = self.symbol_quote(&self.active_symbol);
                 actions.extend(workspace::toolbar(
                     ui,
@@ -2601,6 +3026,10 @@ impl OrcaApp {
                         replay: self.alpha_replay.is_active(),
                         footprint_active: self.alpha_footprint_active,
                         footprint_supported: resolve_footprint_symbol(&self.active_symbol).is_some(),
+                        show_session_vp: self.alpha_show_session_vp,
+                        show_cvd: self.alpha_show_cvd,
+                        split_mode: self.alpha_split.mode,
+                        split_sync: self.alpha_split.sync.clone(),
                     },
                 ));
             });
@@ -2698,6 +3127,7 @@ impl OrcaApp {
                 .show(ui, |ui| self.render_alpha_replay(ui, ctx));
         }
         let mut chart_flags = crate::charts::ChartMutationFlags::default();
+        let mut split_actions = Vec::new();
         if self.alpha_footprint_active {
             CentralPanel::default()
                 .frame(Frame::NONE.fill(theme.bg()))
@@ -2817,8 +3247,53 @@ impl OrcaApp {
             CentralPanel::default()
                 .frame(Frame::NONE.fill(theme.bg()))
                 .show(ui, |ui| {
-                    chart_flags = self.chart_panel.show(ui);
+                    let (flags, pane_actions) = render_split_grid(
+                        ui,
+                        &theme,
+                        &mut self.chart_panel,
+                        &mut self.alpha_split,
+                        &self.ticks,
+                    );
+                    chart_flags = flags;
+                    split_actions = pane_actions;
                 });
+        }
+        for pane_action in split_actions {
+            match pane_action {
+                SplitPaneAction::ActivateSlot(slot) => {
+                    self.alpha_split.active_slot = slot;
+                }
+                SplitPaneAction::OpenSymbolPickerForSlot(slot) => {
+                    self.alpha_split_target_slot = if slot == 0 { None } else { Some(slot) };
+                    self.open_symbol_search();
+                }
+                SplitPaneAction::ChangeSlotTimeframe { slot, timeframe } => {
+                    if slot == 0 {
+                        self.select_timeframe(timeframe);
+                    } else if let Some(req) =
+                        self.alpha_split
+                            .set_slot_symbol_and_tf(slot, None, Some(timeframe))
+                    {
+                        self.persist_alpha_split_prefs();
+                        self.spawn_split_fetches(vec![req]);
+                    }
+                }
+                SplitPaneAction::MaximizeSlot(slot) => {
+                    if slot > 0 {
+                        if let Some(sec) = self.alpha_split.secondary_slots.get(slot - 1) {
+                            let sym = sec.symbol.clone();
+                            let tf = sec.timeframe.clone();
+                            if !self.active_symbol.eq_ignore_ascii_case(&sym) {
+                                self.select_symbol(sym);
+                            }
+                            if self.active_tf != tf {
+                                self.select_timeframe(tf);
+                            }
+                        }
+                    }
+                    self.set_alpha_split_mode(SplitGridMode::Single);
+                }
+            }
         }
         if chart_flags.studies_changed {
             let _ = self.persist_alpha_indicators();
@@ -2829,9 +3304,8 @@ impl OrcaApp {
         }
         if self.alpha_last_ind_check.elapsed() >= Duration::from_millis(1200) {
             self.alpha_last_ind_check = Instant::now();
-            let current_fp = self
-                .chart_panel
-                .indicators_fingerprint(&self.alpha_script_series);
+            let excluded = self.excluded_alpha_series();
+            let current_fp = self.chart_panel.indicators_fingerprint(&excluded);
             if current_fp != self.alpha_last_ind_fingerprint {
                 let _ = self.persist_alpha_indicators();
             }
@@ -2968,6 +3442,64 @@ impl OrcaApp {
                     }
                 }
                 SidebarTab::Watchlist => {
+                    let mut groups_changed = false;
+                    egui::ScrollArea::horizontal()
+                        .id_salt("alpha_sidebar_wl_groups")
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            let mut pill = |lbl: &str, selected: bool| {
+                                ui.add(crate::views::alpha::workspace::terminal_button(
+                                    &theme, lbl, selected,
+                                ))
+                                .clicked()
+                            };
+                            if pill("ALL", self.monitor.watchlist_groups.active_group_id == GROUP_ALL_ID) {
+                                self.monitor.watchlist_groups.active_group_id = GROUP_ALL_ID.to_string();
+                                groups_changed = true;
+                            }
+                            if pill(
+                                &format!("★{}", self.monitor.watchlist_groups.favorites.len()),
+                                self.monitor.watchlist_groups.active_group_id == GROUP_FAVORITES_ID,
+                            ) {
+                                self.monitor.watchlist_groups.active_group_id = GROUP_FAVORITES_ID.to_string();
+                                groups_changed = true;
+                            }
+                            let group_list: Vec<(String, String)> = self
+                                .monitor
+                                .watchlist_groups
+                                .groups
+                                .iter()
+                                .map(|g| (g.id.clone(), g.name.clone()))
+                                .collect();
+                            for (gid, gname) in group_list {
+                                if pill(
+                                    &gname,
+                                    self.monitor.watchlist_groups.active_group_id == gid,
+                                ) {
+                                    self.monitor.watchlist_groups.active_group_id = gid;
+                                    groups_changed = true;
+                                }
+                            }
+                        });
+                    if let Some(cid) = self
+                        .monitor
+                        .watchlist_groups
+                        .active_custom_group_id()
+                        .map(str::to_string)
+                    {
+                        if ui
+                            .small_button(format!("+ Add {} to group", self.active_symbol))
+                            .clicked()
+                            && self
+                                .monitor
+                                .watchlist_groups
+                                .add_symbol_to_group(&cid, &self.active_symbol)
+                        {
+                            groups_changed = true;
+                        }
+                    }
+                    ui.add_space(3.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut self.alpha_watchlist_filter)
                             .desired_width(f32::INFINITY)
@@ -2977,12 +3509,17 @@ impl OrcaApp {
                     ui.add_space(4.0);
                     let q = self.alpha_watchlist_filter.trim().to_ascii_lowercase();
                     let mut focus_sym = None;
+                    let mut fav_toggle_sym: Option<String> = None;
+                    let filtered_rows = self
+                        .monitor
+                        .watchlist_groups
+                        .filter_rows(&self.monitor.watchlist_rows);
                     egui::ScrollArea::vertical()
                         .id_salt("alpha_sidebar_wl")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
-                            for row in &self.monitor.watchlist_rows {
+                            for row in filtered_rows {
                                 if !q.is_empty()
                                     && !row.symbol.to_ascii_lowercase().contains(&q)
                                     && !row.name.to_ascii_lowercase().contains(&q)
@@ -2990,6 +3527,7 @@ impl OrcaApp {
                                     continue;
                                 }
                                 let active = row.symbol.eq_ignore_ascii_case(&self.active_symbol);
+                                let is_fav = self.monitor.watchlist_groups.is_favorite(&row.symbol);
                                 let resp = Frame::NONE
                                     .fill(if active { theme.sel() } else { theme.bg() })
                                     .stroke(Stroke::new(
@@ -3000,6 +3538,23 @@ impl OrcaApp {
                                     .inner_margin(Margin::symmetric(6, 4))
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(if is_fav { "★" } else { "☆" })
+                                                            .size(10.0)
+                                                            .color(if is_fav {
+                                                                theme.warn()
+                                                            } else {
+                                                                theme.muted()
+                                                            }),
+                                                    )
+                                                    .frame_when_inactive(false),
+                                                )
+                                                .clicked()
+                                            {
+                                                fav_toggle_sym = Some(row.symbol.clone());
+                                            }
                                             ui.label(
                                                 RichText::new(&row.symbol)
                                                     .size(10.5)
@@ -3046,6 +3601,13 @@ impl OrcaApp {
                                 }
                             }
                         });
+                    if let Some(sym) = fav_toggle_sym {
+                        self.monitor.watchlist_groups.toggle_favorite(&sym);
+                        groups_changed = true;
+                    }
+                    if groups_changed {
+                        let _ = self.monitor.watchlist_groups.save_to_db(self.core.db());
+                    }
                     if let Some(sym) = focus_sym {
                         self.focus_alpha_symbol(sym);
                     }
@@ -3313,7 +3875,127 @@ impl OrcaApp {
                             }
                         });
                 }
+                SidebarTab::Dom => {
+                    let dom_ctx = ui.ctx().clone();
+                    let live_book = self
+                        .monitor
+                        .orderbook
+                        .as_ref()
+                        .filter(|book| book.symbol.eq_ignore_ascii_case(&self.active_symbol));
+                    let last_price = self
+                        .ticks
+                        .get(&self.active_symbol)
+                        .map(|tick| tick.p)
+                        .or_else(|| self.chart_panel.bars().last().map(|b| b.close));
+                    let session_vp =
+                        compute_session_volume_profile(self.chart_panel.bars(), 24);
+                    let latest_cvd =
+                        compute_cvd_series(self.chart_panel.bars()).last().copied();
+                    if let Some(action) = render_dom_ladder_panel(
+                        ui,
+                        &self.theme,
+                        &mut self.alpha_dom,
+                        &self.active_symbol,
+                        live_book,
+                        last_price,
+                        &self.alpha_paper,
+                        session_vp.as_ref(),
+                        latest_cvd,
+                    ) {
+                        self.handle_dom_panel_action(&dom_ctx, action);
+                    }
+                }
             });
+    }
+
+    fn handle_dom_panel_action(&mut self, ctx: &egui::Context, action: DomPanelAction) {
+        match action {
+            DomPanelAction::PlaceOrder {
+                symbol,
+                side,
+                quantity,
+                price,
+                stop_loss,
+                take_profit,
+                label,
+            } => {
+                match self.alpha_paper.open_market_order(
+                    &symbol,
+                    side,
+                    quantity,
+                    price,
+                    stop_loss,
+                    take_profit,
+                ) {
+                    Ok(pos_id) => {
+                        self.save_paper_account();
+                        if let Some(png) = self.capture_journal_snapshot(ctx, &pos_id, "entry") {
+                            self.alpha_journal.record_entry_snapshot(&pos_id, png);
+                        }
+                        self.sync_alpha_chart_overlays();
+                        let summary = format!(
+                            "{label}: {} {:.2} {symbol} @ {}",
+                            side.label(),
+                            quantity,
+                            crate::shell::format_price(price)
+                        );
+                        self.alpha_dom.last_status = Some(summary.clone());
+                        self.set_cmd_hint(summary);
+                    }
+                    Err(err) => {
+                        self.alpha_dom.last_status = Some(err.clone());
+                        self.set_cmd_hint(err);
+                    }
+                }
+            }
+            DomPanelAction::ClosePosition {
+                position_id,
+                exit_price,
+            } => {
+                if let Some(closed) = self
+                    .alpha_paper
+                    .close_position(&position_id, exit_price, "DOM")
+                {
+                    self.save_paper_account();
+                    let exit_png = self.capture_journal_snapshot(ctx, &closed.id, "exit");
+                    self.alpha_journal
+                        .record_closed_trade(&closed, &self.active_tf, exit_png);
+                    self.save_trade_journal();
+                    self.sync_alpha_chart_overlays();
+                    let msg = format!("Closed {} ({:+.2})", closed.symbol, closed.realized_pnl);
+                    self.alpha_dom.last_status = Some(msg.clone());
+                    self.set_cmd_hint(msg);
+                }
+            }
+            DomPanelAction::CloseAllForSymbol { symbol, exit_price } => {
+                let ids: Vec<String> = self
+                    .alpha_paper
+                    .account
+                    .positions
+                    .iter()
+                    .filter(|p| p.symbol.eq_ignore_ascii_case(&symbol))
+                    .map(|p| p.id.clone())
+                    .collect();
+                let mut closed_count = 0_usize;
+                for id in ids {
+                    if let Some(closed) = self.alpha_paper.close_position(&id, exit_price, "DOM FLAT")
+                    {
+                        let exit_png = self.capture_journal_snapshot(ctx, &closed.id, "exit");
+                        self.alpha_journal
+                            .record_closed_trade(&closed, &self.active_tf, exit_png);
+                        closed_count += 1;
+                    }
+                }
+                if closed_count > 0 {
+                    self.save_paper_account();
+                    self.save_trade_journal();
+                    self.sync_alpha_chart_overlays();
+                    let msg = format!("Flattened {closed_count} position(s) on {symbol}");
+                    self.alpha_dom.last_status = Some(msg.clone());
+                    self.set_cmd_hint(msg);
+                }
+            }
+        }
     }
 
     fn render_alpha_bottom_dock(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, tab: BottomTab) {
@@ -3368,6 +4050,27 @@ impl OrcaApp {
                             ) {
                                 match action {
                                     PaperPanelAction::Changed => self.save_paper_account(),
+                                    PaperPanelAction::Opened(pos_id) => {
+                                        self.save_paper_account();
+                                        if let Some(png) =
+                                            self.capture_journal_snapshot(ctx, &pos_id, "entry")
+                                        {
+                                            self.alpha_journal.record_entry_snapshot(&pos_id, png);
+                                        }
+                                        self.sync_alpha_chart_overlays();
+                                    }
+                                    PaperPanelAction::Closed(closed) => {
+                                        self.save_paper_account();
+                                        let exit_png = self
+                                            .capture_journal_snapshot(ctx, &closed.id, "exit");
+                                        self.alpha_journal.record_closed_trade(
+                                            &closed,
+                                            &self.active_tf,
+                                            exit_png,
+                                        );
+                                        self.save_trade_journal();
+                                        self.sync_alpha_chart_overlays();
+                                    }
                                     PaperPanelAction::FocusSymbol(symbol) => {
                                         self.focus_alpha_symbol(symbol)
                                     }
@@ -3375,6 +4078,38 @@ impl OrcaApp {
                             }
                             if render_import_export_modal(ctx, &self.theme, &mut self.alpha_paper) {
                                 self.save_paper_account();
+                            }
+                        }
+                        BottomTab::Journal => {
+                            if let Some(action) = render_journal_panel(
+                                ui,
+                                &self.theme,
+                                &mut self.alpha_journal,
+                            ) {
+                                match action {
+                                    JournalPanelAction::Changed => self.save_trade_journal(),
+                                    JournalPanelAction::ExportCsv => {
+                                        let csv = self.alpha_journal.export_csv();
+                                        self.export_journal_file("csv", csv);
+                                    }
+                                    JournalPanelAction::ExportMarkdown => {
+                                        let md = self.alpha_journal.export_markdown();
+                                        self.export_journal_file("md", md);
+                                    }
+                                    JournalPanelAction::ReviewWithAi(prompt) => {
+                                        self.alpha_sidebar = Some(SidebarTab::AiAgent);
+                                        self.refresh_committee_risk();
+                                        self.start_ai_agent_run(prompt);
+                                    }
+                                    JournalPanelAction::FocusSymbol(symbol) => {
+                                        self.focus_alpha_symbol(symbol);
+                                    }
+                                    JournalPanelAction::OpenSnapshot(path) => {
+                                        if !cfg!(test) {
+                                            let _ = open::that_detached(&path);
+                                        }
+                                    }
+                                }
                             }
                         }
                     });
@@ -3401,8 +4136,8 @@ impl OrcaApp {
                 let _ = self.persist_alpha_indicators();
             }
             AlphaAction::RemoveAllStudies => {
-                self.chart_panel
-                    .remove_all_studies(&self.alpha_script_series);
+                let excluded = self.excluded_alpha_series();
+                self.chart_panel.remove_all_studies(&excluded);
                 self.persist_alpha_chart_prefs();
                 let _ = self.persist_alpha_indicators();
             }
@@ -3487,8 +4222,31 @@ impl OrcaApp {
                     }
                 }
             }
+            AlphaAction::ToggleSessionVp => self.toggle_alpha_session_vp(),
+            AlphaAction::ToggleCvd => self.toggle_alpha_cvd(),
             AlphaAction::DetachChart => {
                 self.open_detached_chart(self.active_symbol.clone(), self.active_tf.clone());
+            }
+            AlphaAction::SetSplitMode(mode) => self.set_alpha_split_mode(mode),
+            AlphaAction::ToggleSplitSync(field) => {
+                match field {
+                    SplitSyncField::Symbol => {
+                        self.alpha_split.sync.sync_symbol = !self.alpha_split.sync.sync_symbol;
+                    }
+                    SplitSyncField::Crosshair => {
+                        self.alpha_split.sync.sync_crosshair =
+                            !self.alpha_split.sync.sync_crosshair;
+                    }
+                    SplitSyncField::TimeRange => {
+                        self.alpha_split.sync.sync_time_range =
+                            !self.alpha_split.sync.sync_time_range;
+                    }
+                }
+                self.persist_alpha_split_prefs();
+                if field == SplitSyncField::Symbol && self.alpha_split.sync.sync_symbol {
+                    let fetches = self.alpha_split.sync_primary_symbol(&self.active_symbol);
+                    self.spawn_split_fetches(fetches);
+                }
             }
             AlphaAction::Range(range) => self.select_alpha_range(range),
             AlphaAction::GoToDate => self.alpha_date_open = true,
@@ -3598,12 +4356,14 @@ impl OrcaApp {
                     "trend": l.trend,
                 })
             }),
-            active_indicators: self
-                .chart_panel
-                .removable_studies(&self.alpha_script_series)
-                .into_iter()
-                .map(|(_, name, _)| name)
-                .collect(),
+            active_indicators: {
+                let excluded = self.excluded_alpha_series();
+                self.chart_panel
+                    .removable_studies(&excluded)
+                    .into_iter()
+                    .map(|(_, name, _)| name)
+                    .collect()
+            },
             available_indicators: self.alpha_study_catalog.clone(),
             drawings_summary: self.chart_panel.list_drawings_summary(),
             symbols_sample: self.symbols.iter().take(120).cloned().collect(),
@@ -4008,9 +4768,10 @@ impl OrcaApp {
             }
             AiChartCommand::ManageIndicator { action, name } => {
                 if action.eq_ignore_ascii_case("remove") {
+                    let excluded = self.excluded_alpha_series();
                     let matches: Vec<SeriesId> = self
                         .chart_panel
-                        .removable_studies(&self.alpha_script_series)
+                        .removable_studies(&excluded)
                         .into_iter()
                         .filter(|(_, sname, _)| sname.eq_ignore_ascii_case(&name))
                         .map(|(id, _, _)| id)
@@ -4245,10 +5006,8 @@ impl OrcaApp {
 
     fn render_settings_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let chart_type_label = OrcaChartPanel::chart_type_name(self.chart_panel.chart_type());
-        let ind_count = self
-            .chart_panel
-            .removable_studies(&self.alpha_script_series)
-            .len();
+        let excluded = self.excluded_alpha_series();
+        let ind_count = self.chart_panel.removable_studies(&excluded).len();
         let draw_count = self.chart_panel.drawing_count();
         let telemetry = SettingsTelemetry {
             active_symbol: &self.active_symbol,
@@ -4351,8 +5110,8 @@ impl OrcaApp {
                     let _ = self.persist_alpha_indicators();
                 }
                 SettingsAction::ResetActiveIndicators => {
-                    self.chart_panel
-                        .remove_all_studies(&self.alpha_script_series);
+                    let excluded = self.excluded_alpha_series();
+                    self.chart_panel.remove_all_studies(&excluded);
                     self.persist_alpha_chart_prefs();
                     let _ = self.persist_alpha_indicators();
                 }
@@ -4410,6 +5169,46 @@ impl OrcaApp {
                         let status = discord.update(update);
                         events.emit(CoreEvent::DiscordStatusUpdated(status));
                     });
+                }
+                SettingsAction::AlertDeliveryChanged => {
+                    if let Err(err) = self.settings_state.alert_delivery.save_to_db(self.core.db()) {
+                        self.push_log("WARN", err);
+                    }
+                }
+                SettingsAction::TestAlertDelivery => {
+                    let cfg = self.settings_state.alert_delivery.clone();
+                    let volume = if self.settings_state.audio.enabled && self.settings_state.audio.alerts {
+                        self.settings_state.audio.volume
+                    } else {
+                        0.0
+                    };
+                    let sym = self.active_symbol.clone();
+                    let price = self.ticks.get(&sym).map(|t| t.p).unwrap_or(0.0);
+                    let title = format!("ORCA Test Alert · {sym}");
+                    let detail = format!("Test delivery @ {}", crate::shell::format_price(price));
+                    self.push_alert_toast(&sym, title.clone(), detail);
+
+                    if cfg!(test) {
+                        self.settings_state.testing_alert_delivery = false;
+                        self.settings_state.alert_test_status =
+                            Some(("Test alert simulated cleanly.".to_string(), true));
+                    } else {
+                        let payload = AlertNotificationPayload {
+                            title,
+                            symbol: sym,
+                            direction_label: "TEST".to_string(),
+                            target_desc: "Channel verification".to_string(),
+                            triggered_price: price,
+                            note: Some("Sent from F7 Settings Diagnostics".to_string()),
+                            timestamp_iso: Utc::now().to_rfc3339(),
+                        };
+                        let events = self.core.event_sink();
+                        self.core.spawn(async move {
+                            let report = deliver_alert(&cfg, volume, &payload).await;
+                            let (summary, ok) = report.summary();
+                            events.emit(CoreEvent::AlertDeliveryFinished { summary, ok });
+                        });
+                    }
                 }
                 SettingsAction::CheckForUpdates => self.spawn_update_check(false),
                 SettingsAction::DownloadUpdate => self.spawn_update_download(),
@@ -4808,8 +5607,22 @@ impl OrcaApp {
         if self.symbol_search.is_open() {
             if let Some(selected) = self.symbol_search.show(ctx, &self.symbol_instruments) {
                 self.symbol_search.record_symbol(&selected);
-                self.select_symbol(selected.symbol);
+                if let Some(slot) = self.alpha_split_target_slot.take() {
+                    if let Some(req) = self.alpha_split.set_slot_symbol_and_tf(
+                        slot,
+                        Some(selected.symbol),
+                        None,
+                    ) {
+                        self.persist_alpha_split_prefs();
+                        self.spawn_split_fetches(vec![req]);
+                    }
+                } else {
+                    self.select_symbol(selected.symbol);
+                }
             }
+        }
+        if !self.symbol_search.is_open() {
+            self.alpha_split_target_slot = None;
         }
 
         if self.show_auth_modal {
@@ -4876,7 +5689,104 @@ impl OrcaApp {
             self.render_news_reader_modal(ctx);
         }
 
+        if self.command_palette.open {
+            if let Some(action) = render_command_palette(
+                ctx,
+                &self.theme,
+                &mut self.command_palette,
+                &self.symbols,
+                &self.monitor.watchlist_groups,
+                &self.active_symbol,
+            ) {
+                match action {
+                    CommandPaletteAction::ExecuteCommand(cmd) => self.execute_command(ctx, &cmd),
+                    CommandPaletteAction::SelectSymbol(sym) => self.select_symbol(sym),
+                    CommandPaletteAction::OpenSettings => self.set_active_view(ViewId::Settings),
+                    CommandPaletteAction::ExportSnapshot => {
+                        let directory = self.core.paths().app_data_dir().join("screenshots");
+                        match self.chart_panel.export_snapshot_png(ctx, &directory) {
+                            Ok(path) => self.set_cmd_hint(format!("Saved {}", path.display())),
+                            Err(err) => self.set_cmd_hint(err),
+                        }
+                    }
+                    CommandPaletteAction::ToggleCvd => {
+                        self.set_active_view(ViewId::Alpha);
+                        self.toggle_alpha_cvd();
+                    }
+                    CommandPaletteAction::ToggleSessionVp => {
+                        self.set_active_view(ViewId::Alpha);
+                        self.toggle_alpha_session_vp();
+                    }
+                }
+            }
+        }
+
+        self.render_alert_toasts(ctx);
         self.render_update_banner(ctx);
+    }
+
+    fn render_alert_toasts(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        self.alert_toasts.retain(|t| t.expires_at > now);
+        if self.alert_toasts.is_empty() {
+            return;
+        }
+        let mut dismiss_id: Option<String> = None;
+        let mut focus_sym: Option<String> = None;
+        let items: Vec<AlertToastBanner> = self.alert_toasts.iter().cloned().collect();
+        egui::Area::new(egui::Id::unique("orca_alert_toast_stack"))
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-14.0, 66.0))
+            .order(egui::Order::Foreground)
+            .fade_in(false)
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                for toast in &items {
+                    Frame::NONE
+                        .fill(self.theme.panel())
+                        .stroke(Stroke::new(1.0, self.theme.warn()))
+                        .corner_radius(CornerRadius::same(3))
+                        .inner_margin(Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.set_max_width(310.0);
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(&toast.title)
+                                                .size(10.5)
+                                                .strong()
+                                                .monospace()
+                                                .color(self.theme.warn()),
+                                        )
+                                        .frame_when_inactive(false),
+                                    )
+                                    .clicked()
+                                {
+                                    focus_sym = Some(toast.symbol.clone());
+                                    dismiss_id = Some(toast.id.clone());
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.small_button("×").clicked() {
+                                        dismiss_id = Some(toast.id.clone());
+                                    }
+                                });
+                            });
+                            ui.label(
+                                RichText::new(&toast.detail)
+                                    .size(10.0)
+                                    .monospace()
+                                    .color(self.theme.text_2()),
+                            );
+                        });
+                }
+            });
+        if let Some(id) = dismiss_id {
+            self.alert_toasts.retain(|t| t.id != id);
+        }
+        if let Some(sym) = focus_sym {
+            self.select_symbol(sym);
+            self.set_active_view(ViewId::Alpha);
+        }
     }
 
     fn render_update_banner(&mut self, ctx: &egui::Context) {
@@ -5663,6 +6573,7 @@ impl OrcaApp {
             match topbar_action {
                 TopBarAction::SubmitCommand(cmd) => self.execute_command(ctx, &cmd),
                 TopBarAction::OpenUniverse => self.open_symbol_search(),
+                TopBarAction::OpenCommandPalette => self.command_palette.open(),
                 TopBarAction::OpenAuth => {
                     if self.auth.is_some() {
                         self.show_auth_modal = true;
@@ -5858,6 +6769,10 @@ impl eframe::App for OrcaApp {
         {
             sync_theme_to_egui(ctx, &self.theme);
             self.chart_panel.set_theme(&self.theme);
+            if self.alpha_show_cvd {
+                self.sync_alpha_cvd_study();
+            }
+            self.alpha_split.apply_theme(&self.theme);
             for win in &mut self.detached_charts {
                 win.chart_panel.set_theme(&self.theme);
             }
@@ -5873,8 +6788,12 @@ impl eframe::App for OrcaApp {
         self.poll_alpha_sentinel();
         self.handle_global_shortcuts(&ctx);
         self.render_shell(ui, &ctx);
+        let has_live_alerts = self.settings_state.alert_delivery.background_keep_alive
+            && self.alpha_alerts.alerts.iter().any(|a| !a.triggered);
         if self.ws_connected && matches!(self.active_view, ViewId::Monitor | ViewId::Alpha) {
             ctx.request_repaint_after(Duration::from_millis(250));
+        } else if self.ws_connected && has_live_alerts {
+            ctx.request_repaint_after(Duration::from_millis(500));
         } else {
             ctx.request_repaint_after(Duration::from_secs(1));
         }

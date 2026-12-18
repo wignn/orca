@@ -4,6 +4,7 @@ mod alpha;
 pub mod datafeed;
 #[allow(dead_code)] // Wired into AlphaWorkspaceState in Step 6.
 pub mod footprint;
+pub mod orderflow;
 #[allow(dead_code)] // Wired into AlphaWorkspaceState in Step 6.
 pub mod replay;
 
@@ -787,15 +788,33 @@ impl OrcaChartPanel {
     }
 
     /// Returns the chart's symbol string.
-    #[cfg(test)]
     pub fn symbol(&self) -> &str {
         &self.symbol
     }
 
     /// Returns the chart's timeframe string.
-    #[cfg(test)]
     pub fn timeframe(&self) -> &str {
         &self.timeframe
+    }
+
+    /// Returns the currently hovered bar/whitespace UTC time on this chart.
+    pub fn hover_time(&self) -> Option<DateTime<Utc>> {
+        self.chart.hover_time()
+    }
+
+    /// Displays or clears a synchronized crosshair time from another chart pane.
+    pub fn set_synced_crosshair_time(&mut self, time: Option<DateTime<Utc>>) {
+        self.chart.set_synced_crosshair_time(time);
+    }
+
+    /// Returns the current visible `[from, to]` UTC time range of this chart.
+    pub fn visible_time_range(&self) -> Option<egui_charts::widget::VisibleTimeRange> {
+        self.chart.visible_time_range()
+    }
+
+    /// Applies a synchronized visible UTC time range to this chart.
+    pub fn set_synced_visible_time_range(&mut self, range: egui_charts::widget::VisibleTimeRange) {
+        let _ = self.chart.set_visible_time_range(range);
     }
 
     /// Returns `true` when the chart is currently displaying deterministic offline sample bars.

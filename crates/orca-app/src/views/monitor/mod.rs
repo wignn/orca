@@ -19,6 +19,7 @@ use crate::charts::OrcaChartPanel;
 use crate::media::live_tv::LiveTvPlayer;
 use crate::shell::{format_price, ViewId};
 use crate::theme::OrcaTheme;
+use crate::views::watchlist_groups::WatchlistGroupsState;
 
 use self::feeds::{
     render_fear_greed_panel, render_macro_calendar_panel, render_news_wire_panel,
@@ -99,6 +100,7 @@ pub enum MonitorAction {
     DetachChart { symbol: String, timeframe: String },
     OpenUniverse,
     OpenHeatmap,
+    WatchlistGroupsChanged,
     FetchNewsThumbnails(Vec<String>),
     FetchSymbolLogos(Vec<String>),
 }
@@ -310,6 +312,7 @@ impl MonitorPollTimers {
 
 pub struct MonitorState {
     pub watchlist_tab: WatchlistTab,
+    pub watchlist_groups: WatchlistGroupsState,
     pub heatmap_universe: HeatmapUniverse,
     pub movers_category: String,
     pub watchlist_rows: Vec<WatchlistRow>,
@@ -346,6 +349,7 @@ impl MonitorState {
     pub fn new(repaint: RepaintHook) -> Self {
         Self {
             watchlist_tab: WatchlistTab::Watchlist,
+            watchlist_groups: WatchlistGroupsState::default(),
             heatmap_universe: HeatmapUniverse::UsTech,
             movers_category: "ALL".to_string(),
             watchlist_rows: Vec::new(),
@@ -757,6 +761,7 @@ impl MonitorState {
                         ui,
                         theme,
                         &mut self.watchlist_tab,
+                        &mut self.watchlist_groups,
                         &self.watchlist_rows,
                         &self.daily_cache,
                         self.treasury_row.as_ref(),
@@ -772,6 +777,9 @@ impl MonitorState {
                             }
                             WatchlistPanelAction::OpenUniverse => {
                                 actions.push(MonitorAction::OpenUniverse);
+                            }
+                            WatchlistPanelAction::GroupsChanged => {
+                                actions.push(MonitorAction::WatchlistGroupsChanged);
                             }
                         }
                     }

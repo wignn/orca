@@ -227,7 +227,7 @@ impl ViewId {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CommandAction {
     Empty,
     SelectSymbol(String),
@@ -238,7 +238,19 @@ pub enum CommandAction {
     OpenAuth,
     OpenHelp,
     OpenUniverse,
+    OpenCommandPalette,
     ToggleInspector,
+    CreateAlert {
+        symbol: String,
+        target_price: f64,
+        direction: Option<String>,
+        note: Option<String>,
+    },
+    SetAlphaLayout(String),
+    AddStudy(String),
+    AskAi(String),
+    OpenAlphaTool(String),
+    SelectWatchlistGroup(String),
     Unknown(String),
 }
 
@@ -293,11 +305,77 @@ pub fn find_symbol<'a, S: AsRef<str>>(raw: &str, symbols: &'a [S]) -> Option<&'a
 
 /// Parses a terminal command string without symbol list lookup.
 pub fn parse_command(raw: &str) -> CommandAction {
-    let clean = raw.trim().to_ascii_uppercase();
-    if clean.is_empty() {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
         return CommandAction::Empty;
     }
 
+    let raw_parts: Vec<&str> = trimmed.split_whitespace().collect();
+    let head_upper = raw_parts[0].to_ascii_uppercase();
+
+    if head_upper == "ALERT" && raw_parts.len() >= 3 {
+        let symbol = raw_parts[1].trim().to_ascii_uppercase();
+        if let Ok(price) = raw_parts[2]
+            .trim()
+            .replace(',', "")
+            .parse::<f64>()
+            .map(|p| p)
+        {
+            if price.is_finite() && price > 0.0 && !symbol.is_empty() {
+                let mut note_start = 3;
+                let mut direction = None;
+                if let Some(tok) = raw_parts.get(3) {
+                    let norm = tok.trim().to_ascii_lowercase();
+                    match norm.as_str() {
+                        "above" | "up" | ">" => {
+                            direction = Some("above".to_string());
+                            note_start = 4;
+                        }
+                        "below" | "down" | "<" => {
+                            direction = Some("below".to_string());
+                            note_start = 4;
+                        }
+                        "pct_up" | "+pct" | "%+" => {
+                            direction = Some("pct_up".to_string());
+                            note_start = 4;
+                        }
+                        "pct_down" | "-pct" | "%-" => {
+                            direction = Some("pct_down".to_string());
+                            note_start = 4;
+                        }
+                        _ => {}
+                    }
+                }
+                let note = (note_start < raw_parts.len())
+                    .then(|| raw_parts[note_start..].join(" "))
+                    .filter(|n| !n.trim().is_empty());
+                return CommandAction::CreateAlert {
+                    symbol,
+                    target_price: price,
+                    direction,
+                    note,
+                };
+            }
+        }
+    }
+
+    if head_upper == "LAYOUT" && raw_parts.len() >= 2 {
+        return CommandAction::SetAlphaLayout(raw_parts[1..].join(" "));
+    }
+
+    if head_upper == "ADD" && raw_parts.len() >= 2 {
+        return CommandAction::AddStudy(raw_parts[1..].join(" "));
+    }
+
+    if matches!(head_upper.as_str(), "ASK" | "AI") && raw_parts.len() >= 2 {
+        return CommandAction::AskAi(raw_parts[1..].join(" "));
+    }
+
+    if matches!(head_upper.as_str(), "WL" | "WATCHLIST") && raw_parts.len() >= 2 {
+        return CommandAction::SelectWatchlistGroup(raw_parts[1..].join(" "));
+    }
+
+    let clean = trimmed.to_ascii_uppercase();
     match clean.as_str() {
         "1M" => CommandAction::SelectTimeframe("1".to_string()),
         "5M" => CommandAction::SelectTimeframe("5".to_string()),
@@ -315,6 +393,12 @@ pub fn parse_command(raw: &str) -> CommandAction {
             CommandAction::Navigate(ViewId::Settings)
         }
         "RESEARCH" => CommandAction::Navigate(ViewId::Research),
+        "DOM" | "LADDER" => CommandAction::OpenAlphaTool("dom".to_string()),
+        "JOURNAL" | "JRNL" => CommandAction::OpenAlphaTool("journal".to_string()),
+        "PAPER" | "POSITIONS" => CommandAction::OpenAlphaTool("paper".to_string()),
+        "ALERTS" => CommandAction::OpenAlphaTool("alerts".to_string()),
+        "SCREENER" | "SCREEN" => CommandAction::OpenAlphaTool("screener".to_string()),
+        "PIASCRIPT" | "SCRIPT" => CommandAction::OpenAlphaTool("piascript".to_string()),
         "DARK" => CommandAction::SetTheme(ThemePreference::Dark),
         "LIGHT" => CommandAction::SetTheme(ThemePreference::Light),
         "THEME AUTO" | "SYSTEM" => CommandAction::SetTheme(ThemePreference::System),
@@ -324,6 +408,7 @@ pub fn parse_command(raw: &str) -> CommandAction {
         "OBSIDIAN" => CommandAction::SetDarkSurface(DarkSurface::Obsidian),
         "KEYS" | "LOGIN" => CommandAction::OpenAuth,
         "HELP" | "?" => CommandAction::OpenHelp,
+        "CMD" | "PALETTE" => CommandAction::OpenCommandPalette,
         "UNIV" | "SYMBOLS" => CommandAction::OpenUniverse,
         "INSPECT" | "INSPECTOR" => CommandAction::ToggleInspector,
         _ => CommandAction::Unknown(clean),
@@ -338,13 +423,32 @@ pub fn parse_command_with_symbols<S: AsRef<str>>(raw: &str, symbols: &[S]) -> Co
     if let Some(sym) = find_symbol(raw, symbols) {
         return CommandAction::SelectSymbol(sym.to_string());
     }
-    parse_command(raw)
+    match parse_command(raw) {
+        CommandAction::CreateAlert {
+            symbol,
+            target_price,
+            direction,
+            note,
+        } => {
+            let resolved = find_symbol(&symbol, symbols)
+                .map(str::to_string)
+                .unwrap_or(symbol);
+            CommandAction::CreateAlert {
+                symbol: resolved,
+                target_price,
+                direction,
+                note,
+            }
+        }
+        other => other,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TopBarAction {
     SubmitCommand(String),
     OpenUniverse,
+    OpenCommandPalette,
     OpenAuth,
 }
 
@@ -1177,6 +1281,25 @@ pub fn render_command_bar(
                     if ui.add(sym_btn).clicked() {
                         action = Some(TopBarAction::OpenUniverse);
                     }
+
+                    let cmd_btn = egui::Button::new(
+                        RichText::new("CMD")
+                            .size(11.0)
+                            .strong()
+                            .monospace()
+                            .color(theme.accent()),
+                    )
+                    .fill(theme.bar())
+                    .stroke(Stroke::new(1.0, theme.line()))
+                    .corner_radius(CornerRadius::same(3));
+
+                    if ui
+                        .add(cmd_btn)
+                        .on_hover_text("Command Palette (Ctrl+Shift+P)")
+                        .clicked()
+                    {
+                        action = Some(TopBarAction::OpenCommandPalette);
+                    }
                 });
             });
         });
@@ -1620,6 +1743,40 @@ mod tests {
             parse_command_with_symbols("MAP", &symbols),
             CommandAction::Navigate(ViewId::GlobalMap)
         );
+        assert_eq!(
+            parse_command_with_symbols("alert gold 2800 below breakout", &symbols),
+            CommandAction::CreateAlert {
+                symbol: "XAUUSD".to_string(),
+                target_price: 2800.0,
+                direction: Some("below".to_string()),
+                note: Some("breakout".to_string()),
+            }
+        );
+        assert_eq!(
+            parse_command("layout 2x2"),
+            CommandAction::SetAlphaLayout("2x2".to_string())
+        );
+        assert_eq!(
+            parse_command("add rsi"),
+            CommandAction::AddStudy("rsi".to_string())
+        );
+        assert_eq!(
+            parse_command("ask check trend"),
+            CommandAction::AskAi("check trend".to_string())
+        );
+        assert_eq!(
+            parse_command("wl scalping"),
+            CommandAction::SelectWatchlistGroup("scalping".to_string())
+        );
+        assert_eq!(
+            parse_command("journal"),
+            CommandAction::OpenAlphaTool("journal".to_string())
+        );
+        assert_eq!(
+            parse_command("dom"),
+            CommandAction::OpenAlphaTool("dom".to_string())
+        );
+        assert_eq!(parse_command("cmd"), CommandAction::OpenCommandPalette);
     }
 
     #[test]
