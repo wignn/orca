@@ -4,6 +4,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -17,6 +18,31 @@ New-Item -ItemType Directory -Force $resolvedOut | Out-Null
 function Get-Sha256Hex {
     param([string]$FilePath)
     return (Get-FileHash -Path $FilePath -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Get-RemoteUtf8Text {
+    param([string]$Uri)
+    $resp = Invoke-WebRequest -Uri $Uri -UseBasicParsing
+    $text = $null
+    if ($resp.Content -is [byte[]]) {
+        $text = [System.Text.Encoding]::UTF8.GetString($resp.Content)
+    } elseif ($resp.Content -is [string]) {
+        $text = $resp.Content
+    } elseif ($resp.RawContentStream -and $resp.RawContentStream.Length -gt 0) {
+        $resp.RawContentStream.Position = 0
+        $reader = New-Object System.IO.StreamReader($resp.RawContentStream, [System.Text.Encoding]::UTF8)
+        try {
+            $text = $reader.ReadToEnd()
+        } finally {
+            $reader.Dispose()
+        }
+    } else {
+        $text = [string]$resp.Content
+    }
+    if ($null -eq $text) {
+        return ""
+    }
+    return $text.TrimStart([char]0xFEFF)
 }
 
 function Parse-Sha256Entry {
@@ -33,9 +59,9 @@ function Parse-Sha256Entry {
                 return $parts[0].ToLowerInvariant()
             }
             return $null
-        } elseif ($parts.Length -eq 2) {
+        } elseif ($parts.Length -ge 2) {
             $hash = $parts[0]
-            $file = $parts[1].TrimStart('*')
+            $file = $parts[1].TrimStart('*') -replace '^\./', ''
             if ($hash -match '^[0-9a-fA-F]{64}$' -and $file -eq $AssetName) {
                 return $hash.ToLowerInvariant()
             }
@@ -52,7 +78,7 @@ try {
     if ($Force -or -not (Test-Path $ytdlpOut)) {
         Write-Host "Fetching official yt-dlp SHA2-256SUMS..."
         $sumsUrl = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS"
-        $sumsText = (Invoke-WebRequest -Uri $sumsUrl -UseBasicParsing).Content
+        $sumsText = Get-RemoteUtf8Text -Uri $sumsUrl
         $expectedYtdlp = Parse-Sha256Entry -Text $sumsText -AssetName "yt-dlp.exe"
         if (-not $expectedYtdlp) {
             throw "Official SHA2-256SUMS missing entry for yt-dlp.exe"
@@ -93,7 +119,7 @@ try {
             try {
                 Write-Host "Downloading FFmpeg ($($m.Name))..."
                 Invoke-WebRequest -Uri $m.ZipUrl -OutFile $zipTmp -UseBasicParsing
-                $sumText = (Invoke-WebRequest -Uri $m.SumUrl -UseBasicParsing).Content
+                $sumText = Get-RemoteUtf8Text -Uri $m.SumUrl
                 $expectedZip = Parse-Sha256Entry -Text $sumText -AssetName $m.Asset
                 if (-not $expectedZip) {
                     throw "SHA-256 checksum missing for $($m.ZipUrl)"

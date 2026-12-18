@@ -31,15 +31,17 @@ jobs:
       - name: Check release packaging script syntax
         shell: pwsh
         run: |
-          $errors = $null
-          [void][System.Management.Automation.Language.Parser]::ParseFile(
-            (Resolve-Path "scripts/build-native-release.ps1"),
-            [ref]$null,
-            [ref]$errors
-          )
-          if ($errors -and $errors.Count -gt 0) {
-            $errors | ForEach-Object { Write-Error $_.ToString() }
-            exit 1
+          foreach ($script in @("scripts/build-native-release.ps1", "scripts/bundle-media-bins.ps1")) {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path $script),
+              [ref]$null,
+              [ref]$errors
+            )
+            if ($errors -and $errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error "${script}: $($_.ToString())" }
+              exit 1
+            }
           }
 
       - name: Cargo compiler check (all targets)

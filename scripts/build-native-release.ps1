@@ -34,8 +34,9 @@ try {
     $cleanVersion = $Version.Trim().TrimStart('v', 'V')
 
     if ($BundleMedia) {
+        $global:LASTEXITCODE = 0
         & (Join-Path $PSScriptRoot "bundle-media-bins.ps1") -OutDir "target/release"
-        if ($LASTEXITCODE -ne 0) {
+        if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
             throw "bundle-media-bins.ps1 failed with exit code $LASTEXITCODE"
         }
     }
