@@ -4,6 +4,12 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.0.3] - 2026-12-18
+
+### Fixed
+
+- **release:** decode UTF-8 byte[] checksum responses and fix bundle-media LASTEXITCODE guard (`6e12ac0`)
+
 ## [3.0.2] - 2026-12-18
 
 ### Changed
