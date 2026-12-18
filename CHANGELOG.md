@@ -4,6 +4,22 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.1.0] - 2026-12-18
+
+### Added
+
+- TradingView-style startup auto-update splash screen over the login backdrop with automatic download, progress indicator, signature verification, and 4-second fallback timeout.
+
+### Changed
+
+- Removed the "Continue offline" bypass from the desktop sign-in screen.
+- Enabled `v*` tag-triggered release builds in the GitHub Actions release pipeline.
+
+### Fixed
+
+- Fixed News Reader modal dimming caused by backdrop z-ordering (`Order::Middle` beneath `Order::Foreground` modal).
+- Fixed intermittent market tick stalls via FIFO active-symbol tick streaming in `TickHub`, 16ms realtime coalescing, idle stream watchdog with bounded reconnect backoff, O(1) Monitor watchlist indexing, and fresher WebSocket quote preservation over REST snapshots.
+
 ## [3.0.4] - 2026-12-18
 
 ### Fixed

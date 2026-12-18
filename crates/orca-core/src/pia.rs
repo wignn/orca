@@ -11,7 +11,11 @@ use crate::market_ipc::{market_tick_from_json, MarketTick, TickHub};
 
 const MAX_ACTIVE_TICKS_PER_FRAME: usize = 80;
 const MAX_OTHER_EVENTS_PER_BATCH: usize = 32;
-const REALTIME_COALESCE_INTERVAL: Duration = Duration::from_millis(33);
+const REALTIME_COALESCE_INTERVAL: Duration = Duration::from_millis(16);
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+const STREAM_IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+const RECONNECT_MIN_DELAY_MS: u64 = 350;
+const RECONNECT_MAX_DELAY_MS: u64 = 5_000;
 const DEFAULT_REALTIME_SYMBOLS: [&str; 6] = [
     "BTCUSDT_PERP",
     "ETHUSDT_PERP",
@@ -409,6 +413,7 @@ impl SubscriptionTracker {
 #[derive(Default)]
 struct StagedRealtime {
     ticks: HashMap<String, MarketTick>,
+    active_market_ticks: Vec<MarketTick>,
     active_ticks: Vec<serde_json::Value>,
     orderbook: Option<serde_json::Value>,
     other_events: Vec<serde_json::Value>,
@@ -452,12 +457,13 @@ impl RealtimeSink {
     fn stage_tick(&self, tick: MarketTick, active_raw: Option<serde_json::Value>) {
         let flush_now = {
             let mut staged = lock_or_recover(&self.staged);
-            staged.ticks.insert(tick.s.clone(), tick);
             if let Some(raw) = active_raw {
                 if staged.active_ticks.len() < MAX_ACTIVE_TICKS_PER_FRAME {
+                    staged.active_market_ticks.push(tick.clone());
                     staged.active_ticks.push(raw);
                 }
             }
+            staged.ticks.insert(tick.s.clone(), tick);
             staged.active_ticks.len() >= MAX_ACTIVE_TICKS_PER_FRAME
         };
         if flush_now {
@@ -504,9 +510,10 @@ impl RealtimeSink {
     }
 
     fn commit_staged(&self) {
-        let (ticks, active_ticks, orderbook, other_events) = {
+        let (ticks, active_market_ticks, active_ticks, orderbook, other_events) = {
             let mut staged = lock_or_recover(&self.staged);
             if staged.ticks.is_empty()
+                && staged.active_market_ticks.is_empty()
                 && staged.active_ticks.is_empty()
                 && staged.orderbook.is_none()
                 && staged.other_events.is_empty()
@@ -514,14 +521,22 @@ impl RealtimeSink {
                 return;
             }
             let ticks: Vec<MarketTick> = staged.ticks.drain().map(|(_, v)| v).collect();
+            let active_market_ticks = std::mem::take(&mut staged.active_market_ticks);
             let active_ticks = std::mem::take(&mut staged.active_ticks);
             let orderbook = staged.orderbook.take();
             let other_events = std::mem::take(&mut staged.other_events);
-            (ticks, active_ticks, orderbook, other_events)
+            (
+                ticks,
+                active_market_ticks,
+                active_ticks,
+                orderbook,
+                other_events,
+            )
         };
 
-        if !ticks.is_empty() {
-            self.tick_hub.push_batch(ticks.clone());
+        if !ticks.is_empty() || !active_market_ticks.is_empty() {
+            self.tick_hub
+                .push_batch_with_active(ticks.clone(), active_market_ticks);
         }
         if !ticks.is_empty() || !active_ticks.is_empty() || !other_events.is_empty() {
             self.emit(RealtimeEvent::TickBatch {
@@ -630,6 +645,11 @@ async fn sleep_or_stop(duration: Duration, stop_rx: &mut watch::Receiver<bool>) 
     }
 }
 
+fn reconnect_backoff_delay(consecutive_failures: u32) -> Duration {
+    let shifted = RECONNECT_MIN_DELAY_MS.saturating_mul(1_u64 << consecutive_failures.min(4));
+    Duration::from_millis(shifted.min(RECONNECT_MAX_DELAY_MS))
+}
+
 async fn run_realtime_loop(
     sink: Arc<RealtimeSink>,
     initial_symbols: Vec<String>,
@@ -645,6 +665,7 @@ async fn run_realtime_loop(
         initial_symbols
     };
     let mut tracker = SubscriptionTracker::new(defaults);
+    let mut consecutive_failures: u32 = 0;
 
     loop {
         if *stop_rx.borrow() {
@@ -657,6 +678,7 @@ async fn run_realtime_loop(
                 let err = format!("Client init error: {e}");
                 sink.emit_status(json!({ "connected": false, "error": err }));
                 sink.emit(RealtimeEvent::Disconnected(Some(err)));
+                consecutive_failures = consecutive_failures.saturating_add(1);
                 if sleep_or_stop(Duration::from_secs(3), &mut stop_rx).await {
                     break;
                 }
@@ -677,7 +699,9 @@ async fn run_realtime_loop(
                 let err = format!("WebSocket connect error: {e}");
                 sink.emit_status(json!({ "connected": false, "error": err }));
                 sink.emit(RealtimeEvent::Disconnected(Some(err)));
-                if sleep_or_stop(Duration::from_secs(2), &mut stop_rx).await {
+                consecutive_failures = consecutive_failures.saturating_add(1);
+                if sleep_or_stop(reconnect_backoff_delay(consecutive_failures), &mut stop_rx).await
+                {
                     break;
                 }
                 continue;
@@ -702,6 +726,11 @@ async fn run_realtime_loop(
 
         let mut fast_reconnect = false;
         let mut stopped = false;
+        let mut last_activity = tokio::time::Instant::now();
+        let mut idle_interval = tokio::time::interval(STREAM_IDLE_CHECK_INTERVAL);
+        idle_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Consume the immediate initial interval tick before entering the live select loop.
+        idle_interval.tick().await;
 
         loop {
             tokio::select! {
@@ -712,37 +741,53 @@ async fn run_realtime_loop(
                     break;
                 }
                 maybe_cmd = sub_rx.recv() => {
-                    let Some(cmd) = maybe_cmd else {
+                    let Some(first_cmd) = maybe_cmd else {
                         stopped = true;
                         break;
                     };
-                    let (delta, new_ob, needs_reset) = tracker.apply_command(cmd);
-                    if needs_reset {
+                    let (mut pending_delta, mut latest_ob, mut any_reset) = tracker.apply_command(first_cmd);
+                    while let Ok(extra_cmd) = sub_rx.try_recv() {
+                        let (delta, new_ob, needs_reset) = tracker.apply_command(extra_cmd);
+                        if !delta.is_empty() {
+                            pending_delta.extend(delta);
+                        }
+                        if new_ob.is_some() {
+                            latest_ob = new_ob;
+                        }
+                        any_reset |= needs_reset;
+                    }
+                    if any_reset {
                         sink.commit_staged();
                         // Bound upstream orderbook subscriptions by recycling cleanly with only active target.
-                        let _ = stream.close().await;
+                        let _ = tokio::time::timeout(Duration::from_secs(2), stream.close()).await;
                         fast_reconnect = true;
                         break;
                     }
-                    if !delta.is_empty() {
-                        let refs: Vec<&str> = delta.iter().map(String::as_str).collect();
+                    if !pending_delta.is_empty() {
+                        let refs: Vec<&str> = pending_delta.iter().map(String::as_str).collect();
                         let _ = stream.subscribe(&refs).await;
                     }
-                    if let Some(channel) = new_ob {
+                    if let Some(channel) = latest_ob {
                         let _ = stream.subscribe(&[channel.as_str()]).await;
                     }
                 }
                 event = stream.next_event() => {
                     match event {
-                        Ok(Some(msg)) => process_realtime_message(&sink, &tracker, msg),
+                        Ok(Some(msg)) => {
+                            last_activity = tokio::time::Instant::now();
+                            consecutive_failures = 0;
+                            process_realtime_message(&sink, &tracker, msg);
+                        }
                         Ok(None) => {
                             sink.commit_staged();
+                            consecutive_failures = consecutive_failures.saturating_add(1);
                             sink.emit_status(json!({ "connected": false, "status": "DISCONNECTED" }));
                             sink.emit(RealtimeEvent::Disconnected(None));
                             break;
                         }
                         Err(e) => {
                             sink.commit_staged();
+                            consecutive_failures = consecutive_failures.saturating_add(1);
                             let err = format!("Stream error: {e}");
                             sink.emit_status(json!({ "connected": false, "error": err }));
                             sink.emit(RealtimeEvent::Disconnected(Some(err)));
@@ -750,11 +795,23 @@ async fn run_realtime_loop(
                         }
                     }
                 }
+                _ = idle_interval.tick() => {
+                    if last_activity.elapsed() >= STREAM_IDLE_TIMEOUT {
+                        sink.commit_staged();
+                        sink.emit_status(json!({ "connected": false, "status": "RECONNECTING" }));
+                        sink.emit(RealtimeEvent::Disconnected(Some(
+                            "Realtime stream stalled; reconnecting".to_string(),
+                        )));
+                        let _ = tokio::time::timeout(Duration::from_secs(2), stream.close()).await;
+                        fast_reconnect = true;
+                        break;
+                    }
+                }
             }
         }
 
         if stopped {
-            let _ = stream.close().await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), stream.close()).await;
             sink.emit_status(json!({ "connected": false, "status": "DISCONNECTED" }));
             sink.emit(RealtimeEvent::Disconnected(None));
             break;
@@ -763,7 +820,7 @@ async fn run_realtime_loop(
         let delay = if fast_reconnect {
             Duration::from_millis(200)
         } else {
-            Duration::from_secs(2)
+            reconnect_backoff_delay(consecutive_failures)
         };
         if sleep_or_stop(delay, &mut stop_rx).await {
             break;
@@ -1250,6 +1307,11 @@ pub(crate) mod tests {
                 ]}
             }),
         );
+
+        let drained_active = hub.drain_active();
+        assert_eq!(drained_active.len(), 2);
+        assert_eq!(drained_active[0].p, 95000.0);
+        assert_eq!(drained_active[1].p, 95025.0);
 
         let drained = hub.drain();
         let by_sym: HashMap<String, f64> = drained.into_iter().map(|t| (t.s, t.p)).collect();

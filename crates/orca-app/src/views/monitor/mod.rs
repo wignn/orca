@@ -313,6 +313,7 @@ pub struct MonitorState {
     pub heatmap_universe: HeatmapUniverse,
     pub movers_category: String,
     pub watchlist_rows: Vec<WatchlistRow>,
+    watchlist_index: HashMap<String, usize>,
     pub daily_cache: HashMap<String, DailyChangeCacheEntry>,
     pub treasury_row: Option<WatchlistRow>,
     pub orderbook: Option<OrderBookView>,
@@ -348,6 +349,7 @@ impl MonitorState {
             heatmap_universe: HeatmapUniverse::UsTech,
             movers_category: "ALL".to_string(),
             watchlist_rows: Vec::new(),
+            watchlist_index: HashMap::new(),
             daily_cache: HashMap::new(),
             treasury_row: None,
             orderbook: None,
@@ -377,6 +379,16 @@ impl MonitorState {
         }
     }
 
+    fn rebuild_watchlist_index(&mut self) {
+        self.watchlist_index.clear();
+        for (idx, row) in self.watchlist_rows.iter().enumerate() {
+            let key = row.symbol.trim().to_ascii_uppercase();
+            if !key.is_empty() {
+                self.watchlist_index.entry(key).or_insert(idx);
+            }
+        }
+    }
+
     pub fn on_prices_loaded(&mut self, payload: &Value) {
         if payload.get("error").is_some()
             && payload
@@ -387,11 +399,47 @@ impl MonitorState {
         {
             return;
         }
+        let existing_by_sym: HashMap<String, &WatchlistRow> = self
+            .watchlist_rows
+            .iter()
+            .filter_map(|r| {
+                let key = r.symbol.trim().to_ascii_uppercase();
+                (!key.is_empty()).then_some((key, r))
+            })
+            .collect();
         let mut rows = decode_prices_rows(payload);
         for row in &mut rows {
             apply_daily_cache_to_row(row, &self.daily_cache);
+            let key = row.symbol.trim().to_ascii_uppercase();
+            if let Some(prev) = existing_by_sym.get(&key) {
+                let prev_is_newer = !prev.stale
+                    && match (prev.received_at_ms, row.received_at_ms) {
+                        (Some(p), Some(r)) => p > r,
+                        (Some(_), None) => true,
+                        _ => false,
+                    };
+                if prev_is_newer {
+                    row.last = prev.last;
+                    if prev.bid.is_some() {
+                        row.bid = prev.bid;
+                    }
+                    if prev.ask.is_some() {
+                        row.ask = prev.ask;
+                    }
+                    if prev.pct_24h.is_some() {
+                        row.pct_24h = prev.pct_24h;
+                        row.change_basis = prev.change_basis.clone();
+                    }
+                    if row.spark.len() < 2 && prev.spark.len() >= 2 {
+                        row.spark = prev.spark.clone();
+                    }
+                    row.received_at_ms = prev.received_at_ms;
+                    row.stale = false;
+                }
+            }
         }
         self.watchlist_rows = rows;
+        self.rebuild_watchlist_index();
     }
 
     pub fn on_daily_change_loaded(
@@ -605,32 +653,50 @@ impl MonitorState {
         }
     }
 
-    pub fn on_tick(&mut self, tick: &MarketTick, active_symbol: &str) {
+    fn update_watchlist_from_tick(&mut self, tick: &MarketTick) {
         let sym = tick.s.trim();
         if sym.is_empty() {
             return;
         }
-        if let Some(row) = self
-            .watchlist_rows
-            .iter_mut()
-            .find(|r| r.symbol.eq_ignore_ascii_case(sym))
-        {
-            apply_tick_to_row(row, tick);
-            if tick.chg24.is_none()
-                && (row.change_basis.is_none()
-                    || row.change_basis.as_deref() == Some(DAILY_CHANGE_BASIS))
-            {
-                let key = row.symbol.trim().to_ascii_uppercase();
-                if let Some(base) = self.daily_cache.get(&key).and_then(|e| e.baseline_close) {
-                    if let Some(pct) =
-                        orca_core::daily_change::pct_change_from_baseline(row.last, base)
-                    {
-                        row.pct_24h = Some(pct);
-                        row.change_basis = Some(DAILY_CHANGE_BASIS.to_string());
+        let key = sym.to_ascii_uppercase();
+        if self.watchlist_index.len() != self.watchlist_rows.len() {
+            self.rebuild_watchlist_index();
+        }
+        let mut idx = self.watchlist_index.get(&key).copied();
+        if idx.is_none() && !self.watchlist_rows.is_empty() {
+            self.rebuild_watchlist_index();
+            idx = self.watchlist_index.get(&key).copied();
+        }
+        if let Some(i) = idx {
+            if let Some(row) = self.watchlist_rows.get_mut(i) {
+                apply_tick_to_row(row, tick);
+                if tick.chg24.is_none()
+                    && (row.change_basis.is_none()
+                        || row.change_basis.as_deref() == Some(DAILY_CHANGE_BASIS))
+                {
+                    if let Some(base) = self.daily_cache.get(&key).and_then(|e| e.baseline_close) {
+                        if let Some(pct) =
+                            orca_core::daily_change::pct_change_from_baseline(row.last, base)
+                        {
+                            row.pct_24h = Some(pct);
+                            row.change_basis = Some(DAILY_CHANGE_BASIS.to_string());
+                        }
                     }
                 }
             }
         }
+    }
+
+    pub fn on_tick_watchlist_only(&mut self, tick: &MarketTick) {
+        self.update_watchlist_from_tick(tick);
+    }
+
+    pub fn on_active_tick(&mut self, tick: &MarketTick, active_symbol: &str) {
+        let sym = tick.s.trim();
+        if sym.is_empty() {
+            return;
+        }
+        self.update_watchlist_from_tick(tick);
         if sym.eq_ignore_ascii_case(active_symbol) {
             push_tick_pulse_point(&mut self.tick_pulse, tick.p, Utc::now().timestamp_millis());
             if let Some(entry) = TradeTapeEntry::from_tick(tick) {
@@ -640,6 +706,10 @@ impl MonitorState {
                 self.trade_tape.push_front(entry);
             }
         }
+    }
+
+    pub fn on_tick(&mut self, tick: &MarketTick, active_symbol: &str) {
+        self.on_active_tick(tick, active_symbol);
     }
 
     pub fn on_symbol_changed(&mut self, _new_symbol: &str) {
@@ -1705,6 +1775,80 @@ mod tests {
             state.last_workspace_scroll_y
         );
 
+        state.live_tv.shutdown();
+    }
+
+    #[test]
+    fn prices_snapshot_preserves_newer_live_ws_tick_and_index_updates_in_place() {
+        let repaint: RepaintHook = std::sync::Arc::new(|| {});
+        let mut state = MonitorState::new(repaint);
+
+        state.on_prices_loaded(&serde_json::json!({
+            "items": [
+                {
+                    "symbol": "BTCUSDT_PERP",
+                    "price": 90_000.0,
+                    "timestamp_ms": 1_700_000_000_000_i64,
+                    "change_24h_pct": 1.25
+                },
+                {
+                    "symbol": "ETHUSDT_PERP",
+                    "price": 3_200.0,
+                    "timestamp_ms": 1_700_000_000_000_i64
+                }
+            ]
+        }));
+        assert_eq!(state.watchlist_rows.len(), 2);
+
+        state.on_tick(
+            &MarketTick {
+                s: "BTCUSDT_PERP".to_string(),
+                p: 91_450.0,
+                t: 1_700_000_050_000,
+                v: 0.5,
+                d: 1,
+                bid: Some(91_449.0),
+                ask: Some(91_451.0),
+                live: Some(true),
+                ..Default::default()
+            },
+            "BTCUSDT_PERP",
+        );
+        assert_eq!(state.watchlist_rows[0].last, 91_450.0);
+        assert_eq!(state.trade_tape.len(), 1);
+        assert_eq!(state.tick_pulse.len(), 1);
+
+        // Stale REST snapshot arriving after newer WS tick must NOT overwrite newer live price.
+        state.on_prices_loaded(&serde_json::json!({
+            "items": [
+                {
+                    "symbol": "BTCUSDT_PERP",
+                    "price": 90_100.0,
+                    "timestamp_ms": 1_700_000_010_000_i64
+                },
+                {
+                    "symbol": "ETHUSDT_PERP",
+                    "price": 3_250.0,
+                    "timestamp_ms": 1_700_000_020_000_i64
+                }
+            ]
+        }));
+        assert_eq!(state.watchlist_rows[0].last, 91_450.0);
+        assert_eq!(state.watchlist_rows[0].received_at_ms, Some(1_700_000_050_000));
+        assert_eq!(state.watchlist_rows[1].last, 3_250.0);
+
+        // on_tick_watchlist_only updates watchlist without pushing duplicate tape/pulse entry.
+        state.on_tick_watchlist_only(&MarketTick {
+            s: "BTCUSDT_PERP".to_string(),
+            p: 91_500.0,
+            t: 1_700_000_060_000,
+            v: 0.1,
+            d: 1,
+            live: Some(true),
+            ..Default::default()
+        });
+        assert_eq!(state.watchlist_rows[0].last, 91_500.0);
+        assert_eq!(state.trade_tape.len(), 1);
         state.live_tv.shutdown();
     }
 }

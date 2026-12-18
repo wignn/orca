@@ -1803,14 +1803,17 @@ pub fn render_news_reader_modal(
     now: Instant,
 ) -> Vec<NewsReaderAction> {
     let mut actions = Vec::new();
-    let screen = ctx.input(|i| i.content_rect());
+    let screen = ctx.viewport_rect();
 
     // Backdrop Scrim
     egui::Area::new(egui::Id::unique("news_reader_backdrop"))
-        .order(Order::Foreground)
+        .order(Order::Middle)
+        .fade_in(false)
+        .default_size(screen.size())
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
             let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            crate::shell::consume_scroll_if_hovered(ui, rect);
             ui.painter()
                 .rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(165));
             if resp.clicked() {
@@ -1840,6 +1843,8 @@ pub fn render_news_reader_modal(
 
     egui::Area::new(egui::Id::unique("news_reader_modal_box"))
         .order(Order::Foreground)
+        .fade_in(false)
+        .default_size(vec2(modal_w, modal_h))
         .fixed_pos(modal_pos)
         .show(ctx, |ui| {
             ui.set_min_size(vec2(modal_w, modal_h));
@@ -2987,5 +2992,155 @@ mod tests {
         ready_out.drop_without_applying_deltas();
         assert!(inner_w <= 1260.5);
         assert!(shapes_dbg.contains("texture_id"));
+    }
+
+    fn shape_contains_fill(shape: &egui::epaint::Shape, target: Color32) -> bool {
+        match shape {
+            egui::epaint::Shape::Vec(list) => list.iter().any(|s| shape_contains_fill(s, target)),
+            egui::epaint::Shape::Rect(r) => r.fill == target,
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn news_reader_backdrop_stays_below_modal_and_modal_close_works() {
+        let item = sample_item(
+            "42",
+            "Fed rate path headline",
+            "Reuters",
+            Some("High"),
+            "Paragraph one inside reader body.\n\nParagraph two inside reader body.",
+        );
+        let theme = OrcaTheme::default();
+        let settings = SettingsViewState::default();
+        let mut thumbs = NewsThumbCache::new();
+        let mut reader = NewsReaderState::new(item);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 820.0));
+        let scrim_color = Color32::from_black_alpha(165);
+
+        let mut frame_time = 0.0_f64;
+
+        // Frame 0: egui::Area runs a sizing pass (Shape::Noop) before painting visibly on Frame 1+.
+        frame_time += 0.2;
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(frame_time),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = render_news_reader_modal(
+                    ui.ctx(),
+                    &theme,
+                    &mut reader,
+                    &settings,
+                    &mut thumbs,
+                    Instant::now(),
+                );
+            },
+        )
+        .drop_without_applying_deltas();
+
+        let mut run_modal = |events: Vec<egui::Event>, reader: &mut NewsReaderState| {
+            let mut emitted = Vec::new();
+            frame_time += 0.2;
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(frame_time),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                emitted = render_news_reader_modal(
+                    ui.ctx(),
+                    &theme,
+                    reader,
+                    &settings,
+                    &mut thumbs,
+                    Instant::now(),
+                );
+            });
+            let backdrop_idx = out
+                .shapes
+                .iter()
+                .position(|s| shape_contains_fill(&s.shape, scrim_color));
+            let modal_text_idx = out
+                .shapes
+                .iter()
+                .position(|s| format!("{s:?}").contains("Fed rate path headline"));
+            let texts = collect_text_rects(&out.shapes);
+            out.drop_without_applying_deltas();
+            let b = backdrop_idx.expect("backdrop scrim shape missing");
+            let m = modal_text_idx.expect("modal headline shape missing");
+            let close_rect = find_text_rect(&texts, "ESC");
+            (emitted, b, m, close_rect)
+        };
+
+        // Warmup layout pass
+        let (acts0, b0, m0, _) = run_modal(vec![], &mut reader);
+        assert!(acts0.is_empty());
+        assert!(b0 < m0, "backdrop ({b0}) must render strictly beneath modal ({m0})");
+
+        // Click inside modal body -> should NOT close and backdrop must still stay behind modal.
+        let body_pt = Pos2::new(640.0, 420.0);
+        let _ = run_modal(vec![egui::Event::PointerMoved(body_pt)], &mut reader);
+        let _ = run_modal(
+            vec![
+                egui::Event::PointerMoved(body_pt),
+                egui::Event::PointerButton {
+                    pos: body_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut reader,
+        );
+        let (acts_body, b1, m1, close_rect) = run_modal(
+            vec![
+                egui::Event::PointerMoved(body_pt),
+                egui::Event::PointerButton {
+                    pos: body_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut reader,
+        );
+        assert!(acts_body.is_empty(), "clicking modal body must not emit Close: {acts_body:?}");
+        assert!(
+            b1 < m1,
+            "after clicking modal, backdrop ({b1}) must stay beneath modal ({m1})"
+        );
+
+        // Click ESC close button inside modal -> emits Close.
+        let esc_pt = close_rect.center();
+        let _ = run_modal(
+            vec![
+                egui::Event::PointerMoved(esc_pt),
+                egui::Event::PointerButton {
+                    pos: esc_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut reader,
+        );
+        let (acts_close, _, _, _) = run_modal(
+            vec![
+                egui::Event::PointerMoved(esc_pt),
+                egui::Event::PointerButton {
+                    pos: esc_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut reader,
+        );
+        assert!(acts_close.contains(&NewsReaderAction::Close));
     }
 }

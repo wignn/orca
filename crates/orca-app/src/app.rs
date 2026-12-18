@@ -54,7 +54,8 @@ use crate::views::alpha::{
 };
 use crate::views::auth_screen::{
     decode_circular_avatar, load_login_bg_texture, paint_login_wallpaper, render_account_modal,
-    render_help_modal, render_login_window, AuthScreenAction,
+    render_help_modal, render_login_window, render_startup_update_screen, AuthScreenAction,
+    StartupUpdateAction,
 };
 use crate::views::detached::{
     render_detached_chart_windows, DetachedChartAction, DetachedChartWindow, MAX_DETACHED_CHARTS,
@@ -95,6 +96,14 @@ const RECENT_SYMBOLS_KEY: &str = "orca_recent_symbols_v1";
 const MAX_RECENT_SYMBOLS: usize = 8;
 const MAX_CONCURRENT_DAILY_CHANGE: usize = 4;
 const MAX_DAILY_CHANGE_QUEUE: usize = 80;
+const STARTUP_UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(4);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartupUpdateGate {
+    Checking { started_at: Instant },
+    Updating,
+    Done,
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -149,6 +158,7 @@ pub struct OrcaApp {
     symbol_search: SymbolSearchDialog,
     symbol_instruments: Vec<Instrument>,
     window_login_mode: Option<bool>,
+    startup_update_gate: StartupUpdateGate,
     terminal_geometry: Option<WindowGeometryPrefs>,
     terminal_geometry_dirty: bool,
     last_geometry_sync: Instant,
@@ -226,7 +236,10 @@ impl OrcaApp {
             if std::env::var_os("ORCA_SKIP_MEDIA_BOOTSTRAP").is_none() {
                 app.spawn_media_runtime_bootstrap();
             }
-            if !cfg!(test) {
+            if !cfg!(test) && std::env::var_os("ORCA_SKIP_STARTUP_UPDATE").is_none() {
+                app.startup_update_gate = StartupUpdateGate::Checking {
+                    started_at: Instant::now(),
+                };
                 app.spawn_update_check(true);
             }
         }
@@ -352,6 +365,7 @@ impl OrcaApp {
             symbol_search,
             symbol_instruments,
             window_login_mode: None,
+            startup_update_gate: StartupUpdateGate::Done,
             terminal_geometry,
             terminal_geometry_dirty: false,
             last_geometry_sync: Instant::now(),
@@ -491,8 +505,16 @@ impl OrcaApp {
         });
     }
 
+    fn is_startup_update_splash_active(&self) -> bool {
+        !self.offline_preview && self.startup_update_gate != StartupUpdateGate::Done
+    }
+
     fn is_login_only_mode(&self) -> bool {
         self.auth.is_none() && !self.offline_preview
+    }
+
+    fn is_compact_window_mode(&self) -> bool {
+        !self.offline_preview && (self.is_startup_update_splash_active() || self.auth.is_none())
     }
 
     fn open_symbol_search(&mut self) {
@@ -1060,43 +1082,75 @@ impl OrcaApp {
                     self.research_view.on_research_loaded(request_key, result);
                 }
                 CoreEvent::UpdateChecked { silent, result } => {
-                    let upd = &mut self.settings_state.updater;
-                    match result {
-                        Ok(UpdateCheckResult::UpToDate { latest_version, .. }) => {
-                            upd.status = UpdaterStatus::UpToDate;
-                            upd.available_version = latest_version;
-                            upd.error = None;
-                            if !silent {
-                                self.set_cmd_hint("ORCA Enterprise is up to date".to_string());
-                            }
-                        }
-                        Ok(UpdateCheckResult::Available(info)) => {
-                            let ver = info.version.clone();
-                            upd.status = UpdaterStatus::Available;
-                            upd.available_version = Some(ver.clone());
-                            upd.release_notes = info.notes;
-                            upd.download_url = Some(info.download_url);
-                            upd.signature = Some(info.signature);
-                            upd.pub_date = info.pub_date;
-                            upd.downloaded_path = None;
-                            upd.error = None;
-                            upd.dismissed = false;
-                            self.push_log("INFO", format!("Update available: v{ver}"));
-                            if !silent {
-                                self.set_cmd_hint(format!("Update available: v{ver}"));
-                            }
-                        }
-                        Err(err) => {
-                            if silent {
-                                if upd.status == UpdaterStatus::Checking {
-                                    upd.status = UpdaterStatus::Idle;
+                    let mut trigger_startup_download = false;
+                    {
+                        let upd = &mut self.settings_state.updater;
+                        match result {
+                            Ok(UpdateCheckResult::UpToDate { latest_version, .. }) => {
+                                upd.status = UpdaterStatus::UpToDate;
+                                upd.available_version = latest_version;
+                                upd.error = None;
+                                if matches!(
+                                    self.startup_update_gate,
+                                    StartupUpdateGate::Checking { .. }
+                                        | StartupUpdateGate::Updating
+                                ) {
+                                    self.startup_update_gate = StartupUpdateGate::Done;
                                 }
-                            } else {
-                                upd.status = UpdaterStatus::Error;
-                                upd.error = Some(err.clone());
-                                self.push_log("WARN", format!("Update check failed: {err}"));
+                                if !silent {
+                                    self.set_cmd_hint("ORCA Enterprise is up to date".to_string());
+                                }
+                            }
+                            Ok(UpdateCheckResult::Available(info)) => {
+                                let ver = info.version.clone();
+                                upd.status = UpdaterStatus::Available;
+                                upd.available_version = Some(ver.clone());
+                                upd.release_notes = info.notes;
+                                upd.download_url = Some(info.download_url);
+                                upd.signature = Some(info.signature);
+                                upd.pub_date = info.pub_date;
+                                upd.downloaded_path = None;
+                                upd.error = None;
+                                upd.dismissed = false;
+                                if matches!(
+                                    self.startup_update_gate,
+                                    StartupUpdateGate::Checking { .. }
+                                ) {
+                                    self.startup_update_gate = StartupUpdateGate::Updating;
+                                    trigger_startup_download = true;
+                                }
+                                self.push_log("INFO", format!("Update available: v{ver}"));
+                                if !silent {
+                                    self.set_cmd_hint(format!("Update available: v{ver}"));
+                                }
+                            }
+                            Err(err) => {
+                                if silent {
+                                    if upd.status == UpdaterStatus::Checking {
+                                        upd.status = UpdaterStatus::Idle;
+                                    }
+                                    if matches!(
+                                        self.startup_update_gate,
+                                        StartupUpdateGate::Checking { .. }
+                                    ) {
+                                        self.startup_update_gate = StartupUpdateGate::Done;
+                                    }
+                                } else {
+                                    upd.status = UpdaterStatus::Error;
+                                    upd.error = Some(err.clone());
+                                    if matches!(
+                                        self.startup_update_gate,
+                                        StartupUpdateGate::Checking { .. }
+                                    ) {
+                                        self.startup_update_gate = StartupUpdateGate::Updating;
+                                    }
+                                    self.push_log("WARN", format!("Update check failed: {err}"));
+                                }
                             }
                         }
+                    }
+                    if trigger_startup_download {
+                        self.spawn_update_download();
                     }
                 }
                 CoreEvent::UpdateDownloadProgress { downloaded, total } => {
@@ -1130,6 +1184,12 @@ impl OrcaApp {
             }
         }
 
+        if let StartupUpdateGate::Checking { started_at } = self.startup_update_gate {
+            if started_at.elapsed() >= STARTUP_UPDATE_CHECK_TIMEOUT {
+                self.startup_update_gate = StartupUpdateGate::Done;
+            }
+        }
+
         if let Some(until) = self.cmd_hint_until {
             if Instant::now() >= until {
                 self.cmd_hint = None;
@@ -1138,9 +1198,13 @@ impl OrcaApp {
         }
 
         let drained_ticks = self.core.ticks().drain();
-        if !drained_ticks.is_empty() {
-            for tick in drained_ticks {
-                self.monitor.on_tick(&tick, &self.active_symbol);
+        let drained_active = self.core.ticks().drain_active();
+        let had_new_ticks = !drained_ticks.is_empty() || !drained_active.is_empty();
+        let active_stream_handled = !drained_active.is_empty();
+
+        if !drained_active.is_empty() {
+            for tick in drained_active {
+                self.monitor.on_active_tick(&tick, &self.active_symbol);
                 if !self.alpha_replay.is_active()
                     && !self.chart_panel.is_sample_data()
                     && !self.chart_panel.has_feed()
@@ -1165,12 +1229,44 @@ impl OrcaApp {
             }
         }
 
-        if !self.ticks.is_empty() {
+        if !drained_ticks.is_empty() {
+            for tick in drained_ticks {
+                let tick_sym = tick.s.trim();
+                let matches_active =
+                    !tick_sym.is_empty() && tick_sym.eq_ignore_ascii_case(&self.active_symbol);
+                if active_stream_handled && matches_active {
+                    self.monitor.on_tick_watchlist_only(&tick);
+                } else {
+                    self.monitor.on_tick(&tick, &self.active_symbol);
+                    if !self.alpha_replay.is_active()
+                        && !self.chart_panel.is_sample_data()
+                        && !self.chart_panel.has_feed()
+                        && matches_active
+                    {
+                        self.chart_panel.apply_tick(&tick);
+                    }
+                    if !tick_sym.is_empty() {
+                        for win in &mut self.detached_charts {
+                            if win.symbol.eq_ignore_ascii_case(tick_sym) {
+                                win.last_price = Some(tick.p);
+                                if !win.chart_panel.is_sample_data() {
+                                    win.chart_panel.apply_tick(&tick);
+                                }
+                            }
+                        }
+                    }
+                    self.tick_msg_count = self.tick_msg_count.saturating_add(1);
+                }
+                self.ticks.insert(tick.s.clone(), tick);
+            }
+        }
+
+        if had_new_ticks && !self.ticks.is_empty() {
             let closed = self.alpha_paper.update_marks(&self.ticks);
             if !closed.is_empty() {
                 self.save_paper_account();
             }
-            for trade in closed {
+            for trade in &closed {
                 self.push_log(
                     "INFO",
                     format!(
@@ -1193,7 +1289,9 @@ impl OrcaApp {
                     .list_alerts()
                     .unwrap_or_else(|_| self.alpha_alerts.alerts.clone());
             }
-            self.sync_alpha_chart_overlays();
+            if !closed.is_empty() || !triggered.is_empty() {
+                self.sync_alpha_chart_overlays();
+            }
         }
     }
 
@@ -1291,6 +1389,9 @@ impl OrcaApp {
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.is_startup_update_splash_active() {
+            return;
+        }
         if self.is_login_only_mode() {
             let mut escape_pressed = false;
             ctx.input(|input| {
@@ -4779,7 +4880,8 @@ impl OrcaApp {
     }
 
     fn render_update_banner(&mut self, ctx: &egui::Context) {
-        let show_banner = !self.settings_state.updater.dismissed
+        let show_banner = !self.is_startup_update_splash_active()
+            && !self.settings_state.updater.dismissed
             && matches!(
                 self.settings_state.updater.status,
                 UpdaterStatus::Available | UpdaterStatus::Downloading | UpdaterStatus::ReadyToInstall
@@ -5225,20 +5327,20 @@ impl OrcaApp {
         }
     }
     fn sync_viewport_window_mode(&mut self, ctx: &egui::Context) {
-        if !self.auth_checked && !self.offline_preview {
+        if !self.is_startup_update_splash_active() && !self.auth_checked && !self.offline_preview {
             return;
         }
-        let login_mode = self.is_login_only_mode();
-        if self.window_login_mode == Some(login_mode) {
+        let compact_mode = self.is_compact_window_mode();
+        if self.window_login_mode == Some(compact_mode) {
             return;
         }
-        self.window_login_mode = Some(login_mode);
+        self.window_login_mode = Some(compact_mode);
         if cfg!(test) {
             return;
         }
 
         let monitor_size = ctx.input(|i| i.viewport().monitor_size);
-        if login_mode {
+        if compact_mode {
             let size = egui::vec2(LOGIN_WINDOW_SIZE[0], LOGIN_WINDOW_SIZE[1]);
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
@@ -5372,7 +5474,7 @@ impl OrcaApp {
     }
 
     fn capture_terminal_geometry(&mut self, ctx: &egui::Context) {
-        if cfg!(test) || self.is_login_only_mode() || self.offline_preview {
+        if cfg!(test) || self.is_compact_window_mode() || self.offline_preview {
             return;
         }
         let (minimized, fullscreen, maximized, inner_rect, outer_rect) = ctx.input(|i| {
@@ -5433,6 +5535,60 @@ impl OrcaApp {
     fn render_shell(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.sync_viewport_window_mode(ctx);
 
+        if self.is_startup_update_splash_active() {
+            if self.login_bg_tex.is_none() {
+                self.login_bg_tex = load_login_bg_texture(ctx);
+            }
+            paint_login_wallpaper(
+                ui.painter(),
+                ctx.content_rect(),
+                &self.theme,
+                self.login_bg_tex.as_ref(),
+            );
+
+            let mut update_action = None;
+            CentralPanel::default()
+                .frame(Frame::NONE.fill(egui::Color32::TRANSPARENT))
+                .show(ui, |ui| {
+                    update_action = render_startup_update_screen(
+                        ui,
+                        &self.theme,
+                        &self.settings_state.updater,
+                        env!("CARGO_PKG_VERSION"),
+                    );
+                    render_login_overlay_chrome(ui, ctx, &self.theme);
+                });
+
+            match update_action {
+                Some(StartupUpdateAction::InstallAndRestart) => {
+                    self.launch_verified_installer(ctx);
+                }
+                Some(StartupUpdateAction::RetryCheckOrDownload) => {
+                    let has_download = self.settings_state.updater.available_version.is_some()
+                        && self.settings_state.updater.download_url.is_some()
+                        && self.settings_state.updater.signature.is_some();
+                    if has_download {
+                        self.startup_update_gate = StartupUpdateGate::Updating;
+                        self.spawn_update_download();
+                    } else {
+                        self.settings_state.updater.status = UpdaterStatus::Idle;
+                        self.startup_update_gate = StartupUpdateGate::Checking {
+                            started_at: Instant::now(),
+                        };
+                        self.spawn_update_check(false);
+                    }
+                }
+                Some(StartupUpdateAction::Skip) => {
+                    self.startup_update_gate = StartupUpdateGate::Done;
+                    self.settings_state.updater.dismissed = true;
+                }
+                None => {}
+            }
+
+            paint_frameless_window_border(ctx, &self.theme);
+            return;
+        }
+
         if self.is_login_only_mode() {
             if self.login_bg_tex.is_none() {
                 self.login_bg_tex = load_login_bg_texture(ctx);
@@ -5462,10 +5618,6 @@ impl OrcaApp {
             match login_action {
                 Some(AuthScreenAction::SignInGoogle) => self.trigger_google_login(),
                 Some(AuthScreenAction::CancelSignIn) => self.cancel_google_login(),
-                Some(AuthScreenAction::PreviewOffline) => {
-                    self.offline_preview = true;
-                    self.fetch_active_candles();
-                }
                 _ => {}
             }
 
@@ -5721,7 +5873,11 @@ impl eframe::App for OrcaApp {
         self.poll_alpha_sentinel();
         self.handle_global_shortcuts(&ctx);
         self.render_shell(ui, &ctx);
-        ctx.request_repaint_after(Duration::from_secs(1));
+        if self.ws_connected && matches!(self.active_view, ViewId::Monitor | ViewId::Alpha) {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        } else {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -7213,7 +7369,7 @@ mod tests {
         assert!(shapes_dbg.contains("ORCA Enterprise"));
         assert!(shapes_dbg.contains("Sign in to continue"));
         assert!(shapes_dbg.contains("Continue with Google"));
-        assert!(shapes_dbg.contains("Continue offline"));
+        assert!(!shapes_dbg.contains("Continue offline"));
         assert!(!shapes_dbg.contains("AUTHENTICATION"));
         assert!(!shapes_dbg.contains("READY"));
         assert!(!shapes_dbg.contains("ENTERPRISE · SIGN IN"));
@@ -7692,6 +7848,139 @@ mod tests {
             );
             out.drop_without_applying_deltas();
         }
+
+        app.core.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn startup_update_gate_auto_downloads_on_available_and_clears_on_up_to_date_or_skip() {
+        let (mut app, dir, ctx) = test_app();
+        app.auth = Some(AuthProfile {
+            name: Some("Tester".to_string()),
+            email: Some("tester@example.com".to_string()),
+            avatar_url: None,
+        });
+        app.auth_checked = true;
+        app.offline_preview = false;
+        app.startup_update_gate = StartupUpdateGate::Checking {
+            started_at: Instant::now(),
+        };
+        app.settings_state.updater.status = UpdaterStatus::Checking;
+        assert!(app.is_startup_update_splash_active());
+        assert!(app.is_compact_window_mode());
+
+        // Renders startup update splash over login-bg.jpg without terminal bars, and F2 stays blocked.
+        let compact = egui::vec2(LOGIN_WINDOW_SIZE[0], LOGIN_WINDOW_SIZE[1]);
+        let initial_view = app.active_view;
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, compact)),
+                events: vec![egui::Event::Key {
+                    key: Key::F2,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                app.handle_global_shortcuts(&ctx);
+                app.render_shell(ui, &ctx);
+            },
+        );
+        let dbg = format!("{:?}", out.shapes);
+        out.drop_without_applying_deltas();
+        assert_eq!(app.active_view, initial_view);
+        assert!(app.login_bg_tex.is_some());
+        assert!(dbg.contains("Checking for updates"));
+        assert!(!dbg.contains("WS GATEWAY"));
+
+        // Available update immediately enters Updating and triggers download.
+        app.core.emit(CoreEvent::UpdateChecked {
+            silent: true,
+            result: Ok(UpdateCheckResult::Available(UpdateInfo {
+                version: "9.9.9".to_owned(),
+                notes: "Release note".to_owned(),
+                pub_date: None,
+                download_url: "invalid://no-host/orca-setup.exe".to_owned(),
+                signature: "sig".to_owned(),
+            })),
+        });
+        app.drain_backend();
+        assert_eq!(app.startup_update_gate, StartupUpdateGate::Updating);
+        assert_eq!(app.settings_state.updater.status, UpdaterStatus::Downloading);
+        assert!(app.is_startup_update_splash_active());
+
+        // UpToDate clears the startup gate and exits compact splash mode for signed-in users.
+        app.core.emit(CoreEvent::UpdateChecked {
+            silent: true,
+            result: Ok(UpdateCheckResult::UpToDate {
+                current_version: "3.0.4".to_owned(),
+                latest_version: Some("3.0.4".to_owned()),
+            }),
+        });
+        app.drain_backend();
+        assert_eq!(app.startup_update_gate, StartupUpdateGate::Done);
+        assert!(!app.is_startup_update_splash_active());
+        assert!(!app.is_compact_window_mode());
+
+        // Timed-out initial check also clears startup gate automatically.
+        app.startup_update_gate = StartupUpdateGate::Checking {
+            started_at: Instant::now() - Duration::from_secs(10),
+        };
+        app.drain_backend();
+        assert_eq!(app.startup_update_gate, StartupUpdateGate::Done);
+
+        app.core.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn drain_backend_drains_active_tick_stream_without_duplicates() {
+        let (mut app, dir, _ctx) = test_app();
+        app.active_symbol = "BTCUSDT_PERP".to_string();
+
+        app.core.ticks().push_batch_with_active(
+            vec![MarketTick {
+                s: "BTCUSDT_PERP".to_string(),
+                p: 95_200.0,
+                t: 1_700_000_000_200,
+                v: 0.4,
+                d: 1,
+                live: Some(true),
+                ..Default::default()
+            }],
+            vec![
+                MarketTick {
+                    s: "BTCUSDT_PERP".to_string(),
+                    p: 95_100.0,
+                    t: 1_700_000_000_100,
+                    v: 0.3,
+                    d: -1,
+                    live: Some(true),
+                    ..Default::default()
+                },
+                MarketTick {
+                    s: "BTCUSDT_PERP".to_string(),
+                    p: 95_200.0,
+                    t: 1_700_000_000_200,
+                    v: 0.4,
+                    d: 1,
+                    live: Some(true),
+                    ..Default::default()
+                },
+            ],
+        );
+
+        app.drain_backend();
+        // Two active ticks -> counted once (no duplicate count from latest map).
+        assert_eq!(app.tick_msg_count, 2);
+        assert_eq!(app.monitor.trade_tape.len(), 2);
+        assert_eq!(app.monitor.trade_tape[0].price, 95_200.0);
+        assert_eq!(app.monitor.trade_tape[1].price, 95_100.0);
+        assert_eq!(app.ticks.get("BTCUSDT_PERP").map(|t| t.p), Some(95_200.0));
 
         app.core.shutdown();
         let _ = std::fs::remove_dir_all(dir);

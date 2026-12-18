@@ -1,9 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   buildChangelogEntry,
   bumpSemver,
   classifyCommits,
   parseSemver,
+  runReleaseBump,
   updateCargoLockVersion,
   updateCargoTomlVersion,
   updateJsonVersion,
@@ -214,5 +219,74 @@ describe("version file updaters", () => {
     expect(lock).toContain('name = "orca-core"\nversion = "3.1.0"');
     expect(lock).toContain('name = "orca-app"\nversion = "3.1.0"');
     expect(lock).toContain('name = "egui"\nversion = "0.37.0"');
+  });
+});
+
+describe("tag-triggered release mode", () => {
+  test("validates matching workspace version, extracts curated notes without mutating files, and rejects mismatches", () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "orca-tag-release-"));
+    try {
+      const run = (cmd, args) =>
+        execFileSync(cmd, args, { cwd: tempDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+
+      run("git", ["init"]);
+      run("git", ["config", "user.name", "ORCA Test"]);
+      run("git", ["config", "user.email", "test@example.com"]);
+
+      fs.writeFileSync(
+        path.join(tempDir, "Cargo.toml"),
+        '[workspace]\nresolver = "2"\nmembers = []\n\n[workspace.package]\nversion = "3.0.4"\n',
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(tempDir, "CHANGELOG.md"),
+        "# Changelog\n\n## [3.0.4] - 2026-12-18\n\n### Fixed\n\n- Prior release.\n",
+        "utf8",
+      );
+      run("git", ["add", "."]);
+      run("git", ["commit", "-m", "chore: initial 3.0.4"]);
+      run("git", ["tag", "-a", "v3.0.4", "-m", "Release v3.0.4"]);
+
+      fs.writeFileSync(
+        path.join(tempDir, "Cargo.toml"),
+        '[workspace]\nresolver = "2"\nmembers = []\n\n[workspace.package]\nversion = "3.1.0"\n',
+        "utf8",
+      );
+      const changelog310 =
+        "# Changelog\n\n## [3.1.0] - 2026-12-18\n\n### Added\n\n- TradingView-style startup update splash.\n\n## [3.0.4] - 2026-12-18\n\n### Fixed\n\n- Prior release.\n";
+      fs.writeFileSync(path.join(tempDir, "CHANGELOG.md"), changelog310, "utf8");
+      run("git", ["add", "."]);
+      run("git", ["commit", "-m", "feat(app): bump to 3.1.0"]);
+      run("git", ["tag", "-a", "v3.1.0", "-m", "Release v3.1.0"]);
+
+      const notesOut = path.join(tempDir, "out", "release-notes.md");
+      const res = runReleaseBump({
+        bump: "tag",
+        tag: "v3.1.0",
+        dryRun: true,
+        rootDir: tempDir,
+        notesOut,
+      });
+
+      expect(res.shouldRelease).toBe(true);
+      expect(res.nextVersion).toBe("3.1.0");
+      expect(res.tag).toBe("v3.1.0");
+      expect(res.bumpType).toBe("tag");
+      expect(res.releaseNotes).toContain("TradingView-style startup update splash.");
+      expect(res.releaseNotes).not.toContain("Prior release.");
+      expect(fs.readFileSync(notesOut, "utf8")).toContain("TradingView-style startup update splash.");
+      expect(fs.readFileSync(path.join(tempDir, "CHANGELOG.md"), "utf8")).toBe(changelog310);
+
+      expect(() =>
+        runReleaseBump({
+          bump: "tag",
+          tag: "v3.2.0",
+          dryRun: true,
+          rootDir: tempDir,
+        }),
+      ).toThrow('Tag "v3.2.0" does not match workspace version "3.1.0"');
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });

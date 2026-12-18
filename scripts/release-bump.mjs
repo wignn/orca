@@ -389,6 +389,7 @@ function parseArgs(argv) {
   const opts = {
     bump: "auto",
     dryRun: false,
+    tag: "",
     outputJson: "",
     notesOut: "",
     date: new Date().toISOString().slice(0, 10),
@@ -401,6 +402,8 @@ function parseArgs(argv) {
       opts.dryRun = true;
     } else if (arg === "--bump" && argv[i + 1]) {
       opts.bump = argv[++i];
+    } else if (arg === "--tag" && argv[i + 1]) {
+      opts.tag = argv[++i];
     } else if (arg === "--output-json" && argv[i + 1]) {
       opts.outputJson = argv[++i];
     } else if (arg === "--notes-out" && argv[i + 1]) {
@@ -461,8 +464,23 @@ export function runReleaseBump(opts) {
     };
   }
 
-  const logArgs = latestTag
-    ? ["log", `${latestTag}..HEAD`, "--pretty=format:%H%x1f%s%x1f%b%x1e"]
+  let explicitTagVersion = null;
+  let logBaseTag = latestTag;
+  if (opts.bump === "tag") {
+    const explicitTag = String(opts.tag || currentTag).trim();
+    if (!/^v\d+\.\d+\.\d+$/.test(explicitTag)) {
+      throw new Error(`Invalid release tag: "${explicitTag}"`);
+    }
+    const tagVersion = explicitTag.replace(/^v/i, "");
+    if (tagVersion !== currentVersion) {
+      throw new Error(`Tag "${explicitTag}" does not match workspace version "${currentVersion}"`);
+    }
+    explicitTagVersion = tagVersion;
+    logBaseTag = validTags.find((t) => t !== explicitTag) || null;
+  }
+
+  const logArgs = logBaseTag
+    ? ["log", `${logBaseTag}..HEAD`, "--pretty=format:%H%x1f%s%x1f%b%x1e"]
     : ["log", "-n", "50", "--pretty=format:%H%x1f%s%x1f%b%x1e"];
   const rawLog = runGit(rootDir, logArgs, true) || "";
   const commits = rawLog
@@ -488,7 +506,11 @@ export function runReleaseBump(opts) {
   let nextVersion = currentVersion;
   let shouldRelease = false;
 
-  if (!currentTagExists && (opts.bump === "auto" || opts.bump === "initial" || opts.bump === "none")) {
+  if (opts.bump === "tag") {
+    bumpType = "tag";
+    nextVersion = explicitTagVersion;
+    shouldRelease = true;
+  } else if (!currentTagExists && (opts.bump === "auto" || opts.bump === "initial" || opts.bump === "none")) {
     bumpType = "initial";
     nextVersion = currentVersion;
     shouldRelease = true;
@@ -540,7 +562,7 @@ export function runReleaseBump(opts) {
     fs.writeFileSync(opts.notesOut, `${releaseNotes}\n`, "utf8");
   }
 
-  if (!opts.dryRun && shouldRelease) {
+  if (!opts.dryRun && shouldRelease && opts.bump !== "tag") {
     if (hasPkgJson) {
       fs.writeFileSync(pkgPath, updateJsonVersion(pkgContent, nextVersion), "utf8");
     }

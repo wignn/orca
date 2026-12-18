@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use egui::{
     vec2, Align, Align2, Area, Button, Color32, CornerRadius, CursorIcon, FontId, Frame, Id,
     Layout, Margin, Order, Painter, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle,
@@ -7,6 +9,7 @@ use orca_core::auth::AuthProfile;
 
 use crate::shell::paint_brand_mark_in_rect;
 use crate::theme::{OrcaTheme, ResolvedTheme};
+use crate::views::settings::{format_download_progress, UpdaterStatus, UpdaterUiState};
 
 const LOGIN_BG_BYTES: &[u8] = include_bytes!("../../assets/login-bg.jpg");
 
@@ -15,10 +18,17 @@ const LOGIN_BG_BYTES: &[u8] = include_bytes!("../../assets/login-bg.jpg");
 pub enum AuthScreenAction {
     SignInGoogle,
     CancelSignIn,
-    PreviewOffline,
     SignOut,
     OpenSettings,
     CloseModal,
+}
+
+/// Actions emitted by the TradingView-style startup auto-update splash screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartupUpdateAction {
+    InstallAndRestart,
+    RetryCheckOrDownload,
+    Skip,
 }
 
 /// Decodes and uploads the embedded cosmic login wallpaper texture onto `ctx`.
@@ -102,6 +112,288 @@ fn render_text_link(ui: &mut Ui, theme: &OrcaTheme, label: &str) -> bool {
     resp.clicked()
 }
 
+fn auth_card_style(theme: &OrcaTheme) -> (bool, Color32, Stroke, Color32) {
+    let is_dark = theme.resolved() == ResolvedTheme::Dark;
+    if is_dark {
+        (
+            true,
+            Color32::from_rgba_unmultiplied(10, 11, 15, 206),
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 24)),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 18),
+        )
+    } else {
+        (
+            false,
+            Color32::from_rgba_unmultiplied(248, 249, 251, 224),
+            Stroke::new(1.0, theme.line()),
+            theme.line_2(),
+        )
+    }
+}
+
+fn paint_version_watermark(painter: &Painter, full_rect: Rect, theme: &OrcaTheme, is_dark: bool, version: &str) {
+    let ver_color = if is_dark {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 72)
+    } else {
+        theme.muted()
+    };
+    painter.text(
+        full_rect.left_bottom() + vec2(14.0, -10.0),
+        Align2::LEFT_BOTTOM,
+        format!("v{version}"),
+        FontId::monospace(10.0),
+        ver_color,
+    );
+}
+
+fn render_primary_cta(ui: &mut Ui, theme: &OrcaTheme, width: f32, label: &str) -> bool {
+    let (cta_rect, cta_resp) = ui.allocate_exact_size(vec2(width, 38.0), Sense::click());
+    let fill = if cta_resp.is_pointer_button_down_on() {
+        theme.accent().gamma_multiply(0.82)
+    } else if cta_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        theme.accent().gamma_multiply(0.93)
+    } else {
+        theme.accent()
+    };
+    ui.painter()
+        .rect_filled(cta_rect, CornerRadius::same(6), fill);
+    let label_galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        FontId::proportional(13.0),
+        theme.on_accent(),
+    );
+    ui.painter().galley(
+        Pos2::new(
+            cta_rect.center().x - label_galley.size().x * 0.5,
+            cta_rect.center().y - label_galley.size().y * 0.5,
+        ),
+        label_galley,
+        theme.on_accent(),
+    );
+    cta_resp.clicked()
+}
+
+fn render_slim_progress_track(
+    ui: &mut Ui,
+    theme: &OrcaTheme,
+    width: f32,
+    fraction: Option<f32>,
+    is_dark: bool,
+) {
+    let (track_rect, _) = ui.allocate_exact_size(vec2(width, 4.0), Sense::hover());
+    let track_bg = if is_dark {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 22)
+    } else {
+        theme.bar_2()
+    };
+    ui.painter()
+        .rect_filled(track_rect, CornerRadius::same(2), track_bg);
+
+    match fraction {
+        Some(frac) => {
+            let clamped = frac.clamp(0.0, 1.0);
+            if clamped > 0.0 {
+                let fill_w = (track_rect.width() * clamped).max(6.0);
+                let fill_rect = Rect::from_min_max(
+                    track_rect.min,
+                    Pos2::new((track_rect.min.x + fill_w).min(track_rect.max.x), track_rect.max.y),
+                );
+                ui.painter()
+                    .rect_filled(fill_rect, CornerRadius::same(2), theme.accent());
+            }
+        }
+        None => {
+            let t = ui.input(|i| i.time);
+            let cycle = (t * 0.95).fract() as f32;
+            let seg_w = (track_rect.width() * 0.34).max(40.0);
+            let travel = track_rect.width() + seg_w;
+            let raw_start = track_rect.min.x - seg_w + travel * cycle;
+            let x0 = raw_start.clamp(track_rect.min.x, track_rect.max.x);
+            let x1 = (raw_start + seg_w).clamp(track_rect.min.x, track_rect.max.x);
+            if x1 > x0 {
+                let seg_rect =
+                    Rect::from_min_max(Pos2::new(x0, track_rect.min.y), Pos2::new(x1, track_rect.max.y));
+                ui.painter()
+                    .rect_filled(seg_rect, CornerRadius::same(2), theme.accent());
+            }
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
+        }
+    }
+}
+
+/// Renders a minimal, centered startup auto-update card styled like the login screen.
+pub fn render_startup_update_screen(
+    ui: &mut Ui,
+    theme: &OrcaTheme,
+    updater: &UpdaterUiState,
+    current_version: &str,
+) -> Option<StartupUpdateAction> {
+    let mut action = None;
+    let full_rect = ui.max_rect();
+    let avail = ui.available_size();
+    let card_w = 332.0_f32.min((avail.x - 48.0).max(260.0));
+    let est_h = match updater.status {
+        UpdaterStatus::ReadyToInstall | UpdaterStatus::Error => 258.0,
+        _ => 214.0,
+    };
+    let top_pad = ((avail.y - est_h) * 0.48).max(40.0);
+    let (is_dark, card_fill, card_stroke, divider_col) = auth_card_style(theme);
+
+    let subtitle = match updater.status {
+        UpdaterStatus::Available | UpdaterStatus::Downloading | UpdaterStatus::ReadyToInstall => {
+            if let Some(avail_ver) = updater.available_version.as_deref() {
+                format!("v{current_version} -> v{avail_ver}")
+            } else {
+                format!("v{current_version}")
+            }
+        }
+        _ => format!("v{current_version}"),
+    };
+
+    ui.vertical_centered(|ui| {
+        ui.add_space(top_pad);
+        ui.allocate_ui(vec2(card_w, 0.0), |ui| {
+            Frame::NONE
+                .fill(card_fill)
+                .stroke(card_stroke)
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::symmetric(28, 26))
+                .show(ui, |ui| {
+                    let inner_w = ui.available_width();
+                    ui.vertical_centered(|ui| {
+                        let (mark_rect, _) =
+                            ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                        paint_brand_mark_in_rect(ui.painter(), mark_rect, theme);
+
+                        ui.add_space(12.0);
+                        ui.label(
+                            RichText::new("ORCA Enterprise")
+                                .size(17.5)
+                                .strong()
+                                .color(theme.text()),
+                        );
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new(subtitle)
+                                .size(11.5)
+                                .monospace()
+                                .color(theme.muted()),
+                        );
+
+                        ui.add_space(20.0);
+                        let skip_label = match updater.status {
+                            UpdaterStatus::Checking
+                            | UpdaterStatus::Idle
+                            | UpdaterStatus::UpToDate
+                            | UpdaterStatus::Available => {
+                                render_slim_progress_track(ui, theme, inner_w, None, is_dark);
+                                ui.add_space(10.0);
+                                let status_text = if updater.status == UpdaterStatus::Available {
+                                    "Preparing update download…"
+                                } else {
+                                    "Checking for updates…"
+                                };
+                                ui.label(
+                                    RichText::new(status_text)
+                                        .size(12.0)
+                                        .color(theme.text_2()),
+                                );
+                                "Skip"
+                            }
+                            UpdaterStatus::Downloading => {
+                                let (fraction, detail) = format_download_progress(
+                                    updater.downloaded_bytes,
+                                    updater.total_bytes,
+                                );
+                                let track_fraction =
+                                    if matches!(fraction, Some(f) if f >= 1.0) {
+                                        None
+                                    } else {
+                                        fraction
+                                    };
+                                render_slim_progress_track(
+                                    ui,
+                                    theme,
+                                    inner_w,
+                                    track_fraction,
+                                    is_dark,
+                                );
+                                ui.add_space(10.0);
+                                let left_text = if matches!(fraction, Some(f) if f >= 1.0) {
+                                    "Verifying signature…"
+                                } else {
+                                    "Downloading update…"
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.set_width(inner_w);
+                                    ui.label(
+                                        RichText::new(left_text)
+                                            .size(11.5)
+                                            .color(theme.text_2()),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(detail)
+                                                .size(10.5)
+                                                .monospace()
+                                                .color(theme.muted()),
+                                        );
+                                    });
+                                });
+                                "Skip"
+                            }
+                            UpdaterStatus::ReadyToInstall => {
+                                render_slim_progress_track(ui, theme, inner_w, Some(1.0), is_dark);
+                                ui.add_space(10.0);
+                                let ver_lbl = updater.available_version.as_deref().unwrap_or("next");
+                                ui.label(
+                                    RichText::new(format!("Update v{ver_lbl} verified and ready"))
+                                        .size(12.0)
+                                        .color(theme.up()),
+                                );
+                                ui.add_space(12.0);
+                                if render_primary_cta(ui, theme, inner_w, "Install & Restart") {
+                                    action = Some(StartupUpdateAction::InstallAndRestart);
+                                }
+                                "Continue without updating"
+                            }
+                            UpdaterStatus::Error => {
+                                let err_msg = updater
+                                    .error
+                                    .as_deref()
+                                    .unwrap_or("Could not complete update check.");
+                                ui.label(RichText::new(err_msg).size(11.5).color(theme.down()));
+                                ui.add_space(12.0);
+                                if render_primary_cta(ui, theme, inner_w, "Retry") {
+                                    action = Some(StartupUpdateAction::RetryCheckOrDownload);
+                                }
+                                "Continue to ORCA"
+                            }
+                        };
+
+                        ui.add_space(14.0);
+                        let (rule_rect, _) =
+                            ui.allocate_exact_size(vec2(inner_w, 1.0), Sense::hover());
+                        ui.painter().hline(
+                            rule_rect.x_range(),
+                            rule_rect.center().y,
+                            Stroke::new(1.0, divider_col),
+                        );
+
+                        ui.add_space(10.0);
+                        if render_text_link(ui, theme, skip_label) {
+                            action = Some(StartupUpdateAction::Skip);
+                        }
+                    });
+                });
+        });
+    });
+
+    paint_version_watermark(ui.painter(), full_rect, theme, is_dark, current_version);
+    action
+}
+
 /// Renders a minimal, centered single-column login card over the full-bleed wallpaper.
 pub fn render_login_window(
     ui: &mut Ui,
@@ -112,26 +404,12 @@ pub fn render_login_window(
     version: &str,
 ) -> Option<AuthScreenAction> {
     let mut action = None;
-    let is_dark = theme.resolved() == ResolvedTheme::Dark;
     let full_rect = ui.max_rect();
     let avail = ui.available_size();
     let card_w = 332.0_f32.min((avail.x - 48.0).max(260.0));
-    let est_h = if auth_busy { 268.0 } else { 236.0 };
+    let est_h = if auth_busy { 220.0 } else { 192.0 };
     let top_pad = ((avail.y - est_h) * 0.48).max(40.0);
-
-    let (card_fill, card_stroke, divider_col) = if is_dark {
-        (
-            Color32::from_rgba_unmultiplied(10, 11, 15, 206),
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 24)),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 18),
-        )
-    } else {
-        (
-            Color32::from_rgba_unmultiplied(248, 249, 251, 224),
-            Stroke::new(1.0, theme.line()),
-            theme.line_2(),
-        )
-    };
+    let (is_dark, card_fill, card_stroke, divider_col) = auth_card_style(theme);
 
     ui.vertical_centered(|ui| {
         ui.add_space(top_pad);
@@ -208,70 +486,20 @@ pub fn render_login_window(
                             if render_text_link(ui, theme, "Cancel") {
                                 action = Some(AuthScreenAction::CancelSignIn);
                             }
-                        } else {
-                            let (cta_rect, cta_resp) =
-                                ui.allocate_exact_size(vec2(inner_w, 38.0), Sense::click());
-                            let fill = if cta_resp.is_pointer_button_down_on() {
-                                theme.accent().gamma_multiply(0.82)
-                            } else if cta_resp.hovered() {
-                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                theme.accent().gamma_multiply(0.93)
-                            } else {
-                                theme.accent()
-                            };
-                            ui.painter()
-                                .rect_filled(cta_rect, CornerRadius::same(6), fill);
-                            let label_galley = ui.painter().layout_no_wrap(
-                                "Continue with Google".to_string(),
-                                FontId::proportional(13.0),
-                                theme.on_accent(),
-                            );
-                            ui.painter().galley(
-                                Pos2::new(
-                                    cta_rect.center().x - label_galley.size().x * 0.5,
-                                    cta_rect.center().y - label_galley.size().y * 0.5,
-                                ),
-                                label_galley,
-                                theme.on_accent(),
-                            );
-                            if cta_resp.clicked() {
-                                action = Some(AuthScreenAction::SignInGoogle);
-                            }
+                        } else if render_primary_cta(ui, theme, inner_w, "Continue with Google") {
+                            action = Some(AuthScreenAction::SignInGoogle);
                         }
 
                         if let Some(err) = auth_error {
                             ui.add_space(8.0);
                             ui.label(RichText::new(err).size(11.0).color(theme.down()));
                         }
-
-                        ui.add_space(14.0);
-                        let (rule_rect, _) =
-                            ui.allocate_exact_size(vec2(inner_w, 1.0), Sense::hover());
-                        ui.painter()
-                            .hline(rule_rect.x_range(), rule_rect.center().y, Stroke::new(1.0, divider_col));
-
-                        ui.add_space(10.0);
-                        if render_text_link(ui, theme, "Continue offline") {
-                            action = Some(AuthScreenAction::PreviewOffline);
-                        }
                     });
                 });
         });
     });
 
-    let ver_color = if is_dark {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 72)
-    } else {
-        theme.muted()
-    };
-    ui.painter().text(
-        full_rect.left_bottom() + vec2(14.0, -10.0),
-        Align2::LEFT_BOTTOM,
-        format!("v{version}"),
-        FontId::monospace(10.0),
-        ver_color,
-    );
-
+    paint_version_watermark(ui.painter(), full_rect, theme, is_dark, version);
     action
 }
 
@@ -646,5 +874,59 @@ mod tests {
         assert_eq!(out.pixels[0].a(), 0);
         let center_idx = 18 * 36 + 18;
         assert_eq!(out.pixels[center_idx].a(), 255);
+    }
+
+    #[test]
+    fn startup_update_screen_renders_checking_downloading_ready_and_error_states() {
+        let theme = OrcaTheme::default();
+        let ctx = egui::Context::default();
+        let vp = Rect::from_min_size(Pos2::ZERO, vec2(960.0, 540.0));
+
+        let render_state = |upd: &UpdaterUiState| {
+            let mut emitted = None;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(vp),
+                    ..Default::default()
+                },
+                |ui| {
+                    emitted = render_startup_update_screen(ui, &theme, upd, "3.0.4");
+                },
+            );
+            let dbg = format!("{:?}", out.shapes);
+            out.drop_without_applying_deltas();
+            (emitted, dbg)
+        };
+
+        let mut state = UpdaterUiState {
+            current_version: "3.0.4".to_string(),
+            status: UpdaterStatus::Checking,
+            ..UpdaterUiState::default()
+        };
+        let (_, checking_dbg) = render_state(&state);
+        assert!(checking_dbg.contains("Checking for updates"));
+        assert!(checking_dbg.contains("Skip"));
+
+        state.status = UpdaterStatus::Downloading;
+        state.available_version = Some("3.0.5".to_string());
+        state.downloaded_bytes = 5_242_880;
+        state.total_bytes = Some(10_485_760);
+        let (_, dl_dbg) = render_state(&state);
+        assert!(dl_dbg.contains("Downloading update"));
+        assert!(dl_dbg.contains("v3.0.4 -> v3.0.5"));
+        assert!(dl_dbg.contains("50%"));
+
+        state.status = UpdaterStatus::ReadyToInstall;
+        let (_, ready_dbg) = render_state(&state);
+        assert!(ready_dbg.contains("Update v3.0.5 verified and ready"));
+        assert!(ready_dbg.contains("Install & Restart"));
+        assert!(ready_dbg.contains("Continue without updating"));
+
+        state.status = UpdaterStatus::Error;
+        state.error = Some("Network unreachable".to_string());
+        let (_, err_dbg) = render_state(&state);
+        assert!(err_dbg.contains("Network unreachable"));
+        assert!(err_dbg.contains("Retry"));
+        assert!(err_dbg.contains("Continue to ORCA"));
     }
 }

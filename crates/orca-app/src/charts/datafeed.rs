@@ -600,6 +600,28 @@ fn market_tick_to_chart_tick(tick: &MarketTick) -> Option<Tick> {
     Some(chart_tick)
 }
 
+fn push_market_tick_to_sink(sub_sym: &str, sink: &Sink, tick: &MarketTick) -> bool {
+    let Some(chart_tick) = market_tick_to_chart_tick(tick) else {
+        return false;
+    };
+    sink.push_tick(chart_tick.clone());
+    if let Some((bid, ask)) = tick
+        .bid
+        .zip(tick.ask)
+        .filter(|(b, a)| b.is_finite() && a.is_finite() && *b > 0.0 && *a > 0.0)
+    {
+        sink.push_quote(Level1Quote {
+            ts: chart_tick.ts,
+            symbol: sub_sym.to_string(),
+            bid,
+            bid_size: 0.0,
+            ask,
+            ask_size: 0.0,
+        });
+    }
+    true
+}
+
 fn dispatch_realtime_event(
     subs: &Mutex<HashMap<SubscriptionId, ActiveSub>>,
     depth_seq: &AtomicU64,
@@ -626,8 +648,12 @@ fn dispatch_realtime_event(
             }
             repaint();
         }
-        RealtimeEvent::TickBatch { ticks, .. } => {
-            if ticks.is_empty() {
+        RealtimeEvent::TickBatch {
+            ticks,
+            active_ticks,
+            ..
+        } => {
+            if ticks.is_empty() && active_ticks.is_empty() {
                 return;
             }
             let targets: Vec<(String, Sink)> = {
@@ -641,34 +667,33 @@ fn dispatch_realtime_event(
             if targets.is_empty() {
                 return;
             }
+
             let mut pushed = false;
-            for tick in ticks {
-                let Some(chart_tick) = market_tick_to_chart_tick(tick) else {
+            let mut fed_by_active = vec![false; targets.len()];
+            for raw in active_ticks {
+                let Some(tick) = orca_core::market_ipc::market_tick_from_json(raw, true) else {
                     continue;
                 };
-                let l1_quote = tick
-                    .bid
-                    .zip(tick.ask)
-                    .filter(|(b, a)| b.is_finite() && a.is_finite() && *b > 0.0 && *a > 0.0)
-                    .map(|(bid, ask)| Level1Quote {
-                        ts: chart_tick.ts,
-                        symbol: tick.s.trim().to_ascii_uppercase(),
-                        bid,
-                        bid_size: 0.0,
-                        ask,
-                        ask_size: 0.0,
-                    });
-                for (sub_sym, sink) in &targets {
-                    if same_symbol(sub_sym, &tick.s) {
-                        sink.push_tick(chart_tick.clone());
-                        if let Some(mut quote) = l1_quote.clone() {
-                            quote.symbol = sub_sym.clone();
-                            sink.push_quote(quote);
-                        }
+                for (idx, (sub_sym, sink)) in targets.iter().enumerate() {
+                    if same_symbol(sub_sym, &tick.s) && push_market_tick_to_sink(sub_sym, sink, &tick)
+                    {
+                        fed_by_active[idx] = true;
                         pushed = true;
                     }
                 }
             }
+
+            for tick in ticks {
+                for (idx, (sub_sym, sink)) in targets.iter().enumerate() {
+                    if !fed_by_active[idx]
+                        && same_symbol(sub_sym, &tick.s)
+                        && push_market_tick_to_sink(sub_sym, sink, tick)
+                    {
+                        pushed = true;
+                    }
+                }
+            }
+
             if pushed {
                 repaint();
             }
@@ -1181,6 +1206,84 @@ mod tests {
         assert_eq!(eth_book.bids[0].price, 3340.5);
         assert_eq!(eth_book.asks[0].price, 3341.0);
         assert!(repaints.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[test]
+    fn datafeed_prefers_active_ticks_stream_without_dropping_intermediate_prices() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        let repaints = Arc::new(AtomicUsize::new(0));
+        let pia = Arc::new(PiaService::default());
+        let feed = OrcaDatafeed::new(
+            rt.handle().clone(),
+            pia,
+            Arc::new({
+                let repaints = Arc::clone(&repaints);
+                move || {
+                    repaints.fetch_add(1, Ordering::SeqCst);
+                }
+            }),
+        );
+
+        let (reader_btc, sink_btc) =
+            SinkReader::new("BTCUSDT_PERP", BarClock::new(Timeframe::Min5), None);
+        feed.subscribe(Subscription::new("BTCUSDT_PERP", Timeframe::Min5, sink_btc));
+        let (reader_eth, sink_eth) =
+            SinkReader::new("ETHUSDT_PERP", BarClock::new(Timeframe::Min5), None);
+        feed.subscribe(Subscription::new("ETHUSDT_PERP", Timeframe::Min5, sink_eth));
+
+        let base = BarClock::new(Timeframe::Min5).bar_open(Utc::now() - TimeDelta::minutes(5))
+            + TimeDelta::seconds(15);
+        let ts_ms = base.timestamp_millis();
+
+        dispatch_realtime_event(
+            &feed.subs,
+            &feed.depth_seq,
+            &*feed.repaint,
+            &RealtimeEvent::TickBatch {
+                ticks: vec![
+                    MarketTick {
+                        s: "BTCUSDT_PERP".to_string(),
+                        p: 95_300.0,
+                        t: ts_ms + 200,
+                        v: 0.5,
+                        d: 1,
+                        live: Some(true),
+                        ..Default::default()
+                    },
+                    MarketTick {
+                        s: "ETHUSDT_PERP".to_string(),
+                        p: 3_400.0,
+                        t: ts_ms + 250,
+                        v: 2.0,
+                        d: 1,
+                        live: Some(true),
+                        ..Default::default()
+                    },
+                ],
+                active_ticks: vec![
+                    json!({"symbol": "BTCUSDT_PERP", "price": 95_100.0, "timestamp_ms": ts_ms, "quantity": 1.0}),
+                    json!({"symbol": "BTCUSDT_PERP", "price": 95_400.0, "timestamp_ms": ts_ms + 100, "quantity": 0.25}),
+                    json!({"symbol": "BTCUSDT_PERP", "price": 95_300.0, "timestamp_ms": ts_ms + 200, "quantity": 0.5}),
+                ],
+                other_events: Vec::new(),
+            },
+        );
+
+        let btc_upd = reader_btc.take();
+        assert_eq!(btc_upd.bars.len(), 1);
+        // Active burst captured low=95100, high=95400, close=95300 and exact summed volume=1.75 (no double-apply from ticks).
+        assert_eq!(btc_upd.bars[0].open, 95_100.0);
+        assert_eq!(btc_upd.bars[0].high, 95_400.0);
+        assert_eq!(btc_upd.bars[0].close, 95_300.0);
+        assert!((btc_upd.bars[0].volume - 1.75).abs() < 1e-9);
+
+        let eth_upd = reader_eth.take();
+        assert_eq!(eth_upd.bars.len(), 1);
+        assert_eq!(eth_upd.bars[0].close, 3_400.0);
+        assert!((eth_upd.bars[0].volume - 2.0).abs() < 1e-9);
     }
 
     fn wait_for_reply<T: Send + 'static>(reader: &ReplyReader<T>) -> Option<Result<T, FeedError>> {

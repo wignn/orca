@@ -1,8 +1,10 @@
 use std::collections::hash_map::Entry;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
+
+const MAX_ACTIVE_STREAM_TICKS: usize = 256;
 
 /// Callback invoked whenever [`TickHub`] receives new coalesced tick data.
 pub type RepaintCallback = Arc<dyn Fn() + Send + Sync>;
@@ -40,6 +42,7 @@ pub struct MarketTick {
 /// Bounded per-symbol coalescing tick buffer with an immediate UI repaint hook.
 pub struct TickHub {
     latest: Mutex<HashMap<String, MarketTick>>,
+    active_stream: Mutex<VecDeque<MarketTick>>,
     repaint: RepaintCallback,
 }
 
@@ -54,12 +57,20 @@ impl TickHub {
     pub fn new(repaint: RepaintCallback) -> Self {
         Self {
             latest: Mutex::new(HashMap::new()),
+            active_stream: Mutex::new(VecDeque::with_capacity(MAX_ACTIVE_STREAM_TICKS)),
             repaint,
         }
     }
 
     fn lock_latest(&self) -> MutexGuard<'_, HashMap<String, MarketTick>> {
         match self.latest.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn lock_active(&self) -> MutexGuard<'_, VecDeque<MarketTick>> {
+        match self.active_stream.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         }
@@ -76,11 +87,30 @@ impl TickHub {
 
     /// Inserts or replaces a batch of ticks and wakes the UI once if non-empty.
     pub fn push_batch(&self, ticks: impl IntoIterator<Item = MarketTick>) {
+        self.push_batch_with_active(ticks, std::iter::empty());
+    }
+
+    /// Inserts coalesced per-symbol ticks plus FIFO active-symbol ticks, waking the UI once.
+    pub fn push_batch_with_active(
+        &self,
+        ticks: impl IntoIterator<Item = MarketTick>,
+        active_ticks: impl IntoIterator<Item = MarketTick>,
+    ) {
         let mut pushed = false;
         {
             let mut guard = self.lock_latest();
             for tick in ticks {
                 guard.insert(tick.s.clone(), tick);
+                pushed = true;
+            }
+        }
+        {
+            let mut active = self.lock_active();
+            for tick in active_ticks {
+                if active.len() >= MAX_ACTIVE_STREAM_TICKS {
+                    active.pop_front();
+                }
+                active.push_back(tick);
                 pushed = true;
             }
         }
@@ -110,6 +140,12 @@ impl TickHub {
     pub fn drain(&self) -> Vec<MarketTick> {
         let mut guard = self.lock_latest();
         guard.drain().map(|(_, tick)| tick).collect()
+    }
+
+    /// Drains active-symbol burst ticks in FIFO arrival order.
+    pub fn drain_active(&self) -> Vec<MarketTick> {
+        let mut guard = self.lock_active();
+        guard.drain(..).collect()
     }
 
     /// Returns the number of distinct symbols currently buffered.
@@ -406,5 +442,41 @@ pub(crate) mod tests {
         let by_sym: HashMap<String, f64> = hub.drain().into_iter().map(|t| (t.s, t.p)).collect();
         assert_eq!(by_sym.get("BTCUSDT"), Some(&99_999.0));
         assert_eq!(by_sym.get("ETHUSDT"), Some(&3_500.0));
+    }
+
+    #[test]
+    fn tick_hub_preserves_active_symbol_burst_in_fifo_order_with_cap() {
+        let repaints = Arc::new(AtomicUsize::new(0));
+        let hook = Arc::clone(&repaints);
+        let hub = TickHub::new(Arc::new(move || {
+            hook.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        let total = MAX_ACTIVE_STREAM_TICKS + 24;
+        let burst: Vec<MarketTick> = (0..total)
+            .map(|i| MarketTick {
+                s: "BTCUSDT_PERP".into(),
+                p: 90_000.0 + i as f64,
+                t: 1_700_000_000_000 + i as i64,
+                v: 0.25,
+                d: 1,
+                live: Some(true),
+                ..Default::default()
+            })
+            .collect();
+        let latest_only = vec![burst.last().cloned().unwrap()];
+
+        hub.push_batch_with_active(latest_only, burst);
+        assert_eq!(repaints.load(Ordering::SeqCst), 1);
+
+        let drained_active = hub.drain_active();
+        assert_eq!(drained_active.len(), MAX_ACTIVE_STREAM_TICKS);
+        assert_eq!(drained_active[0].p, 90_024.0);
+        assert_eq!(drained_active.last().unwrap().p, 90_000.0 + (total - 1) as f64);
+        assert!(hub.drain_active().is_empty());
+
+        let drained_latest = hub.drain();
+        assert_eq!(drained_latest.len(), 1);
+        assert_eq!(drained_latest[0].p, 90_000.0 + (total - 1) as f64);
     }
 }
