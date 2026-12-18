@@ -6,7 +6,7 @@ describe("generate-release-manifest", () => {
     const manifest = buildReleaseManifest({
       version: "v3.0.3",
       tag: "v3.0.3",
-      repo: "wignn/orca-enterprise-releases",
+      repo: "wignn/orca",
       notes: "### Added\n- Native updater pipeline",
       pubDate: "2026-12-18T00:00:00Z",
       platforms: [
@@ -27,7 +27,7 @@ describe("generate-release-manifest", () => {
     expect(manifest.pub_date).toBe("2026-12-18T00:00:00Z");
     expect(manifest.notes).toContain("Native updater pipeline");
     expect(manifest.platforms["windows-x86_64"].url).toBe(
-      "https://github.com/wignn/orca-enterprise-releases/releases/download/v3.0.3/ORCA-Enterprise_3.0.3_x64-setup.exe",
+      "https://github.com/wignn/orca/releases/download/v3.0.3/ORCA-Enterprise_3.0.3_x64-setup.exe",
     );
     expect(manifest.platforms["windows-x86_64-nsis"].signature).toBe(
       "dW50cnVzdGVkIGNvbW1lbnQ6IHN0YWdlZCBzaWduYXR1cmU=",

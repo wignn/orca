@@ -55,7 +55,6 @@ jobs:
         shell: bash
         env:
           HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
-          HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN != '' }}
           IS_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
         run: |
           if [ "$IS_DRY_RUN" = "true" ]; then
@@ -64,10 +63,6 @@ jobs:
           fi
           if [ "$HAS_SIGNING_KEY" != "true" ]; then
             echo "::error::Missing TAURI_SIGNING_PRIVATE_KEY secret in repository settings."
-            exit 1
-          fi
-          if [ "$HAS_RELEASE_TOKEN" != "true" ]; then
-            echo "::error::Missing RELEASE_REPO_TOKEN secret (Fine-Grained PAT with Contents Read/Write on wignn/orca-enterprise-releases)."
             exit 1
           fi
 
@@ -246,7 +241,7 @@ jobs:
     if: needs.prepare.outputs.should_release == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run == true)
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
     steps:
       - name: Checkout tagged release commit
         uses: actions/checkout@v4
@@ -285,16 +280,16 @@ jobs:
           bun scripts/generate-release-manifest.mjs \
             --version "$VERSION" \
             --tag "$TAG" \
-            --repo "wignn/orca-enterprise-releases" \
+            --repo "${{ github.repository }}" \
             --notes-file "release-artifacts/notes/release-notes.md" \
             --platform "windows-x86_64=${ASSET}:${SIG_FILE}" \
             --platform "windows-x86_64-nsis=${ASSET}:${SIG_FILE}" \
             --out "release-artifacts/latest.json"
 
-      - name: Publish GitHub Release in wignn/orca-enterprise-releases
+      - name: Publish GitHub Release in ${{ github.repository }}
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
           IS_PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease == true }}
         run: |
@@ -302,13 +297,13 @@ jobs:
           if [ "$IS_PRERELEASE" = "true" ]; then
             PRERELEASE_FLAG="--prerelease"
           fi
-          if gh release view "$TAG" --repo "wignn/orca-enterprise-releases" >/dev/null 2>&1; then
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release edit "$TAG" \
-              --repo "wignn/orca-enterprise-releases" \
+              --repo "${{ github.repository }}" \
               --title "ORCA Enterprise ${TAG}" \
               --notes-file "release-artifacts/notes/release-notes.md"
             gh release upload "$TAG" \
-              --repo "wignn/orca-enterprise-releases" \
+              --repo "${{ github.repository }}" \
               --clobber \
               release-artifacts/windows/*.exe \
               release-artifacts/windows/*.sig \
@@ -317,7 +312,7 @@ jobs:
               release-artifacts/latest.json
           else
             gh release create "$TAG" \
-              --repo "wignn/orca-enterprise-releases" \
+              --repo "${{ github.repository }}" \
               --title "ORCA Enterprise ${TAG}" \
               --notes-file "release-artifacts/notes/release-notes.md" \
               $PRERELEASE_FLAG \

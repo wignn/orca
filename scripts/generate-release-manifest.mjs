@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const DEFAULT_REPO = "wignn/orca-enterprise-releases";
+const DEFAULT_REPO = "wignn/orca";
 
 function normalizeVersion(raw) {
   const clean = String(raw || "").trim().replace(/^v/i, "");

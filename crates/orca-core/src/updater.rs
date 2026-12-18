@@ -12,10 +12,10 @@ use serde_json::Value;
 use url::Url;
 
 pub const ORCA_RELEASE_MANIFEST_URL: &str =
-    "https://github.com/wignn/orca-enterprise-releases/releases/latest/download/latest.json";
+    "https://github.com/wignn/orca/releases/latest/download/latest.json";
 
-/// Public minisign key matching `tauri.conf.json` (`plugins.updater.pubkey`).
-pub const ORCA_MINISIGN_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEVGNkQxRDgxMjcwN0RCRjMKUldUejJ3Y25nUjF0NzFnS3NQMmxrb3MzZndCa01DaGVFRFdYNjNvUFZBSitHWEtlTWJmcUZnQ1cK";
+/// Public minisign key for verifying signed ORCA Enterprise release installers.
+pub const ORCA_MINISIGN_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDMxN0ZDQzE3ODM1MTk5N0MKUldSOG1WR0RGOHgvTVJlUWwrTnFSTnBhTGRmM2FUSkU0Q2lqY0dSUlhFWEdKZzVqMjNBaXJCMWQK";
 
 const MAX_MANIFEST_BYTES: usize = 512 * 1024;
 const MAX_INSTALLER_BYTES: usize = 250 * 1024 * 1024;
@@ -550,7 +550,7 @@ mod tests {
             "pub_date": "2026-12-18T00:00:00Z",
             "platforms": {
                 (pkey): {
-                    "url": "https://github.com/wignn/orca-enterprise-releases/releases/download/v3.1.0/orca.exe",
+                    "url": "https://github.com/wignn/orca/releases/download/v3.1.0/orca.exe",
                     "signature": "c2ln"
                 }
             }

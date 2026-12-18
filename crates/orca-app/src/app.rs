@@ -7090,7 +7090,7 @@ mod tests {
                 version: "9.9.9".to_owned(),
                 notes: "- Native updater banner\n- Signed NSIS package".to_owned(),
                 pub_date: None,
-                download_url: "https://github.com/wignn/orca-enterprise-releases/releases/download/v9.9.9/orca.exe".to_owned(),
+                download_url: "https://github.com/wignn/orca/releases/download/v9.9.9/orca.exe".to_owned(),
                 signature: "sig".to_owned(),
             })),
         });
