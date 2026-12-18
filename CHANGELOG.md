@@ -4,6 +4,12 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.0.4] - 2026-12-18
+
+### Fixed
+
+- **release:** install NSIS (makensis) on windows-latest runner (`9587839`)
+
 ## [3.0.3] - 2026-12-18
 
 ### Fixed
