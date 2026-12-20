@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use egui::Color32;
 use image::imageops::FilterType;
@@ -10,9 +12,17 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 pub const LOGO_DECODE_SIZE: u32 = 64;
 pub const MAX_LOGO_CACHE: usize = 160;
 pub const MAX_CONCURRENT_LOGO_FETCHES: usize = 8;
+pub const SYMBOL_LOGO_URI_PREFIX: &str = "orca-logo://";
 const MAX_LOCAL_LOGO_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_SYNC_LOCAL_PER_PASS: usize = 10;
+const LOADER_MAX_CACHE: usize = 320;
+const LOADER_MAX_CONCURRENT: usize = 12;
 
 pub type LogoFetchOutcome = (String, Result<egui::ColorImage, String>);
+
+pub fn symbol_logo_uri(symbol: &str) -> String {
+    format!("{SYMBOL_LOGO_URI_PREFIX}{}", normalize_logo_key(symbol))
+}
 
 const FIAT_CURRENCIES: &[&str] = &[
     "USD", "EUR", "GBP", "JPY", "AUD", "CAD", "CHF", "NZD", "CNY", "CNH", "HKD", "SGD", "SEK",
@@ -144,6 +154,10 @@ pub fn local_logo_stems(symbol: &str) -> Vec<String> {
     }
     let (_, clean_sym) = resolve_logo_tokens(&norm);
     push_unique(&clean_sym);
+    if !clean_sym.is_empty() && clean_sym.len() <= 6 {
+        push_unique(&format!("{clean_sym}USDT"));
+        push_unique(&format!("{clean_sym}USD"));
+    }
     stems
 }
 
@@ -250,7 +264,7 @@ fn cdn_alias_fallbacks(clean_sym: &str) -> &'static [&'static str] {
 pub fn cdn_logo_candidates(symbol: &str) -> Vec<String> {
     let norm = normalize_logo_key(symbol);
     let (coin, clean_sym) = resolve_logo_tokens(&norm);
-    if coin.is_empty() || clean_sym.is_empty() {
+    if coin.is_empty() || clean_sym.is_empty() || !is_safe_logo_filename(&clean_sym) {
         return Vec::new();
     }
 
@@ -576,6 +590,370 @@ impl SymbolLogoCache {
     }
 }
 
+enum LoaderEntry {
+    Pending,
+    Ready(egui::TextureHandle),
+    Failed,
+}
+
+struct LoaderSlot {
+    entry: LoaderEntry,
+    last_used: u64,
+}
+
+struct LoaderCache {
+    entries: HashMap<String, LoaderSlot>,
+    seq: u64,
+    sync_local_this_pass: usize,
+    max_entries: usize,
+    max_concurrent: usize,
+}
+
+impl LoaderCache {
+    fn new(max_entries: usize, max_concurrent: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            seq: 0,
+            sync_local_this_pass: 0,
+            max_entries: max_entries.max(1),
+            max_concurrent: max_concurrent.max(1),
+        }
+    }
+
+    fn bump_seq(&mut self) -> u64 {
+        self.seq = self.seq.saturating_add(1);
+        self.seq
+    }
+
+    fn in_flight_count(&self) -> usize {
+        self.entries
+            .values()
+            .filter(|slot| matches!(slot.entry, LoaderEntry::Pending))
+            .count()
+    }
+
+    fn evict_if_needed(&mut self) {
+        while self.entries.len() > self.max_entries {
+            let Some(oldest_key) = self
+                .entries
+                .iter()
+                .filter(|(_, slot)| !matches!(slot.entry, LoaderEntry::Pending))
+                .min_by_key(|(_, slot)| slot.last_used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.entries.remove(&oldest_key);
+        }
+    }
+
+    fn insert_entry(&mut self, key: String, entry: LoaderEntry) {
+        let seq = self.bump_seq();
+        self.entries.insert(key, LoaderSlot { entry, last_used: seq });
+        self.evict_if_needed();
+    }
+}
+
+/// `egui` texture loader serving `orca-logo://<SYMBOL>` URIs for `SymbolSearchDialog`.
+/// Decodes bundled local PNGs immediately (up to a small per-pass budget) and falls back
+/// to background CDN fetches cached into `<app_data_dir>/symbol-icons/`.
+pub struct OrcaSymbolLogoLoader {
+    cache: Arc<Mutex<LoaderCache>>,
+    app_data_dir: PathBuf,
+    core: Option<Arc<orca_core::CoreServices>>,
+    repaint: Option<orca_core::RepaintHook>,
+    offline_preview: Arc<AtomicBool>,
+}
+
+impl OrcaSymbolLogoLoader {
+    pub const LOADER_ID: &str = concat!(module_path!(), "::OrcaSymbolLogoLoader");
+
+    pub fn new(
+        app_data_dir: PathBuf,
+        core: Option<Arc<orca_core::CoreServices>>,
+        repaint: Option<orca_core::RepaintHook>,
+        offline_preview: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            cache: Arc::new(Mutex::new(LoaderCache::new(
+                LOADER_MAX_CACHE,
+                LOADER_MAX_CONCURRENT,
+            ))),
+            app_data_dir,
+            core,
+            repaint,
+            offline_preview,
+        }
+    }
+
+    fn spawn_async_fetch(
+        &self,
+        ctx: &egui::Context,
+        key: String,
+        texture_options: egui::TextureOptions,
+    ) -> egui::load::TextureLoadResult {
+        let Some(core) = self.core.as_ref() else {
+            if let Ok(mut cache) = self.cache.lock() {
+                cache.insert_entry(key, LoaderEntry::Failed);
+            }
+            return Err(egui::load::LoadError::Loading("logo unavailable".into()));
+        };
+
+        let offline = self.offline_preview.load(Ordering::Relaxed);
+        let should_queue = {
+            let Ok(mut cache) = self.cache.lock() else {
+                return Err(egui::load::LoadError::Loading("logo cache unavailable".into()));
+            };
+            if let Some(slot) = cache.entries.get_mut(&key) {
+                return match &slot.entry {
+                    LoaderEntry::Ready(tex) => {
+                        let texture = egui::load::SizedTexture::new(tex.id(), tex.size_vec2());
+                        let seq = cache.bump_seq();
+                        if let Some(slot) = cache.entries.get_mut(&key) {
+                            slot.last_used = seq;
+                        }
+                        Ok(egui::load::TexturePoll::Ready { texture })
+                    }
+                    LoaderEntry::Pending => Ok(egui::load::TexturePoll::Pending {
+                        size: Some(egui::vec2(36.0, 36.0)),
+                    }),
+                    LoaderEntry::Failed => {
+                        Err(egui::load::LoadError::Loading("logo unavailable".into()))
+                    }
+                };
+            }
+            if cache.in_flight_count() >= cache.max_concurrent {
+                false
+            } else {
+                cache.insert_entry(key.clone(), LoaderEntry::Pending);
+                true
+            }
+        };
+
+        if !should_queue {
+            return Ok(egui::load::TexturePoll::Pending {
+                size: Some(egui::vec2(36.0, 36.0)),
+            });
+        }
+
+        let cache = Arc::clone(&self.cache);
+        let app_data_dir = self.app_data_dir.clone();
+        let cancel = core.cancel_flag();
+        let repaint = self.repaint.clone();
+        let egui_ctx = ctx.clone();
+        let key_task = key.clone();
+
+        core.spawn(async move {
+            if cancel.load(Ordering::SeqCst) {
+                if let Ok(mut guard) = cache.lock() {
+                    guard.entries.remove(&key_task);
+                }
+                return;
+            }
+
+            let sym_local = key_task.clone();
+            let dir_local = app_data_dir.clone();
+            let local_img = tokio::task::spawn_blocking(move || {
+                load_local_logo_bytes(&sym_local, Some(&dir_local))
+                    .and_then(|bytes| decode_circular_logo(&bytes, LOGO_DECODE_SIZE).ok())
+            })
+            .await
+            .ok()
+            .flatten();
+
+            let decoded = if let Some(img) = local_img {
+                Some(img)
+            } else if offline || cfg!(test) {
+                None
+            } else {
+                let mut found = None;
+                for url in cdn_logo_candidates(&key_task) {
+                    if cancel.load(Ordering::SeqCst) {
+                        if let Ok(mut guard) = cache.lock() {
+                            guard.entries.remove(&key_task);
+                        }
+                        return;
+                    }
+                    if let Ok(bytes) = orca_core::news_reader::fetch_image_bytes(&url).await {
+                        if cancel.load(Ordering::SeqCst) {
+                            if let Ok(mut guard) = cache.lock() {
+                                guard.entries.remove(&key_task);
+                            }
+                            return;
+                        }
+                        let sym_save = key_task.clone();
+                        let dir_save = app_data_dir.clone();
+                        let img = tokio::task::spawn_blocking(move || {
+                            let img = decode_circular_logo(&bytes, LOGO_DECODE_SIZE).ok()?;
+                            save_cached_logo_bytes(&sym_save, &dir_save, &bytes);
+                            Some(img)
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        if let Some(img) = img {
+                            found = Some(img);
+                            break;
+                        }
+                    }
+                }
+                found
+            };
+
+            if cancel.load(Ordering::SeqCst) {
+                if let Ok(mut guard) = cache.lock() {
+                    guard.entries.remove(&key_task);
+                }
+                return;
+            }
+
+            let next_entry = match decoded {
+                Some(color_image) => {
+                    let tex = egui_ctx.load_texture(
+                        format!("orca-symbol-logo:{key_task}"),
+                        color_image,
+                        texture_options,
+                    );
+                    LoaderEntry::Ready(tex)
+                }
+                None => LoaderEntry::Failed,
+            };
+
+            if let Ok(mut guard) = cache.lock() {
+                guard.insert_entry(key_task, next_entry);
+            }
+            egui_ctx.request_repaint();
+            if let Some(wake) = repaint {
+                wake();
+            }
+        });
+
+        Ok(egui::load::TexturePoll::Pending {
+            size: Some(egui::vec2(36.0, 36.0)),
+        })
+    }
+}
+
+impl egui::load::TextureLoader for OrcaSymbolLogoLoader {
+    fn id(&self) -> &str {
+        Self::LOADER_ID
+    }
+
+    fn load(
+        &self,
+        ctx: &egui::Context,
+        uri: &str,
+        texture_options: egui::TextureOptions,
+        _size_hint: egui::SizeHint,
+    ) -> egui::load::TextureLoadResult {
+        let Some(raw) = uri.strip_prefix(SYMBOL_LOGO_URI_PREFIX) else {
+            return Err(egui::load::LoadError::NotSupported);
+        };
+        let key = normalize_logo_key(raw);
+        if key.is_empty() {
+            return Err(egui::load::LoadError::Loading("empty symbol".into()));
+        }
+
+        let try_sync_local = {
+            let Ok(mut cache) = self.cache.lock() else {
+                return Err(egui::load::LoadError::Loading("logo cache unavailable".into()));
+            };
+            if let Some(slot) = cache.entries.get(&key) {
+                match &slot.entry {
+                    LoaderEntry::Ready(tex) => {
+                        let texture = egui::load::SizedTexture::new(tex.id(), tex.size_vec2());
+                        let seq = cache.bump_seq();
+                        if let Some(slot) = cache.entries.get_mut(&key) {
+                            slot.last_used = seq;
+                        }
+                        return Ok(egui::load::TexturePoll::Ready { texture });
+                    }
+                    LoaderEntry::Pending => {
+                        return Ok(egui::load::TexturePoll::Pending {
+                            size: Some(egui::vec2(36.0, 36.0)),
+                        });
+                    }
+                    LoaderEntry::Failed => {
+                        return Err(egui::load::LoadError::Loading("logo unavailable".into()));
+                    }
+                }
+            }
+            if cache.sync_local_this_pass < MAX_SYNC_LOCAL_PER_PASS {
+                cache.sync_local_this_pass += 1;
+                true
+            } else {
+                false
+            }
+        };
+
+        if try_sync_local {
+            if let Some(bytes) = load_local_logo_bytes(&key, Some(&self.app_data_dir)) {
+                if let Ok(color_image) = decode_circular_logo(&bytes, LOGO_DECODE_SIZE) {
+                    let tex = ctx.load_texture(
+                        format!("orca-symbol-logo:{key}"),
+                        color_image,
+                        texture_options,
+                    );
+                    let texture = egui::load::SizedTexture::new(tex.id(), tex.size_vec2());
+                    if let Ok(mut cache) = self.cache.lock() {
+                        cache.insert_entry(key, LoaderEntry::Ready(tex));
+                    }
+                    return Ok(egui::load::TexturePoll::Ready { texture });
+                }
+            }
+            if cdn_logo_candidates(&key).is_empty()
+                || cfg!(test)
+                || self.offline_preview.load(Ordering::Relaxed)
+                || self.core.is_none()
+            {
+                if let Ok(mut cache) = self.cache.lock() {
+                    cache.insert_entry(key, LoaderEntry::Failed);
+                }
+                return Err(egui::load::LoadError::Loading("logo unavailable".into()));
+            }
+        }
+
+        self.spawn_async_fetch(ctx, key, texture_options)
+    }
+
+    fn forget(&self, uri: &str) {
+        if let Some(raw) = uri.strip_prefix(SYMBOL_LOGO_URI_PREFIX) {
+            let key = normalize_logo_key(raw);
+            if let Ok(mut cache) = self.cache.lock() {
+                cache.entries.remove(&key);
+            }
+        }
+    }
+
+    fn forget_all(&self) {
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.entries.clear();
+        }
+    }
+
+    fn end_pass(&self, _pass_index: u64) {
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.sync_local_this_pass = 0;
+        }
+    }
+
+    fn byte_size(&self) -> usize {
+        self.cache
+            .lock()
+            .map(|cache| {
+                cache
+                    .entries
+                    .values()
+                    .map(|slot| match &slot.entry {
+                        LoaderEntry::Ready(tex) => tex.byte_size(),
+                        LoaderEntry::Pending | LoaderEntry::Failed => 0,
+                    })
+                    .sum()
+            })
+            .unwrap_or(0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -689,5 +1067,70 @@ mod tests {
         assert_eq!(next, vec!["MSFT".to_string()]);
         assert_eq!(cache.entries.len(), 2);
         assert!(!cache.entries.contains_key("AAPL"));
+    }
+
+    #[test]
+    fn cdn_logo_candidates_rejects_non_ticker_bond_names() {
+        assert!(cdn_logo_candidates("20+ YEAR TREASURY BOND").is_empty());
+        assert!(cdn_logo_candidates("US 10Y / NOTE").is_empty());
+    }
+
+    #[test]
+    fn orca_symbol_logo_loader_serves_bundled_logos_and_caches_results() {
+        use egui::load::{LoadError, TextureLoader, TexturePoll};
+
+        let ctx = egui::Context::default();
+        let loader = OrcaSymbolLogoLoader::new(
+            std::env::temp_dir().join("orca-logo-loader-test"),
+            None,
+            None,
+            Arc::new(AtomicBool::new(true)),
+        );
+
+        let unsupported = loader.load(
+            &ctx,
+            "https://example.com/logo.png",
+            egui::TextureOptions::LINEAR,
+            egui::SizeHint::default(),
+        );
+        assert!(matches!(unsupported, Err(LoadError::NotSupported)));
+
+        let xau = loader
+            .load(
+                &ctx,
+                &symbol_logo_uri("XAUUSD"),
+                egui::TextureOptions::LINEAR,
+                egui::SizeHint::default(),
+            )
+            .expect("XAUUSD bundled logo loads");
+        let xau_id = match xau {
+            TexturePoll::Ready { texture } => texture.id,
+            TexturePoll::Pending { .. } => panic!("expected immediate bundled texture"),
+        };
+
+        let btc = loader
+            .load(
+                &ctx,
+                &symbol_logo_uri("BTCUSDT_PERP"),
+                egui::TextureOptions::LINEAR,
+                egui::SizeHint::default(),
+            )
+            .expect("BTCUSDT_PERP bundled logo loads");
+        assert!(matches!(btc, TexturePoll::Ready { .. }));
+
+        // Cached hit returns identical TextureId
+        let xau_cached = loader
+            .load(
+                &ctx,
+                &symbol_logo_uri("xauusd"),
+                egui::TextureOptions::LINEAR,
+                egui::SizeHint::default(),
+            )
+            .expect("cached XAUUSD hit");
+        match xau_cached {
+            TexturePoll::Ready { texture } => assert_eq!(texture.id, xau_id),
+            TexturePoll::Pending { .. } => panic!("expected cached texture"),
+        }
+        assert!(loader.byte_size() > 0);
     }
 }

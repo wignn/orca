@@ -524,7 +524,7 @@ pub fn format_world_clocks(utc_now: chrono::DateTime<chrono::Utc>) -> String {
             .unwrap_or_else(|| "--:--".to_string())
     };
     format!(
-        "NYC {} · LON {} · TYO {} · JKT {}",
+        "NEW YORK {} · LONDON {} · TOKYO {} · JAKARTA {}",
         fmt(-5 * 3600),
         fmt(0),
         fmt(9 * 3600),
@@ -1726,10 +1726,10 @@ mod tests {
             .expect("valid timestamp")
             .with_timezone(&chrono::Utc);
         let clocks = format_world_clocks(dt);
-        assert!(clocks.contains("NYC "));
-        assert!(clocks.contains("LON "));
-        assert!(clocks.contains("TYO "));
-        assert!(clocks.contains("JKT "));
+        assert!(clocks.contains("NEW YORK "));
+        assert!(clocks.contains("LONDON "));
+        assert!(clocks.contains("TOKYO "));
+        assert!(clocks.contains("JAKARTA "));
     }
 
     #[test]

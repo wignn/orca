@@ -47,6 +47,15 @@ pub struct StoredChartLayout {
     pub updated_at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct CachedCandles {
+    pub symbol: String,
+    pub timeframe: String,
+    pub bars: Vec<serde_json::Value>,
+    pub source: String,
+    pub updated_at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigratedLegacyDrawing {
     pub id: String,
@@ -265,6 +274,88 @@ impl Database {
             }
         }
         Ok(out)
+    }
+
+    pub fn save_candle_cache(
+        &self,
+        symbol: &str,
+        timeframe: &str,
+        bars: &[serde_json::Value],
+        source: &str,
+    ) -> Result<(), String> {
+        let sym = symbol.trim().to_ascii_uppercase();
+        let tf = timeframe.trim();
+        if sym.is_empty() || tf.is_empty() || bars.is_empty() {
+            return Ok(());
+        }
+        let slice = &bars[bars.len().saturating_sub(300)..];
+        let bars_json = serde_json::to_string(slice)
+            .map_err(|e| format!("failed to serialize candle cache for '{sym}': {e}"))?;
+        let src = if source.trim().is_empty() {
+            "CACHE"
+        } else {
+            source.trim()
+        };
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO candle_cache (symbol, timeframe, bars_json, source, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(symbol, timeframe) DO UPDATE SET
+                bars_json = excluded.bars_json,
+                source = excluded.source,
+                updated_at = excluded.updated_at",
+            params![sym, tf, bars_json, src, now_ms],
+        )
+        .map_err(|e| format!("failed to save candle cache for '{sym}' ({tf}): {e}"))?;
+        conn.execute(
+            "DELETE FROM candle_cache
+             WHERE rowid NOT IN (
+                 SELECT rowid FROM candle_cache ORDER BY updated_at DESC LIMIT 48
+             )",
+            [],
+        )
+        .map_err(|e| format!("failed to prune candle_cache: {e}"))?;
+        Ok(())
+    }
+
+    pub fn load_candle_cache(
+        &self,
+        symbol: &str,
+        timeframe: &str,
+    ) -> Result<Option<CachedCandles>, String> {
+        let sym = symbol.trim().to_ascii_uppercase();
+        let tf = timeframe.trim();
+        if sym.is_empty() || tf.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.lock_conn()?;
+        let row: Option<(String, String, i64)> = conn
+            .query_row(
+                "SELECT bars_json, source, updated_at
+                 FROM candle_cache
+                 WHERE symbol = ?1 AND timeframe = ?2",
+                params![sym, tf],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| format!("failed to load candle cache for '{sym}' ({tf}): {e}"))?;
+        let Some((bars_json, source, updated_at)) = row else {
+            return Ok(None);
+        };
+        let Ok(bars) = serde_json::from_str::<Vec<serde_json::Value>>(&bars_json) else {
+            return Ok(None);
+        };
+        if bars.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(CachedCandles {
+            symbol: sym,
+            timeframe: tf.to_string(),
+            bars,
+            source,
+            updated_at,
+        }))
     }
 
     pub fn load_symbol_indicators(&self, symbol: &str) -> Result<Vec<StoredIndicator>, String> {
@@ -586,6 +677,9 @@ fn run_migrations(conn: &mut Connection) -> Result<(), String> {
     }
     if current_version < 6 {
         migrate_v6(conn)?;
+    }
+    if current_version < 7 {
+        migrate_v7(conn)?;
     }
 
     Ok(())
@@ -1034,6 +1128,31 @@ fn migrate_v6(conn: &mut Connection) -> Result<(), String> {
         .map_err(|e| format!("failed to commit v6 migration: {e}"))
 }
 
+fn migrate_v7(conn: &mut Connection) -> Result<(), String> {
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("failed to start v7 migration transaction: {e}"))?;
+
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS candle_cache (
+            symbol TEXT NOT NULL,
+            timeframe TEXT NOT NULL,
+            bars_json TEXT NOT NULL,
+            source TEXT NOT NULL DEFAULT 'CACHE',
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (symbol, timeframe)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_candle_cache_updated
+            ON candle_cache (updated_at DESC);",
+    )
+    .map_err(|e| format!("failed to execute v7 candle_cache migration: {e}"))?;
+
+    set_schema_version(&tx, 7)?;
+    tx.commit()
+        .map_err(|e| format!("failed to commit v7 migration: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1062,16 +1181,17 @@ mod tests {
     }
 
     #[test]
-    fn fresh_db_creates_all_10_tables_and_reaches_schema_version_6() {
+    fn fresh_db_creates_all_11_tables_and_reaches_schema_version_7() {
         let dir = TempDirGuard::new("orca-db-fresh");
         let paths = dir.paths();
         let db = Database::open_isolated(&paths).expect("open_isolated should succeed");
 
-        assert_eq!(db.schema_version().expect("schema_version"), 6);
+        assert_eq!(db.schema_version().expect("schema_version"), 7);
 
         let tables = db.list_tables().expect("list_tables");
         let expected_tables = [
             "alerts",
+            "candle_cache",
             "chart_layouts",
             "chart_settings",
             "drawings",
@@ -1088,7 +1208,7 @@ mod tests {
                 "missing table {table} in {tables:?}"
             );
         }
-        assert_eq!(tables.len(), 10, "expected exactly 10 tables, got {tables:?}");
+        assert_eq!(tables.len(), 11, "expected exactly 11 tables, got {tables:?}");
 
         let conn = db.conn.lock().expect("lock db");
         let (wl_name, wl_symbols): (String, String) = conn
@@ -1146,7 +1266,7 @@ mod tests {
             std::fs::read(paths.legacy_db_path()).expect("read legacy db bytes before");
 
         let db = Database::open_isolated(&paths).expect("open_isolated should succeed");
-        assert_eq!(db.schema_version().expect("schema_version"), 6);
+        assert_eq!(db.schema_version().expect("schema_version"), 7);
         assert_eq!(
             db.get_setting("legacy_pref").expect("get legacy_pref"),
             Some("\"enabled\"".to_string())
@@ -1185,7 +1305,7 @@ mod tests {
 
         let db = Database::open_isolated(&paths)
             .expect("open_isolated should recover cleanly from corrupt legacy header");
-        assert_eq!(db.schema_version().expect("schema_version"), 6);
+        assert_eq!(db.schema_version().expect("schema_version"), 7);
         assert_eq!(
             std::fs::read(paths.legacy_db_path()).expect("read legacy db"),
             bad_bytes,
@@ -1203,7 +1323,7 @@ mod tests {
 
         let db2 = Database::open_isolated(&paths2)
             .expect("open_isolated should recover cleanly when quick_check fails");
-        assert_eq!(db2.schema_version().expect("schema_version"), 6);
+        assert_eq!(db2.schema_version().expect("schema_version"), 7);
         assert_eq!(
             std::fs::read(paths2.legacy_db_path()).expect("read corrupt-body legacy db"),
             fake_sqlite,
@@ -1268,9 +1388,9 @@ mod tests {
             .unwrap();
         }
 
-        let db = Database::open_at(&v5_path).expect("upgrade v5 -> v6");
-        assert_eq!(db.schema_version().expect("schema_version"), 6);
-        assert_eq!(db.list_tables().expect("tables").len(), 10);
+        let db = Database::open_at(&v5_path).expect("upgrade v5 -> v7");
+        assert_eq!(db.schema_version().expect("schema_version"), 7);
+        assert_eq!(db.list_tables().expect("tables").len(), 11);
 
         let migrated = db
             .migrate_legacy_kline_drawings_for_symbol("btcusdt_perp")
@@ -1307,7 +1427,7 @@ mod tests {
     fn db_crud_roundtrips_drawings_indicators_alerts_paper_account_and_layouts() {
         let dir = TempDirGuard::new("orca-db-crud");
         let db = Database::open_isolated(&dir.paths()).expect("open isolated");
-        assert_eq!(db.schema_version().expect("v6"), 6);
+        assert_eq!(db.schema_version().expect("v7"), 7);
 
         db.save_egui_drawings_json("BTCUSDT_PERP", r#"{"drawings":[1]}"#)
             .expect("save drawings");
@@ -1406,5 +1526,53 @@ mod tests {
         let _db2 = Database::takeover_legacy_with_backup(&paths).expect("second takeover");
         let backup_db = Database::open_at(&backup_path).expect("open backup");
         assert_eq!(backup_db.get_setting("after_takeover").unwrap(), None);
+    }
+
+    #[test]
+    fn candle_cache_roundtrips_caps_bars_and_evicts_oldest() {
+        let dir = TempDirGuard::new("orca-db-candle-cache");
+        let db = Database::open_isolated(&dir.paths()).expect("open isolated");
+
+        let bars_350: Vec<serde_json::Value> = (0..350)
+            .map(|i| {
+                serde_json::json!({
+                    "time": 1_700_000_000 + i * 900,
+                    "open": 100.0 + i as f64,
+                    "high": 102.0 + i as f64,
+                    "low": 99.0 + i as f64,
+                    "close": 101.0 + i as f64,
+                    "volume": 10.0,
+                })
+            })
+            .collect();
+        db.save_candle_cache("xauusd", "15", &bars_350, "PIA")
+            .expect("save candle cache");
+        let loaded = db
+            .load_candle_cache("XAUUSD", "15")
+            .expect("load candle cache")
+            .expect("cache hit");
+        assert_eq!(loaded.bars.len(), 300);
+        assert_eq!(loaded.source, "PIA");
+        assert_eq!(loaded.bars[0]["time"], serde_json::json!(1_700_000_000 + 50 * 900));
+
+        // Insert 55 distinct pairs and confirm pruning caps table at 48 rows
+        for idx in 0..55 {
+            let sym = format!("SYM{idx}");
+            let sample = vec![serde_json::json!({
+                "time": 1_700_000_000 + idx,
+                "open": 1.0,
+                "high": 2.0,
+                "low": 0.5,
+                "close": 1.5,
+                "volume": 5.0,
+            })];
+            db.save_candle_cache(&sym, "15", &sample, "PIA")
+                .expect("save pair");
+        }
+        let conn = db.lock_conn().expect("lock db");
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM candle_cache", [], |r| r.get(0))
+            .expect("count candle_cache");
+        assert_eq!(count, 48);
     }
 }

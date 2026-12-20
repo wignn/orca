@@ -4,6 +4,26 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.3.0] - 2026-12-20
+
+### Added
+
+- SQLite `candle_cache` table (schema v7) caching up to 300 real candles per symbol/timeframe (48-pair LRU) for instant startup hydration across primary and all split chart panes.
+- Multi-chart AI Agent context (`1x1`, `2x1`, `1x2`, `2x2`) supporting `allPanes` analysis, quotes, and overlay clearing, per-pane `slot` drawing and indicator routing (`#1`..`#4`), and a visible-chart context strip in the AI sidebar.
+- Real instrument and pair logos in chart legends and the `Search symbols` dialog via local fast-path and async CDN-cached texture loading.
+- Per-pane split layout persistence (studies, pane stretches, zoom/time scale, volume height, price scale mode, drawings) and draggable split grid ratios.
+
+### Changed
+
+- Expanded custom titlebar world clock labels to full city names (`NEW YORK`, `LONDON`, `TOKYO`, `JAKARTA`).
+- Refactored monolithic `app.rs`, `ai_agent.rs`, and `charts/mod.rs` into focused component submodules.
+
+### Fixed
+
+- Synchronized drawing tools, magnet mode, completion auto-disarm, and `Escape` cancellation across all visible split charts (`#1`..`#4`).
+- Triggered startup live candle fetches and WebSocket subscriptions for all visible secondary split charts on sign-in, showing cached bars or clean `LOADING…` states instead of sample sine waves.
+- Removed the sticky bright white focus border around split and focused charts.
+
 ## [3.2.0] - 2026-12-18
 
 ### Added

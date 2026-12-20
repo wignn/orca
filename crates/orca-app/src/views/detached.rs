@@ -5,7 +5,7 @@ use egui::{
 };
 use orca_core::market_ipc::MarketTick;
 
-use crate::charts::OrcaChartPanel;
+use crate::charts::{ChartViewLayout, OrcaChartPanel};
 use crate::shell::format_price;
 use crate::theme::OrcaTheme;
 use crate::views::alpha::workspace::{render_code_badge, terminal_button};
@@ -48,9 +48,28 @@ impl DetachedChartWindow {
         last_price: Option<f64>,
         pct_24h: Option<f64>,
     ) -> Self {
+        Self::new_with_layout(id, symbol, timeframe, theme, last_price, pct_24h, None)
+    }
+
+    pub fn new_with_layout(
+        id: String,
+        symbol: String,
+        timeframe: String,
+        theme: &OrcaTheme,
+        last_price: Option<f64>,
+        pct_24h: Option<f64>,
+        layout: Option<&ChartViewLayout>,
+    ) -> Self {
         let mut chart_panel = OrcaChartPanel::new(&symbol, &timeframe, theme);
+        if let Some(l) = layout {
+            chart_panel.set_alpha_preset(l.alpha_preset);
+            chart_panel.set_dismissed_alpha_preset_studies(l.dismissed_preset_studies.clone());
+        }
         chart_panel.set_alpha_workspace(true);
         chart_panel.load_sample_bars();
+        if let Some(l) = layout {
+            chart_panel.apply_view_layout(l, true);
+        }
         Self {
             id,
             symbol,

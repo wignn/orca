@@ -106,6 +106,7 @@ pub enum CoreEvent {
     },
     AiAgentChartCommand {
         run_id: u64,
+        slot: Option<usize>,
         command: crate::ai_agent::AiChartCommand,
     },
     AiAgentCompleted {

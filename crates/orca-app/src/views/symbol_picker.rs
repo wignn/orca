@@ -310,10 +310,11 @@ pub fn build_instruments(symbols: &[String]) -> Vec<Instrument> {
         .into_iter()
         .map(|symbol| {
             let (kind, exchange, description) = classify_symbol(&symbol);
-            Instrument::new(symbol)
+            Instrument::new(symbol.clone())
                 .with_symbol_type(kind)
                 .with_exchange(exchange)
                 .with_description(description)
+                .with_logo(crate::views::monitor::logos::symbol_logo_uri(&symbol))
         })
         .collect()
 }
@@ -360,6 +361,7 @@ mod tests {
         assert_eq!(btc.symbol_type, Some(SymbolType::Crypto));
         assert_eq!(btc.exchange.as_deref(), Some("PIA PERP"));
         assert_eq!(btc.description.as_deref(), Some("Bitcoin Perpetual Futures"));
+        assert_eq!(btc.logo.as_deref(), Some("orca-logo://BTCUSDT_PERP"));
 
         let eth = find("ETHUSDT_SPOT");
         assert_eq!(eth.symbol_type, Some(SymbolType::Crypto));
@@ -385,6 +387,7 @@ mod tests {
         assert_eq!(xau.symbol_type, Some(SymbolType::Commodity));
         assert_eq!(xau.exchange.as_deref(), Some("COMMODITIES"));
         assert_eq!(xau.description.as_deref(), Some("Spot Gold / US Dollar"));
+        assert_eq!(xau.logo.as_deref(), Some("orca-logo://XAUUSD"));
 
         let bond = find("20+ YEAR TREASURY BOND");
         assert_eq!(bond.symbol_type, Some(SymbolType::Bond));

@@ -2,13 +2,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use egui::{Align, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Stroke};
+use egui_charts::config::DrawingToolType;
 use egui_charts::widget::VisibleTimeRange;
 use orca_core::market_ipc::MarketTick;
 use orca_core::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::charts::{datafeed::OrcaDatafeed, ChartMutationFlags, OrcaChartPanel};
+use crate::charts::{datafeed::OrcaDatafeed, ChartMutationFlags, ChartViewLayout, OrcaChartPanel};
 use crate::shell::format_price;
 use crate::theme::OrcaTheme;
 
@@ -98,11 +99,15 @@ impl Default for SplitSyncConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SplitSlotConfig {
     pub symbol: String,
     pub timeframe: String,
+    #[serde(default)]
+    pub layout: Option<ChartViewLayout>,
+    #[serde(default)]
+    pub drawings_json: Option<String>,
 }
 
 impl Default for SplitSlotConfig {
@@ -110,16 +115,32 @@ impl Default for SplitSlotConfig {
         Self {
             symbol: "BTCUSDT_PERP".to_string(),
             timeframe: "60".to_string(),
+            layout: None,
+            drawings_json: None,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SplitLayoutPrefs {
     pub mode: SplitGridMode,
     pub sync: SplitSyncConfig,
     pub slots: Vec<SplitSlotConfig>,
+    pub col_ratio: f32,
+    pub row_ratio: f32,
+}
+
+impl Default for SplitLayoutPrefs {
+    fn default() -> Self {
+        Self {
+            mode: SplitGridMode::Single,
+            sync: SplitSyncConfig::default(),
+            slots: Vec::new(),
+            col_ratio: 0.5,
+            row_ratio: 0.5,
+        }
+    }
 }
 
 impl SplitLayoutPrefs {
@@ -138,13 +159,29 @@ impl SplitLayoutPrefs {
     }
 }
 
-pub fn compute_split_rects(total: Rect, mode: SplitGridMode, gap: f32) -> Vec<Rect> {
+pub fn compute_split_rects_with_ratios(
+    total: Rect,
+    mode: SplitGridMode,
+    gap: f32,
+    col_ratio: f32,
+    row_ratio: f32,
+) -> Vec<Rect> {
     let w = total.width().max(40.0);
     let h = total.height().max(40.0);
+    let cr = if col_ratio.is_finite() {
+        col_ratio.clamp(0.2, 0.8)
+    } else {
+        0.5
+    };
+    let rr = if row_ratio.is_finite() {
+        row_ratio.clamp(0.2, 0.8)
+    } else {
+        0.5
+    };
     match mode {
         SplitGridMode::Single => vec![total],
         SplitGridMode::Split2H => {
-            let cell_w = ((w - gap) * 0.5).floor().max(20.0);
+            let cell_w = ((w - gap) * cr).floor().max(20.0);
             let left = Rect::from_min_size(total.min, egui::vec2(cell_w, h));
             let right = Rect::from_min_size(
                 Pos2::new(left.right() + gap, total.top()),
@@ -153,7 +190,7 @@ pub fn compute_split_rects(total: Rect, mode: SplitGridMode, gap: f32) -> Vec<Re
             vec![left, right]
         }
         SplitGridMode::Split2V => {
-            let cell_h = ((h - gap) * 0.5).floor().max(20.0);
+            let cell_h = ((h - gap) * rr).floor().max(20.0);
             let top = Rect::from_min_size(total.min, egui::vec2(w, cell_h));
             let bottom = Rect::from_min_size(
                 Pos2::new(total.left(), top.bottom() + gap),
@@ -162,8 +199,8 @@ pub fn compute_split_rects(total: Rect, mode: SplitGridMode, gap: f32) -> Vec<Re
             vec![top, bottom]
         }
         SplitGridMode::Grid2x2 => {
-            let cell_w = ((w - gap) * 0.5).floor().max(20.0);
-            let cell_h = ((h - gap) * 0.5).floor().max(20.0);
+            let cell_w = ((w - gap) * cr).floor().max(20.0);
+            let cell_h = ((h - gap) * rr).floor().max(20.0);
             let right_w = (w - cell_w - gap).max(20.0);
             let bot_h = (h - cell_h - gap).max(20.0);
             vec![
@@ -185,6 +222,10 @@ pub fn compute_split_rects(total: Rect, mode: SplitGridMode, gap: f32) -> Vec<Re
     }
 }
 
+pub fn compute_split_rects(total: Rect, mode: SplitGridMode, gap: f32) -> Vec<Rect> {
+    compute_split_rects_with_ratios(total, mode, gap, 0.5, 0.5)
+}
+
 pub struct SplitPaneSlot {
     pub symbol: String,
     pub timeframe: String,
@@ -199,13 +240,25 @@ impl SplitPaneSlot {
         timeframe: String,
         theme: &OrcaTheme,
         feed: Option<Arc<OrcaDatafeed>>,
+        template_layout: Option<&ChartViewLayout>,
+        drawings_json: Option<&str>,
     ) -> Self {
         let mut chart = match feed {
             Some(df) => OrcaChartPanel::new_with_feed(&symbol, &timeframe, theme, df),
             None => OrcaChartPanel::new(&symbol, &timeframe, theme),
         };
+        if let Some(layout) = template_layout {
+            chart.set_alpha_preset(layout.alpha_preset);
+            chart.set_dismissed_alpha_preset_studies(layout.dismissed_preset_studies.clone());
+        }
         chart.set_alpha_workspace(true);
         chart.load_sample_bars();
+        if let Some(layout) = template_layout {
+            chart.apply_view_layout(layout, true);
+        }
+        if let Some(raw) = drawings_json {
+            let _ = chart.import_drawings_json(raw);
+        }
         Self {
             symbol,
             timeframe,
@@ -223,6 +276,8 @@ pub struct AlphaSplitState {
     pub slot_configs: Vec<SplitSlotConfig>,
     pub secondary_slots: Vec<SplitPaneSlot>,
     pub primary_last_range: Option<VisibleTimeRange>,
+    pub col_ratio: f32,
+    pub row_ratio: f32,
 }
 
 impl Default for AlphaSplitState {
@@ -234,6 +289,8 @@ impl Default for AlphaSplitState {
             slot_configs: Vec::new(),
             secondary_slots: Vec::new(),
             primary_last_range: None,
+            col_ratio: 0.5,
+            row_ratio: 0.5,
         }
     }
 }
@@ -244,6 +301,7 @@ impl AlphaSplitState {
         primary_sym: &str,
         theme: &OrcaTheme,
         feed: Option<Arc<OrcaDatafeed>>,
+        primary_layout: Option<&ChartViewLayout>,
     ) -> Self {
         let mut state = Self {
             mode: prefs.mode,
@@ -252,21 +310,34 @@ impl AlphaSplitState {
             slot_configs: prefs.slots,
             secondary_slots: Vec::new(),
             primary_last_range: None,
+            col_ratio: if prefs.col_ratio.is_finite() {
+                prefs.col_ratio.clamp(0.2, 0.8)
+            } else {
+                0.5
+            },
+            row_ratio: if prefs.row_ratio.is_finite() {
+                prefs.row_ratio.clamp(0.2, 0.8)
+            } else {
+                0.5
+            },
         };
-        let _ = state.ensure_secondary_slots(primary_sym, theme, feed);
+        let _ = state.ensure_secondary_slots(primary_sym, theme, feed, primary_layout);
         state
     }
 
     pub fn to_prefs(&self) -> SplitLayoutPrefs {
         let mut configs = self.slot_configs.clone();
-        if configs.len() < 3 {
-            configs.resize(3, SplitSlotConfig::default());
+        let target_len = 3.max(self.secondary_slots.len());
+        if configs.len() < target_len {
+            configs.resize(target_len, SplitSlotConfig::default());
         }
         for (idx, slot) in self.secondary_slots.iter().enumerate() {
             if idx < configs.len() {
                 configs[idx] = SplitSlotConfig {
                     symbol: slot.symbol.clone(),
                     timeframe: slot.timeframe.clone(),
+                    layout: Some(slot.chart.capture_view_layout(&[])),
+                    drawings_json: slot.chart.export_drawings_json().ok(),
                 };
             }
         }
@@ -274,6 +345,8 @@ impl AlphaSplitState {
             mode: self.mode,
             sync: self.sync.clone(),
             slots: configs,
+            col_ratio: self.col_ratio.clamp(0.2, 0.8),
+            row_ratio: self.row_ratio.clamp(0.2, 0.8),
         }
     }
 
@@ -282,6 +355,7 @@ impl AlphaSplitState {
         primary_sym: &str,
         theme: &OrcaTheme,
         feed: Option<Arc<OrcaDatafeed>>,
+        primary_layout: Option<&ChartViewLayout>,
     ) -> Vec<(String, String)> {
         let needed_secondary = self.mode.slot_count().saturating_sub(1);
         let mut to_fetch = Vec::new();
@@ -300,9 +374,17 @@ impl AlphaSplitState {
                 .map(|c| c.timeframe.clone())
                 .filter(|t| !t.trim().is_empty())
                 .unwrap_or_else(|| DEFAULT_SECONDARY_TFS[sec_idx % DEFAULT_SECONDARY_TFS.len()].to_string());
+            let slot_layout = saved.and_then(|c| c.layout.as_ref()).or(primary_layout);
+            let slot_drawings = saved.and_then(|c| c.drawings_json.as_deref());
             to_fetch.push((sym.clone(), tf.clone()));
-            self.secondary_slots
-                .push(SplitPaneSlot::new(sym, tf, theme, feed.clone()));
+            self.secondary_slots.push(SplitPaneSlot::new(
+                sym,
+                tf,
+                theme,
+                feed.clone(),
+                slot_layout,
+                slot_drawings,
+            ));
         }
         if self.active_slot >= self.mode.slot_count() {
             self.active_slot = 0;
@@ -316,12 +398,40 @@ impl AlphaSplitState {
         primary_sym: &str,
         theme: &OrcaTheme,
         feed: Option<Arc<OrcaDatafeed>>,
+        primary_layout: Option<&ChartViewLayout>,
     ) -> Vec<(String, String)> {
         self.mode = mode;
         if self.active_slot >= mode.slot_count() {
             self.active_slot = 0;
         }
-        self.ensure_secondary_slots(primary_sym, theme, feed)
+        self.ensure_secondary_slots(primary_sym, theme, feed, primary_layout)
+    }
+
+    pub fn effective_active_slot(&self) -> usize {
+        if self.mode == SplitGridMode::Single {
+            0
+        } else {
+            self.active_slot.min(self.mode.slot_count().saturating_sub(1))
+        }
+    }
+
+    pub fn layout_fingerprint(&self) -> String {
+        let active_sec = self.mode.slot_count().saturating_sub(1);
+        let mut out = format!(
+            "{}|{:.3}|{:.3}",
+            self.mode.short_label(),
+            self.col_ratio,
+            self.row_ratio
+        );
+        for slot in self.secondary_slots.iter().take(active_sec) {
+            out.push('#');
+            out.push_str(&slot.symbol);
+            out.push(':');
+            out.push_str(&slot.timeframe);
+            out.push(':');
+            out.push_str(&slot.chart.view_layout_fingerprint(&[]));
+        }
+        out
     }
 
     pub fn sync_primary_symbol(&mut self, symbol: &str) -> Vec<(String, String)> {
@@ -356,9 +466,12 @@ impl AlphaSplitState {
     ) -> Option<(String, String)> {
         let sec_idx = slot.checked_sub(1)?;
         let pane = self.secondary_slots.get_mut(sec_idx)?;
+        let prev_symbol = pane.symbol.clone();
+        let mut symbol_changed = false;
         if let Some(sym) = symbol {
             let clean = sym.trim().to_ascii_uppercase();
             if !clean.is_empty() {
+                symbol_changed = !clean.eq_ignore_ascii_case(&prev_symbol);
                 pane.symbol = clean;
             }
         }
@@ -375,9 +488,20 @@ impl AlphaSplitState {
             self.slot_configs
                 .resize(sec_idx + 1, SplitSlotConfig::default());
         }
+        let existing_drawings = self
+            .slot_configs
+            .get(sec_idx)
+            .and_then(|c| c.drawings_json.clone());
+        let drawings_json = if symbol_changed {
+            existing_drawings
+        } else {
+            pane.chart.export_drawings_json().ok().or(existing_drawings)
+        };
         self.slot_configs[sec_idx] = SplitSlotConfig {
             symbol: pane.symbol.clone(),
             timeframe: pane.timeframe.clone(),
+            layout: Some(pane.chart.capture_view_layout(&[])),
+            drawings_json,
         };
         Some((pane.symbol.clone(), pane.timeframe.clone()))
     }
@@ -391,6 +515,76 @@ impl AlphaSplitState {
         }
     }
 
+    pub fn hydrate_from_candle_cache(&mut self, db: &Database, online_loading: bool) {
+        for sec_idx in 0..self.secondary_slots.len() {
+            self.hydrate_slot_from_cache(sec_idx + 1, db, online_loading);
+        }
+    }
+
+    pub fn hydrate_slot_from_cache(&mut self, slot: usize, db: &Database, online_loading: bool) {
+        let Some(sec_idx) = slot.checked_sub(1) else {
+            return;
+        };
+        let Some(pane) = self.secondary_slots.get_mut(sec_idx) else {
+            return;
+        };
+        if let Ok(Some(cached)) = db.load_candle_cache(&pane.symbol, &pane.timeframe) {
+            if !cached.bars.is_empty() {
+                pane.chart.set_bars(&cached.bars);
+                pane.status = Some(format!("{} [CACHE]", pane.chart.bars().len()));
+                return;
+            }
+        }
+        if online_loading {
+            pane.chart.clear_bars();
+            pane.status = Some("LOADING…".to_string());
+        } else if pane.chart.bars().is_empty() {
+            pane.chart.load_sample_bars();
+            pane.status = Some("SAMPLE".to_string());
+        }
+    }
+
+    pub fn prepare_online_loading(&mut self, db: &Database) {
+        for pane in &mut self.secondary_slots {
+            if pane.chart.is_sample_data() || pane.chart.bars().is_empty() {
+                if let Ok(Some(cached)) = db.load_candle_cache(&pane.symbol, &pane.timeframe) {
+                    if !cached.bars.is_empty() {
+                        pane.chart.set_bars(&cached.bars);
+                        pane.status = Some(format!("{} [CACHE]", pane.chart.bars().len()));
+                        continue;
+                    }
+                }
+                pane.chart.clear_bars();
+                pane.status = Some("LOADING…".to_string());
+            }
+        }
+    }
+
+    pub fn visible_fetch_requests(&self) -> Vec<(String, String)> {
+        let active_count = self.mode.slot_count().saturating_sub(1);
+        self.secondary_slots
+            .iter()
+            .take(active_count)
+            .map(|slot| (slot.symbol.clone(), slot.timeframe.clone()))
+            .collect()
+    }
+
+    pub fn visible_unloaded_fetch_requests(&self) -> Vec<(String, String)> {
+        let active_count = self.mode.slot_count().saturating_sub(1);
+        self.secondary_slots
+            .iter()
+            .take(active_count)
+            .filter(|slot| {
+                slot.chart.is_sample_data()
+                    || slot.chart.bars().is_empty()
+                    || slot.status.as_deref().is_some_and(|s| {
+                        s.contains("CACHE") || s.contains("LOADING") || s.contains("SYNCING")
+                    })
+            })
+            .map(|slot| (slot.symbol.clone(), slot.timeframe.clone()))
+            .collect()
+    }
+
     pub fn apply_candles(&mut self, symbol: &str, tf: &str, bars: &[Value], source: &str) -> bool {
         let mut matched = false;
         let active_count = self.mode.slot_count().saturating_sub(1);
@@ -398,8 +592,11 @@ impl AlphaSplitState {
             if slot.symbol.eq_ignore_ascii_case(symbol) && slot.timeframe == tf {
                 matched = true;
                 if bars.is_empty() {
-                    slot.chart.load_sample_bars();
-                    slot.status = Some("SAMPLE".to_string());
+                    if slot.chart.bars().is_empty() {
+                        slot.status = Some("NO DATA".to_string());
+                    } else if !slot.chart.is_sample_data() {
+                        slot.status = Some(format!("{} [CACHE]", slot.chart.bars().len()));
+                    }
                 } else {
                     slot.chart.set_bars(bars);
                     slot.status = Some(format!("{} [{source}]", slot.chart.bars().len()));
@@ -412,6 +609,18 @@ impl AlphaSplitState {
     pub fn apply_theme(&mut self, theme: &OrcaTheme) {
         for slot in &mut self.secondary_slots {
             slot.chart.set_theme(theme);
+        }
+    }
+
+    pub fn set_drawing_tool_all(&mut self, tool: Option<DrawingToolType>) {
+        for slot in &mut self.secondary_slots {
+            slot.chart.set_drawing_tool(tool);
+        }
+    }
+
+    pub fn set_drawing_magnet_all(&mut self, enabled: bool) {
+        for slot in &mut self.secondary_slots {
+            slot.chart.set_drawing_magnet(enabled);
         }
     }
 
@@ -493,6 +702,12 @@ pub enum SplitPaneAction {
     OpenSymbolPickerForSlot(usize),
     ChangeSlotTimeframe { slot: usize, timeframe: String },
     MaximizeSlot(usize),
+    SecondaryChartMutated {
+        slot: usize,
+        studies_changed: bool,
+        drawings_changed: bool,
+    },
+    RatiosChanged,
 }
 
 fn format_short_tf(tf: &str) -> &str {
@@ -517,6 +732,7 @@ fn render_slot_pane_header(
     timeframe: &str,
     is_active: bool,
     last_price: Option<f64>,
+    status: Option<&str>,
     actions: &mut Vec<SplitPaneAction>,
 ) {
     let hdr_h = 22.0;
@@ -604,6 +820,26 @@ fn render_slot_pane_header(
                 .monospace()
                 .color(theme.muted()),
         );
+        if let Some(badge) = status.and_then(|s| {
+            if s.contains("LOADING") {
+                Some("LOADING…")
+            } else if s.contains("SYNCING") {
+                Some("SYNCING…")
+            } else if s.contains("NO DATA") {
+                Some("NO DATA")
+            } else if s.contains("CACHE") {
+                Some("CACHE")
+            } else {
+                None
+            }
+        }) {
+            ui.label(
+                RichText::new(badge)
+                    .size(9.0)
+                    .monospace()
+                    .color(theme.muted()),
+            );
+        }
     });
 }
 
@@ -621,16 +857,17 @@ pub fn render_split_grid(
     let mut primary_flags = ChartMutationFlags::default();
     let mut actions = Vec::new();
     let total = ui.available_rect_before_wrap();
-    let rects = compute_split_rects(total, split.mode, 4.0);
+    let rects = compute_split_rects_with_ratios(
+        total,
+        split.mode,
+        4.0,
+        split.col_ratio,
+        split.row_ratio,
+    );
     let active_count = rects.len();
 
-    for (slot_idx, cell_rect) in rects.into_iter().enumerate() {
+    for (slot_idx, cell_rect) in rects.iter().copied().enumerate() {
         let is_active = split.active_slot == slot_idx;
-        let stroke_col = if is_active {
-            theme.accent()
-        } else {
-            theme.line()
-        };
         ui.painter()
             .rect_filled(cell_rect, CornerRadius::ZERO, theme.bg());
 
@@ -642,10 +879,18 @@ pub fn render_split_grid(
             inner_rect.max,
         );
 
-        let (slot_sym, slot_tf) = if slot_idx == 0 {
-            (primary.symbol().to_string(), primary.timeframe().to_string())
+        let (slot_sym, slot_tf, slot_status) = if slot_idx == 0 {
+            (
+                primary.symbol().to_string(),
+                primary.timeframe().to_string(),
+                None,
+            )
         } else if let Some(sec) = split.secondary_slots.get(slot_idx - 1) {
-            (sec.symbol.clone(), sec.timeframe.clone())
+            (
+                sec.symbol.clone(),
+                sec.timeframe.clone(),
+                sec.status.clone(),
+            )
         } else {
             continue;
         };
@@ -665,6 +910,7 @@ pub fn render_split_grid(
             &slot_tf,
             is_active,
             last_px,
+            slot_status.as_deref(),
             &mut actions,
         );
 
@@ -686,15 +932,110 @@ pub fn render_split_grid(
             primary_flags = primary.show(&mut body_child);
         } else if let Some(sec) = split.secondary_slots.get_mut(slot_idx - 1) {
             sec.chart.set_alpha_workspace(true);
-            let _ = sec.chart.show(&mut body_child);
+            let sec_flags = sec.chart.show(&mut body_child);
+            if sec.chart.bars().is_empty() {
+                let msg = if sec
+                    .status
+                    .as_deref()
+                    .is_some_and(|s| s.contains("NO DATA"))
+                {
+                    format!("No candle data for {slot_sym} ({})", format_short_tf(&slot_tf))
+                } else {
+                    format!("Loading {slot_sym} ({})…", format_short_tf(&slot_tf))
+                };
+                body_child.painter().text(
+                    body_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    msg,
+                    egui::FontId::monospace(11.0),
+                    theme.muted(),
+                );
+            }
+            if sec_flags.studies_changed || sec_flags.drawings_changed {
+                actions.push(SplitPaneAction::SecondaryChartMutated {
+                    slot: slot_idx,
+                    studies_changed: sec_flags.studies_changed,
+                    drawings_changed: sec_flags.drawings_changed,
+                });
+            }
         }
 
         ui.painter().rect_stroke(
             cell_rect,
             CornerRadius::ZERO,
-            Stroke::new(if is_active { 1.2 } else { 1.0 }, stroke_col),
+            Stroke::new(1.0, theme.line()),
             egui::StrokeKind::Inside,
         );
+    }
+
+    if matches!(split.mode, SplitGridMode::Split2H | SplitGridMode::Grid2x2) && rects.len() >= 2 {
+        let mid_x = rects[0].right() + 2.0;
+        let v_rect = Rect::from_min_max(
+            Pos2::new(mid_x - 3.0, total.top()),
+            Pos2::new(mid_x + 3.0, total.bottom()),
+        );
+        let resp = ui.interact(
+            v_rect,
+            ui.scope_id().with("alpha_split_v_div"),
+            Sense::click_and_drag(),
+        );
+        if resp.hovered() || resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        let color = if resp.hovered() || resp.dragged() {
+            theme.accent()
+        } else {
+            theme.line()
+        };
+        ui.painter()
+            .line_segment([Pos2::new(mid_x, total.top()), Pos2::new(mid_x, total.bottom())], Stroke::new(1.5, color));
+        if resp.double_clicked() {
+            split.col_ratio = 0.5;
+            actions.push(SplitPaneAction::RatiosChanged);
+        } else if resp.dragged() {
+            if let Some(ptr) = ui.input(|i| i.pointer.interact_pos()) {
+                split.col_ratio = ((ptr.x - total.left()) / total.width().max(1.0)).clamp(0.2, 0.8);
+            }
+        }
+        if resp.drag_stopped() {
+            actions.push(SplitPaneAction::RatiosChanged);
+        }
+    }
+    if matches!(split.mode, SplitGridMode::Split2V | SplitGridMode::Grid2x2) {
+        let bot_idx = if split.mode == SplitGridMode::Grid2x2 { 2 } else { 1 };
+        if rects.len() > bot_idx {
+            let mid_y = rects[0].bottom() + 2.0;
+            let h_rect = Rect::from_min_max(
+                Pos2::new(total.left(), mid_y - 3.0),
+                Pos2::new(total.right(), mid_y + 3.0),
+            );
+            let resp = ui.interact(
+                h_rect,
+                ui.scope_id().with("alpha_split_h_div"),
+                Sense::click_and_drag(),
+            );
+            if resp.hovered() || resp.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
+            let color = if resp.hovered() || resp.dragged() {
+                theme.accent()
+            } else {
+                theme.line()
+            };
+            ui.painter()
+                .line_segment([Pos2::new(total.left(), mid_y), Pos2::new(total.right(), mid_y)], Stroke::new(1.5, color));
+            if resp.double_clicked() {
+                split.row_ratio = 0.5;
+                actions.push(SplitPaneAction::RatiosChanged);
+            } else if resp.dragged() {
+                if let Some(ptr) = ui.input(|i| i.pointer.interact_pos()) {
+                    split.row_ratio = ((ptr.y - total.top()) / total.height().max(1.0)).clamp(0.2, 0.8);
+                }
+            }
+            if resp.drag_stopped() {
+                actions.push(SplitPaneAction::RatiosChanged);
+            }
+        }
     }
 
     // Reserve allocated rect without placing an interactive widget over split panes
@@ -744,8 +1085,9 @@ mod tests {
             "BTCUSDT_PERP",
             &theme,
             None,
+            None,
         );
-        let _ = split.set_mode(SplitGridMode::Grid2x2, "BTCUSDT_PERP", &theme, None);
+        let _ = split.set_mode(SplitGridMode::Grid2x2, "BTCUSDT_PERP", &theme, None, None);
         assert_eq!(split.secondary_slots.len(), 3);
 
         // Save prefs & verify SQLite roundtrip
@@ -796,6 +1138,326 @@ mod tests {
         split.secondary_slots[0]
             .chart
             .set_synced_crosshair_time(Some(sync_ts));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn split_slots_inherit_primary_layout_and_persist_independent_settings_and_ratios() {
+        let dir = std::env::temp_dir().join(format!("orca-split-layout-{}", Uuid::new_v4()));
+        let paths = AppPaths::from_data_dir(dir.clone());
+        let db = Database::open_isolated(&paths).expect("db opens");
+        let theme = OrcaTheme::default();
+
+        let primary_layout = ChartViewLayout {
+            chart_type: "Candles".to_string(),
+            alpha_preset: false,
+            dismissed_preset_studies: Vec::new(),
+            studies: Vec::new(),
+            pane_stretches: vec![3.0],
+            bar_spacing: Some(8.0),
+            right_offset: Some(3.0),
+            show_volume: Some(true),
+            volume_height_fraction: Some(0.20),
+            price_scale_mode: Some("Normal".to_string()),
+        };
+
+        let mut split = AlphaSplitState::from_prefs(
+            SplitLayoutPrefs::default(),
+            "XAUUSD",
+            &theme,
+            None,
+            Some(&primary_layout),
+        );
+        let _ = split.set_mode(
+            SplitGridMode::Grid2x2,
+            "XAUUSD",
+            &theme,
+            None,
+            Some(&primary_layout),
+        );
+        assert_eq!(split.secondary_slots.len(), 3);
+        for slot in &split.secondary_slots {
+            assert!(!slot.chart.alpha_preset());
+            assert!(slot.chart.removable_studies(&[]).is_empty());
+        }
+
+        // Customize pane #2 independently and set custom draggable split ratios
+        split.col_ratio = 0.35;
+        split.row_ratio = 0.65;
+        let pane2 = &mut split.secondary_slots[0].chart;
+        pane2.set_chart_type(egui_charts::model::ChartType::Heikin);
+        assert!(pane2.add_study_by_name("RSI").is_some());
+        pane2.apply_pane_stretches(&[4.0, 2.0]);
+        pane2.set_price_scale_mode(egui_charts::scales::PriceScaleMode::Logarithmic);
+        pane2.apply_view_layout(
+            &ChartViewLayout {
+                bar_spacing: Some(12.0),
+                right_offset: Some(5.0),
+                ..pane2.capture_view_layout(&[])
+            },
+            false,
+        );
+
+        let total = Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 600.0));
+        let rects = compute_split_rects_with_ratios(total, SplitGridMode::Grid2x2, 4.0, 0.35, 0.65);
+        assert!((rects[0].width() - 348.0).abs() <= 1.0);
+        assert!((rects[0].height() - 387.0).abs() <= 1.0);
+        for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                assert!(!rects[i].intersect(rects[j]).is_positive());
+            }
+        }
+
+        split.to_prefs().save_to_db(&db).expect("save prefs");
+        let restored_prefs = SplitLayoutPrefs::load_from_db(&db);
+        assert!((restored_prefs.col_ratio - 0.35).abs() < 1e-3);
+        assert!((restored_prefs.row_ratio - 0.65).abs() < 1e-3);
+
+        let restored = AlphaSplitState::from_prefs(restored_prefs, "XAUUSD", &theme, None, None);
+        assert_eq!(restored.secondary_slots.len(), 3);
+        let r2 = &restored.secondary_slots[0].chart;
+        assert_eq!(r2.chart_type(), egui_charts::model::ChartType::Heikin);
+        assert!(!r2.alpha_preset());
+        assert!(r2.removable_studies(&[]).iter().any(|(_, n, _)| n == "RSI"));
+        assert_eq!(
+            r2.price_scale_mode(),
+            egui_charts::scales::PriceScaleMode::Logarithmic
+        );
+        let stretches = r2.pane_stretches();
+        assert!((stretches[0] - 4.0).abs() < 1e-3);
+        assert!((stretches[1] - 2.0).abs() < 1e-3);
+        // Pane #3 stays clean without RSI
+        assert!(restored.secondary_slots[1]
+            .chart
+            .removable_studies(&[])
+            .is_empty());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pointer_drawing_works_on_panes_two_through_four() {
+        let theme = OrcaTheme::default();
+        let mut primary = OrcaChartPanel::new("XAUUSD", "15", &theme);
+        primary.set_alpha_preset(false);
+        primary.set_alpha_workspace(true);
+        primary.load_sample_bars();
+
+        let primary_layout = primary.capture_view_layout(&[]);
+        let mut split = AlphaSplitState::from_prefs(
+            SplitLayoutPrefs::default(),
+            "XAUUSD",
+            &theme,
+            None,
+            Some(&primary_layout),
+        );
+        let _ = split.set_mode(
+            SplitGridMode::Grid2x2,
+            "XAUUSD",
+            &theme,
+            None,
+            Some(&primary_layout),
+        );
+
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 720.0));
+        let rects = compute_split_rects_with_ratios(screen, SplitGridMode::Grid2x2, 4.0, 0.5, 0.5);
+        let ticks = HashMap::new();
+        let ctx = egui::Context::default();
+
+        let render_frame = |primary: &mut OrcaChartPanel,
+                            split: &mut AlphaSplitState,
+                            events: Vec<egui::Event>|
+         -> Vec<SplitPaneAction> {
+            let mut captured = Vec::new();
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ui, |ui| {
+                            let (_, acts) =
+                                render_split_grid(ui, &theme, primary, split, &ticks);
+                            captured = acts;
+                        });
+                },
+            );
+            out.drop_without_applying_deltas();
+            captured
+        };
+
+        // Warm-up layout pass
+        let _ = render_frame(&mut primary, &mut split, Vec::new());
+
+        let click_at = |primary: &mut OrcaChartPanel, split: &mut AlphaSplitState, pos: Pos2| {
+            let mut acts = Vec::new();
+            acts.extend(render_frame(
+                primary,
+                split,
+                vec![egui::Event::PointerMoved(pos)],
+            ));
+            acts.extend(render_frame(
+                primary,
+                split,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            ));
+            acts.extend(render_frame(
+                primary,
+                split,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            ));
+            acts
+        };
+
+        let plot_center = |r: Rect| {
+            Pos2::new(r.left() + r.width() * 0.42, r.top() + 22.0 + (r.height() - 56.0) * 0.45)
+        };
+
+        // Pane #2: HorizontalLine while active_slot starts at 0 (#1)
+        primary.set_drawing_tool(Some(DrawingToolType::HorizontalLine));
+        split.set_drawing_tool_all(Some(DrawingToolType::HorizontalLine));
+        let p2_acts = click_at(&mut primary, &mut split, plot_center(rects[1]));
+        assert_eq!(primary.drawing_count(), 0);
+        assert_eq!(split.secondary_slots[0].chart.drawing_count(), 1);
+        assert!(p2_acts.iter().any(|a| matches!(
+            a,
+            SplitPaneAction::SecondaryChartMutated {
+                slot: 1,
+                drawings_changed: true,
+                ..
+            }
+        )));
+        primary.set_drawing_tool(None);
+        split.set_drawing_tool_all(None);
+
+        // Pane #3: TrendLine (two clicks inside Pane #3)
+        primary.set_drawing_tool(Some(DrawingToolType::TrendLine));
+        split.set_drawing_tool_all(Some(DrawingToolType::TrendLine));
+        let r3 = rects[2];
+        let p3a = Pos2::new(r3.left() + 80.0, r3.top() + 120.0);
+        let p3b = Pos2::new(r3.left() + 240.0, r3.top() + 190.0);
+        let _ = click_at(&mut primary, &mut split, p3a);
+        let _ = click_at(&mut primary, &mut split, p3b);
+        assert_eq!(split.secondary_slots[1].chart.drawing_count(), 1);
+        primary.set_drawing_tool(None);
+        split.set_drawing_tool_all(None);
+
+        // Pane #4: TrendLine (two clicks inside Pane #4)
+        primary.set_drawing_tool(Some(DrawingToolType::TrendLine));
+        split.set_drawing_tool_all(Some(DrawingToolType::TrendLine));
+        let r4 = rects[3];
+        let p4a = Pos2::new(r4.left() + 90.0, r4.top() + 110.0);
+        let p4b = Pos2::new(r4.left() + 260.0, r4.top() + 170.0);
+        let _ = click_at(&mut primary, &mut split, p4a);
+        let _ = click_at(&mut primary, &mut split, p4b);
+        assert_eq!(split.secondary_slots[2].chart.drawing_count(), 1);
+        assert_eq!(primary.drawing_count(), 0);
+    }
+
+    #[test]
+    fn split_slots_hydrate_from_sqlite_cache_or_show_loading_without_fake_sine_bars() {
+        let dir = std::env::temp_dir().join(format!("orca-split-cache-{}", Uuid::new_v4()));
+        let paths = AppPaths::from_data_dir(dir.clone());
+        let db = Database::open_isolated(&paths).expect("db opens");
+
+        // Cache only XAUUSD 15 (leave US500 and DXY uncached)
+        let xau_bars = vec![json_bar(1_700_000_000, 3650.0), json_bar(1_700_000_900, 3658.5)];
+        db.save_candle_cache("XAUUSD", "15", &xau_bars, "PIA")
+            .expect("save XAUUSD cache");
+
+        let theme = OrcaTheme::default();
+        let prefs = SplitLayoutPrefs {
+            mode: SplitGridMode::Grid2x2,
+            sync: SplitSyncConfig {
+                sync_symbol: false,
+                sync_crosshair: true,
+                sync_time_range: false,
+            },
+            slots: vec![
+                SplitSlotConfig {
+                    symbol: "XAUUSD".to_string(),
+                    timeframe: "15".to_string(),
+                    layout: None,
+                    drawings_json: None,
+                },
+                SplitSlotConfig {
+                    symbol: "US500".to_string(),
+                    timeframe: "15".to_string(),
+                    layout: None,
+                    drawings_json: None,
+                },
+                SplitSlotConfig {
+                    symbol: "DXY".to_string(),
+                    timeframe: "15".to_string(),
+                    layout: None,
+                    drawings_json: None,
+                },
+            ],
+            col_ratio: 0.5,
+            row_ratio: 0.5,
+        };
+
+        let mut primary = OrcaChartPanel::new("BTCUSDT_PERP", "15", &theme);
+        primary.set_alpha_workspace(true);
+        primary.load_sample_bars();
+
+        let mut split = AlphaSplitState::from_prefs(prefs, "BTCUSDT_PERP", &theme, None, None);
+        split.hydrate_from_candle_cache(&db, true);
+
+        assert!(!split.secondary_slots[0].chart.is_sample_data());
+        assert_eq!(split.secondary_slots[0].chart.bars().len(), 2);
+        assert!((split.secondary_slots[0].chart.bars()[1].close - 3658.5).abs() < 1e-6);
+        assert!(split.secondary_slots[0].status.as_deref().is_some_and(|s| s.contains("CACHE")));
+
+        // Uncached online slots must be empty (no fake sine wave bars) and show LOADING
+        for idx in [1usize, 2] {
+            assert!(!split.secondary_slots[idx].chart.is_sample_data());
+            assert!(split.secondary_slots[idx].chart.bars().is_empty());
+            assert_eq!(split.secondary_slots[idx].status.as_deref(), Some("LOADING…"));
+        }
+
+        // Headless render shows loading status without panic
+        let ctx = egui::Context::default();
+        let ticks = HashMap::new();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 720.0))),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = render_split_grid(ui, &theme, &mut primary, &mut split, &ticks);
+                });
+            },
+        );
+        let dbg = format!("{:?}", out.shapes);
+        out.drop_without_applying_deltas();
+        assert!(dbg.contains("Loading US500"));
+        assert!(dbg.contains("Loading DXY"));
+        assert!(dbg.contains("CACHE"));
+
+        // Empty server reply on cached slot must NOT overwrite cached real candles with fake sample bars
+        assert!(split.apply_candles("XAUUSD", "15", &[], "PIA"));
+        assert_eq!(split.secondary_slots[0].chart.bars().len(), 2);
+        assert!(!split.secondary_slots[0].chart.is_sample_data());
+
+        // Empty server reply on empty slot marks NO DATA cleanly
+        assert!(split.apply_candles("US500", "15", &[], "PIA"));
+        assert_eq!(split.secondary_slots[1].status.as_deref(), Some("NO DATA"));
 
         let _ = std::fs::remove_dir_all(dir);
     }

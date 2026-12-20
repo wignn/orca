@@ -9,6 +9,14 @@ use serde_json::Value;
 use crate::theme::OrcaTheme;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiVisibleChartSummary {
+    pub slot: usize,
+    pub symbol: String,
+    pub timeframe: String,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AiAgentPanelAction {
     SendPrompt(String),
     Stop,
@@ -378,6 +386,8 @@ pub fn render_ai_agent_panel(
     config: &AiAgentConfig,
     active_symbol: &str,
     active_tf: &str,
+    layout_label: &str,
+    visible_charts: &[AiVisibleChartSummary],
 ) -> Option<AiAgentPanelAction> {
     let mut action = None;
 
@@ -442,12 +452,38 @@ pub fn render_ai_agent_panel(
         }
         if ui
             .add(flat_link_btn(theme, "Clear overlays", false))
-            .on_hover_text("Remove only ORCA AI overlays on chart")
+            .on_hover_text("Remove only ORCA AI overlays on visible charts")
             .clicked()
         {
             action = Some(AiAgentPanelAction::ClearAiDrawings);
         }
     });
+
+    if visible_charts.len() > 1 {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
+            ui.label(
+                RichText::new(format!("CTX {layout_label} ({})", visible_charts.len()))
+                    .size(9.5)
+                    .strong()
+                    .monospace()
+                    .color(theme.muted()),
+            );
+            for pane in visible_charts {
+                let col = if pane.is_active {
+                    theme.accent()
+                } else {
+                    theme.text_2()
+                };
+                ui.label(
+                    RichText::new(format!("#{} {} {}", pane.slot, pane.symbol, pane.timeframe))
+                        .size(9.5)
+                        .monospace()
+                        .color(col),
+                );
+            }
+        });
+    }
 
     if state.committee_mode {
         if let Some(risk) = &state.latest_risk {
@@ -561,8 +597,13 @@ pub fn render_ai_agent_panel(
 
             if state.messages.is_empty() && !state.is_busy {
                 ui.add_space(6.0);
+                let header_text = if visible_charts.len() > 1 {
+                    format!("{layout_label} · {} visible charts", visible_charts.len())
+                } else {
+                    format!("{active_symbol} · {active_tf}")
+                };
                 ui.label(
-                    RichText::new(format!("{active_symbol} · {active_tf}"))
+                    RichText::new(header_text)
                         .size(11.0)
                         .strong()
                         .monospace()
@@ -574,6 +615,23 @@ pub fn render_ai_agent_panel(
                         .color(theme.muted()),
                 );
                 ui.add_space(4.0);
+                if visible_charts.len() > 1 {
+                    let count = visible_charts.len();
+                    let lbl = format!("Analyze all {count} visible charts");
+                    let prompt = format!(
+                        "Analisa semua {count} chart yang sedang tampil (#1..#{count}), bandingkan struktur dan level kuncinya, lalu tandai level utama di masing-masing chart secara rapi."
+                    );
+                    if ui
+                        .add(
+                            Button::new(RichText::new(lbl).size(10.5).color(theme.text_2()))
+                                .frame_when_inactive(false)
+                                .corner_radius(CornerRadius::same(2)),
+                        )
+                        .clicked()
+                    {
+                        action = Some(AiAgentPanelAction::SendPrompt(prompt));
+                    }
+                }
                 for (lbl, prompt) in [
                     (
                         "Map structure, S/R & OB/FVG on chart",
@@ -711,11 +769,16 @@ pub fn render_ai_agent_panel(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let input_w = (ui.available_width() - 56.0).max(90.0);
+        let hint = if visible_charts.len() > 1 {
+            format!("Ask about {} visible charts ({layout_label})…", visible_charts.len())
+        } else {
+            format!("Ask about {active_symbol} ({active_tf})…")
+        };
         let resp = ui.add_enabled(
             !state.is_busy,
             TextEdit::singleline(&mut state.input)
                 .desired_width(input_w)
-                .hint_text(format!("Ask about {active_symbol} ({active_tf})…"))
+                .hint_text(hint)
                 .font(egui::FontId::monospace(10.5)),
         );
         let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -858,6 +921,8 @@ mod tests {
                             &cfg,
                             "BTCUSDT_PERP",
                             "5",
+                            "1x1",
+                            &[],
                         );
                     });
             });
@@ -866,6 +931,75 @@ mod tests {
             assert!(shapes_dbg.contains("Sentinel"));
             assert!(shapes_dbg.contains("Clear overlays"));
             assert!(shapes_dbg.contains("Clear"));
+        }
+    }
+
+    #[test]
+    fn ai_agent_multi_chart_context_strip_renders_at_narrow_width() {
+        let theme = OrcaTheme::default();
+        let cfg = AiAgentConfig {
+            model: "gpt-test".to_string(),
+            api_key: "sk-test".to_string(),
+            ..AiAgentConfig::default()
+        };
+        let mut state = AiAgentPanelState::default();
+        let summaries = vec![
+            AiVisibleChartSummary {
+                slot: 1,
+                symbol: "XAUUSD".to_string(),
+                timeframe: "15".to_string(),
+                is_active: true,
+            },
+            AiVisibleChartSummary {
+                slot: 2,
+                symbol: "BTCUSDT_PERP".to_string(),
+                timeframe: "60".to_string(),
+                is_active: false,
+            },
+            AiVisibleChartSummary {
+                slot: 3,
+                symbol: "ETHUSDT_PERP".to_string(),
+                timeframe: "240".to_string(),
+                is_active: false,
+            },
+            AiVisibleChartSummary {
+                slot: 4,
+                symbol: "SOLUSDT_PERP".to_string(),
+                timeframe: "5".to_string(),
+                is_active: false,
+            },
+        ];
+
+        for width in [240.0_f32, 310.0] {
+            let ctx = egui::Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(width, 600.0),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                Frame::NONE
+                    .inner_margin(Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        let _ = render_ai_agent_panel(
+                            ui,
+                            &theme,
+                            &mut state,
+                            &cfg,
+                            "XAUUSD",
+                            "15",
+                            "2x2",
+                            &summaries,
+                        );
+                    });
+            });
+            let shapes_dbg = format!("{:?}", out.shapes);
+            out.drop_without_applying_deltas();
+            assert!(shapes_dbg.contains("CTX 2x2 (4)"));
+            assert!(shapes_dbg.contains("#4 SOLUSDT_PERP 5"));
+            assert!(shapes_dbg.contains("Analyze all 4 visible charts"));
         }
     }
 }
