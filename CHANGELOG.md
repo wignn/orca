@@ -4,6 +4,18 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.4.0] - 2026-12-21
+
+### Added
+
+- `F7 MACRO` (Macro & Correlation Desk) modular workspace (`views/macro_desk/{analytics,regime,correlation,calendar,mod,tests}.rs`) wired to SQLite `candle_cache`, live PIA candles, and `MarketTick` updates.
+- Cross-Asset Correlation Matrix (`1H`/`4H`/`1D` log returns across `GlobalMacro`, `CryptoRisk`, `FxMajors`, and `Commodities` baskets) and Normalized Relative Performance (`%`) multi-line chart with stale-window exclusion, dedicated axis gutters, and `LOAD 2x2 IN ALPHA` quad launcher.
+- Uniform 4-card Macro Regime Strip (`US Net Liquidity`, `US 10Y Treasury`, `Fear & Greed`, and 24h UTC `Sessions & Killzones` timeline) and full-height Economic Calendar Desk with next High-Impact countdown spotlight, filters, and right-aligned numeric columns.
+
+### Changed
+
+- Assigned `F7` / `Ctrl+7` to `MACRO` (`MACRO`, `CORR`, `CORRELATION`, `CAL`, `CALENDAR`) and moved `SETTINGS` to `F8` / `Ctrl+8` (retaining `Ctrl+,`), updating navigation bar, Command Palette, help modal, and shortcut tooltips.
+
 ## [3.3.1] - 2026-12-20
 
 ### Changed

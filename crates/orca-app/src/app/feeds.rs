@@ -67,6 +67,18 @@ impl OrcaApp {
         });
     }
 
+    pub(super) fn spawn_macro_desk_fetches(&mut self, force: bool) {
+        self.macro_desk
+            .hydrate_from_db(self.core.db(), &self.symbols);
+        if self.auth.is_none() || self.offline_preview || cfg!(test) || self.core.is_cancelled() {
+            return;
+        }
+        let reqs = self.macro_desk.missing_fetch_requests(&self.symbols, force);
+        for (sym, tf) in reqs {
+            self.spawn_candles_fetch_for(sym, tf);
+        }
+    }
+
     pub(super) fn poll_f1_feeds(&mut self) {
         if self.auth.is_none() || self.core.is_cancelled() {
             return;

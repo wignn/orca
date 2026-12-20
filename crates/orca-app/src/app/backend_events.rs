@@ -123,6 +123,9 @@ impl OrcaApp {
                         self.fetch_active_candles();
                         self.alpha_split.prepare_online_loading(self.core.db());
                         self.spawn_visible_split_fetches();
+                        if self.active_view == ViewId::Macro {
+                            self.spawn_macro_desk_fetches(false);
+                        }
                         self.enqueue_daily_change_targets();
                     } else {
                         self.auth_avatar_url = None;
@@ -206,6 +209,7 @@ impl OrcaApp {
                     let _ = self
                         .alpha_split
                         .apply_candles(&symbol, &timeframe, &bars, &source);
+                    self.macro_desk.ingest_candles(&symbol, &timeframe, &bars);
                     self.push_log(
                         "INFO",
                         format!(
@@ -234,6 +238,11 @@ impl OrcaApp {
                     }
                     if self.active_symbol != previous_symbol {
                         self.fetch_active_candles();
+                    }
+                    self.macro_desk
+                        .hydrate_from_db(self.core.db(), &self.symbols);
+                    if self.active_view == ViewId::Macro {
+                        self.spawn_macro_desk_fetches(false);
                     }
                     self.push_log(
                         "INFO",
@@ -491,7 +500,7 @@ impl OrcaApp {
                         self.alpha_ai.cancel_flag = None;
                         let hint = if should_show_agent_settings_hint(&error) {
                             format!(
-                                "[Agent Error] {error}\nVerify Base URL, Model ID, API key, and protocol in F7 > Settings."
+                                "[Agent Error] {error}\nVerify Base URL, Model ID, API key, and protocol in F8 > Settings."
                             )
                         } else {
                             format!("[Agent Error] {error}")

@@ -129,6 +129,7 @@ pub enum ViewId {
     News,
     SystemLog,
     Settings,
+    Macro,
     Research,
 }
 
@@ -140,8 +141,8 @@ pub struct ViewNavEntry {
     pub command: &'static str,
 }
 
-/// Primary `F1`–`F7` navigation items matching `src/lib/view-navigation.ts`.
-pub const VIEW_NAVIGATION: [ViewNavEntry; 7] = [
+/// Primary `F1`–`F8` navigation items matching `src/lib/view-navigation.ts`.
+pub const VIEW_NAVIGATION: [ViewNavEntry; 8] = [
     ViewNavEntry {
         fkey: "F1",
         id: ViewId::Monitor,
@@ -180,6 +181,12 @@ pub const VIEW_NAVIGATION: [ViewNavEntry; 7] = [
     },
     ViewNavEntry {
         fkey: "F7",
+        id: ViewId::Macro,
+        label: "MACRO",
+        command: "MACRO",
+    },
+    ViewNavEntry {
+        fkey: "F8",
         id: ViewId::Settings,
         label: "SETTINGS",
         command: "SET",
@@ -196,6 +203,7 @@ impl ViewId {
             Self::News => "NEWS",
             Self::SystemLog => "SYSTEM LOG",
             Self::Settings => "SETTINGS",
+            Self::Macro => "MACRO DESK",
             Self::Research => "RESEARCH",
         }
     }
@@ -209,6 +217,7 @@ impl ViewId {
             Self::News => "NEWS",
             Self::SystemLog => "LOG",
             Self::Settings => "SET",
+            Self::Macro => "MACRO",
             Self::Research => "RESEARCH",
         }
     }
@@ -221,7 +230,8 @@ impl ViewId {
             Key::F4 => Some(Self::GlobalMap),
             Key::F5 => Some(Self::News),
             Key::F6 => Some(Self::SystemLog),
-            Key::F7 => Some(Self::Settings),
+            Key::F7 => Some(Self::Macro),
+            Key::F8 => Some(Self::Settings),
             _ => None,
         }
     }
@@ -389,7 +399,10 @@ pub fn parse_command(raw: &str) -> CommandAction {
         | "MACROMAPS" | "F4" => CommandAction::Navigate(ViewId::GlobalMap),
         "NEWS" | "N" | "F5" => CommandAction::Navigate(ViewId::News),
         "LOG" | "SYSTEM LOG" | "F6" => CommandAction::Navigate(ViewId::SystemLog),
-        "SET" | "SETTINGS" | "CONFIG" | "PREF" | "F7" => {
+        "MACRO" | "CORR" | "CORRELATION" | "CAL" | "CALENDAR" | "F7" => {
+            CommandAction::Navigate(ViewId::Macro)
+        }
+        "SET" | "SETTINGS" | "CONFIG" | "PREF" | "F8" => {
             CommandAction::Navigate(ViewId::Settings)
         }
         "RESEARCH" => CommandAction::Navigate(ViewId::Research),
@@ -1777,6 +1790,12 @@ mod tests {
             CommandAction::OpenAlphaTool("dom".to_string())
         );
         assert_eq!(parse_command("cmd"), CommandAction::OpenCommandPalette);
+        assert_eq!(parse_command("macro"), CommandAction::Navigate(ViewId::Macro));
+        assert_eq!(parse_command("corr"), CommandAction::Navigate(ViewId::Macro));
+        assert_eq!(parse_command("f7"), CommandAction::Navigate(ViewId::Macro));
+        assert_eq!(parse_command("f8"), CommandAction::Navigate(ViewId::Settings));
+        assert_eq!(ViewId::from_function_key(Key::F7), Some(ViewId::Macro));
+        assert_eq!(ViewId::from_function_key(Key::F8), Some(ViewId::Settings));
     }
 
     #[test]

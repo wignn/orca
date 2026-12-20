@@ -190,9 +190,16 @@ fn build_palette_entries(
         },
         PaletteEntry {
             badge: "VIEW".into(),
-            label: "Settings & Webhooks (F7)".into(),
+            label: "Macro & Correlation Desk (F7)".into(),
+            detail: "Cross-asset correlation matrix, liquidity regime, sessions & calendar".into(),
+            keywords: "f7 macro corr correlation calendar liquidity sessions yield".into(),
+            action: CommandPaletteAction::ExecuteCommand("MACRO".into()),
+        },
+        PaletteEntry {
+            badge: "VIEW".into(),
+            label: "Settings & Webhooks (F8)".into(),
             detail: "AI provider, Alert toast/webhooks, Discord RPC, updates".into(),
-            keywords: "f7 settings config webhooks discord telegram".into(),
+            keywords: "f8 settings config webhooks discord telegram".into(),
             action: CommandPaletteAction::OpenSettings,
         },
         PaletteEntry {

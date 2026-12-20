@@ -214,6 +214,7 @@ impl MonitorPollTimers {
     ) -> MonitorPollDue {
         let is_monitor = active_view == ViewId::Monitor;
         let is_news_active = is_monitor || active_view == ViewId::News;
+        let is_macro_active = is_monitor || active_view == ViewId::Macro;
 
         let prices_interval = if ws_connected {
             PRICES_CONNECTED_INTERVAL
@@ -243,10 +244,12 @@ impl MonitorPollTimers {
             news: is_news_active && is_elapsed(self.last_news, now, news_interval),
             social: active_view == ViewId::News
                 && is_elapsed(self.last_social, now, social_interval),
-            calendar: is_monitor && is_elapsed(self.last_calendar, now, CALENDAR_INTERVAL),
-            us_liquidity: is_monitor && is_elapsed(self.last_us_liquidity, now, liquidity_interval),
-            fear_greed: is_monitor && is_elapsed(self.last_fear_greed, now, FEAR_GREED_INTERVAL),
-            treasury: is_monitor && is_elapsed(self.last_treasury, now, TREASURY_INTERVAL),
+            calendar: is_macro_active && is_elapsed(self.last_calendar, now, CALENDAR_INTERVAL),
+            us_liquidity: is_macro_active
+                && is_elapsed(self.last_us_liquidity, now, liquidity_interval),
+            fear_greed: is_macro_active
+                && is_elapsed(self.last_fear_greed, now, FEAR_GREED_INTERVAL),
+            treasury: is_macro_active && is_elapsed(self.last_treasury, now, TREASURY_INTERVAL),
         }
     }
 
@@ -291,6 +294,13 @@ impl MonitorPollTimers {
 
     pub fn mark_calendar_dispatched(&mut self, now: Instant) {
         self.last_calendar = Some(now);
+    }
+
+    pub fn mark_macro_stale(&mut self) {
+        self.last_calendar = None;
+        self.last_us_liquidity = None;
+        self.last_fear_greed = None;
+        self.last_treasury = None;
     }
 
     pub fn set_news_error(&mut self, had_error: bool) {
@@ -1626,6 +1636,16 @@ mod tests {
         assert!(news_view.news);
         assert!(news_view.social);
         assert!(!news_view.orderbook);
+
+        let macro_view = timers.due_feeds(t0, ViewId::Macro, false);
+        assert!(macro_view.prices);
+        assert!(!macro_view.orderbook);
+        assert!(!macro_view.news);
+        assert!(!macro_view.social);
+        assert!(macro_view.calendar);
+        assert!(macro_view.us_liquidity);
+        assert!(macro_view.fear_greed);
+        assert!(macro_view.treasury);
 
         let active = timers.due_feeds(t0, ViewId::Monitor, false);
         assert!(active.prices);

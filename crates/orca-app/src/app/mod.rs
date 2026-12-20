@@ -93,6 +93,9 @@ use crate::views::global_map::{
 };
 use crate::views::heatmap::{render_heatmap_view, HeatmapViewAction, HeatmapViewState};
 use crate::views::inspector::{render_instrument_inspector, InspectorAction, InspectorState};
+use crate::views::macro_desk::{
+    render_macro_desk_view, MacroDeskAction, MacroDeskInputs, MacroDeskState,
+};
 use crate::views::monitor::{
     logos::OrcaSymbolLogoLoader, models::NewsWireItem, MonitorAction, MonitorState,
 };
@@ -258,6 +261,7 @@ pub struct OrcaApp {
     detached_chart_seq: u64,
     settings_state: SettingsViewState,
     heatmap_view: HeatmapViewState,
+    macro_desk: MacroDeskState,
     global_map: GlobalMapState,
     map_tile_tx: std::sync::mpsc::Sender<(MapTileKey, Option<egui::ColorImage>)>,
     map_tile_rx: std::sync::mpsc::Receiver<(MapTileKey, Option<egui::ColorImage>)>,
@@ -527,6 +531,7 @@ impl OrcaApp {
             detached_chart_seq: 0,
             settings_state,
             heatmap_view: HeatmapViewState::default(),
+            macro_desk: MacroDeskState::default(),
             global_map: GlobalMapState::default(),
             map_tile_tx,
             map_tile_rx,
@@ -546,6 +551,7 @@ impl OrcaApp {
         };
 
         app.sync_chart_indicators_from_db();
+        app.macro_desk.hydrate_from_db(app.core.db(), &app.symbols);
         app.chart_panel
             .apply_view_layout(&primary_layout_template, false);
         app.alpha_last_ind_fingerprint = app
@@ -578,6 +584,18 @@ impl OrcaApp {
                 let pending = self.alpha_split.visible_unloaded_fetch_requests();
                 if !pending.is_empty() {
                     self.spawn_split_fetches(pending);
+                }
+            }
+            if view == ViewId::Macro {
+                self.macro_desk.hydrate_from_db(self.core.db(), &self.symbols);
+                if self.auth.is_some() && !self.offline_preview && !cfg!(test) {
+                    self.spawn_macro_desk_fetches(false);
+                    if self.monitor.calendar.is_empty() {
+                        self.monitor
+                            .poll_timers
+                            .mark_calendar_dispatched(Instant::now());
+                        self.spawn_calendar_fetch();
+                    }
                 }
             }
             if view == ViewId::News && self.auth.is_some() {
@@ -686,7 +704,12 @@ impl eframe::App for OrcaApp {
         self.render_shell(ui, &ctx);
         let has_live_alerts = self.settings_state.alert_delivery.background_keep_alive
             && self.alpha_alerts.alerts.iter().any(|a| !a.triggered);
-        if self.ws_connected && matches!(self.active_view, ViewId::Monitor | ViewId::Alpha) {
+        if self.ws_connected
+            && matches!(
+                self.active_view,
+                ViewId::Monitor | ViewId::Alpha | ViewId::Macro
+            )
+        {
             ctx.request_repaint_after(Duration::from_millis(250));
         } else if self.ws_connected && has_live_alerts {
             ctx.request_repaint_after(Duration::from_millis(500));

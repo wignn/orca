@@ -42,6 +42,7 @@ impl OrcaApp {
                 Key::F5,
                 Key::F6,
                 Key::F7,
+                Key::F8,
             ] {
                 if input.key_pressed(key) {
                     target_view = ViewId::from_function_key(key);
@@ -62,7 +63,8 @@ impl OrcaApp {
                     (Key::Num4, ViewId::GlobalMap),
                     (Key::Num5, ViewId::News),
                     (Key::Num6, ViewId::SystemLog),
-                    (Key::Num7, ViewId::Settings),
+                    (Key::Num7, ViewId::Macro),
+                    (Key::Num8, ViewId::Settings),
                     (Key::Comma, ViewId::Settings),
                 ] {
                     if input.key_pressed(key) {

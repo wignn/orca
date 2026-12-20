@@ -1449,6 +1449,7 @@ use super::*;
             ViewId::GlobalMap,
             ViewId::News,
             ViewId::Settings,
+            ViewId::Macro,
         ] {
             app.active_view = view;
             let input = egui::RawInput {
@@ -1598,6 +1599,155 @@ use super::*;
         assert_eq!(app.monitor.trade_tape[0].price, 95_200.0);
         assert_eq!(app.monitor.trade_tape[1].price, 95_100.0);
         assert_eq!(app.ticks.get("BTCUSDT_PERP").map(|t| t.p), Some(95_200.0));
+
+        app.core.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn macro_desk_shortcut_renders_and_loads_quad_into_alpha() {
+        let (mut app, dir, ctx) = test_app();
+        app.auth = Some(AuthProfile {
+            name: Some("Tester".to_string()),
+            email: Some("tester@example.com".to_string()),
+            avatar_url: None,
+        });
+        app.auth_checked = true;
+        app.symbols = vec![
+            "BTCUSDT_PERP".to_string(),
+            "XAUUSD".to_string(),
+            "FH_SPX500".to_string(),
+            "FH_NAS100".to_string(),
+            "DXY".to_string(),
+            "EURUSD".to_string(),
+        ];
+
+        // F7 switches to ViewId::Macro
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1440.0, 900.0),
+                )),
+                events: vec![egui::Event::Key {
+                    key: Key::F7,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                app.handle_global_shortcuts(&ctx);
+                app.render_shell(ui, &ctx);
+            },
+        );
+        assert!(!out.shapes.is_empty());
+        out.drop_without_applying_deltas();
+        assert_eq!(app.active_view, ViewId::Macro);
+
+        // F8 switches to ViewId::Settings
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1440.0, 900.0),
+                )),
+                events: vec![egui::Event::Key {
+                    key: Key::F8,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                app.handle_global_shortcuts(&ctx);
+                app.render_shell(ui, &ctx);
+            },
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.active_view, ViewId::Settings);
+
+        // Switch back to Macro for ingestion & compact viewport verification
+        app.set_active_view(ViewId::Macro);
+
+        // Command aliases MACRO / CORR navigate to ViewId::Macro
+        assert_eq!(
+            parse_command_with_symbols("MACRO", &app.symbols),
+            CommandAction::Navigate(ViewId::Macro)
+        );
+        assert_eq!(
+            parse_command_with_symbols("CORR", &app.symbols),
+            CommandAction::Navigate(ViewId::Macro)
+        );
+
+        // CandlesLoaded ingests real bars into macro_desk cache
+        let base_ts = 1_700_000_000_i64;
+        let sample_bars: Vec<serde_json::Value> = (0..16)
+            .map(|i| {
+                let p = 90_000.0 + i as f64 * 120.0;
+                serde_json::json!({
+                    "time": base_ts + i * 3600,
+                    "open": p - 10.0,
+                    "high": p + 25.0,
+                    "low": p - 25.0,
+                    "close": p,
+                    "volume": 100.0
+                })
+            })
+            .collect();
+        app.core.emit(CoreEvent::CandlesLoaded {
+            symbol: "BTCUSDT_PERP".to_string(),
+            timeframe: "60".to_string(),
+            bars: sample_bars,
+            source: "PIA".to_string(),
+        });
+        app.drain_backend();
+        let series = app.macro_desk.build_series(&app.symbols, &app.ticks, false);
+        let btc = series
+            .iter()
+            .find(|s| s.symbol == "BTCUSDT_PERP")
+            .expect("BTC series present");
+        assert_eq!(btc.points.len(), 16);
+
+        // Render compact viewport in Macro view without panics
+        let out_compact = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1080.0, 680.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.render_shell(ui, &ctx),
+        );
+        assert!(!out_compact.shapes.is_empty());
+        out_compact.drop_without_applying_deltas();
+
+        // Simulate LoadBasketIntoAlphaQuad flow (click button or apply directly)
+        let basket: Vec<String> = app
+            .macro_desk
+            .resolved_basket_symbols(&app.symbols)
+            .into_iter()
+            .take(4)
+            .collect();
+        assert_eq!(basket.len(), 4);
+        app.alpha_split.sync.sync_symbol = false;
+        app.select_symbol(basket[0].clone());
+        app.select_timeframe("60".to_string());
+        app.set_alpha_split_mode(SplitGridMode::Grid2x2);
+        for (slot, sym) in basket.iter().enumerate().skip(1).take(3) {
+            let _ = app
+                .alpha_split
+                .set_slot_symbol_and_tf(slot, Some(sym.clone()), Some("60".to_string()));
+        }
+        assert_eq!(app.alpha_split.mode, SplitGridMode::Grid2x2);
+        assert_eq!(app.alpha_split.secondary_slots[0].symbol, "XAUUSD");
+        assert_eq!(app.alpha_split.secondary_slots[1].symbol, "FH_SPX500");
+        assert_eq!(app.alpha_split.secondary_slots[2].symbol, "FH_NAS100");
 
         app.core.shutdown();
         let _ = std::fs::remove_dir_all(dir);

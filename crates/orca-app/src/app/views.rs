@@ -312,7 +312,7 @@ impl OrcaApp {
                             direction_label: "TEST".to_string(),
                             target_desc: "Channel verification".to_string(),
                             triggered_price: price,
-                            note: Some("Sent from F7 Settings Diagnostics".to_string()),
+                            note: Some("Sent from F8 Settings Diagnostics".to_string()),
                             timestamp_iso: Utc::now().to_rfc3339(),
                         };
                         let events = self.core.event_sink();
@@ -342,7 +342,96 @@ impl OrcaApp {
             ViewId::News => self.render_news_view(ui, ctx),
             ViewId::SystemLog => self.render_log_view(ui),
             ViewId::Settings => self.render_settings_view(ui, ctx),
+            ViewId::Macro => self.render_macro_desk_view(ui),
             ViewId::Research => self.render_research_view(ui),
+        }
+    }
+
+    pub(super) fn render_macro_desk_view(&mut self, ui: &mut egui::Ui) {
+        let offline_preview = self.auth.is_none() || self.offline_preview;
+        let actions = render_macro_desk_view(
+            ui,
+            &mut self.macro_desk,
+            MacroDeskInputs {
+                theme: &self.theme,
+                catalog: &self.symbols,
+                ticks: &self.ticks,
+                calendar: &self.monitor.calendar,
+                us_liquidity: self.monitor.us_liquidity.as_ref(),
+                us_liquidity_error: self.monitor.us_liquidity_error.as_deref(),
+                treasury_row: self.monitor.treasury_row.as_ref(),
+                fear_greed: self.monitor.fear_greed.as_ref(),
+                fear_greed_error: self.monitor.fear_greed_error.as_deref(),
+                offline_preview,
+            },
+        );
+
+        for action in actions {
+            match action {
+                MacroDeskAction::OpenSymbolInAlpha(sym) => {
+                    self.select_symbol(sym);
+                    self.set_active_view(ViewId::Alpha);
+                }
+                MacroDeskAction::LoadBasketIntoAlphaQuad(syms) => {
+                    if syms.is_empty() {
+                        continue;
+                    }
+                    let tf = self.macro_desk.horizon.timeframe().to_string();
+                    self.alpha_split.sync.sync_symbol = false;
+                    self.select_symbol(syms[0].clone());
+                    self.select_timeframe(tf.clone());
+                    self.set_alpha_split_mode(SplitGridMode::Grid2x2);
+                    let online_loading = self.auth.is_some() && !self.offline_preview;
+                    let mut fetches = Vec::new();
+                    for (slot, sym) in syms.iter().enumerate().skip(1).take(3) {
+                        if let Some(req) = self.alpha_split.set_slot_symbol_and_tf(
+                            slot,
+                            Some(sym.clone()),
+                            Some(tf.clone()),
+                        ) {
+                            self.alpha_split.hydrate_slot_from_cache(
+                                slot,
+                                self.core.db(),
+                                online_loading,
+                            );
+                            fetches.push(req);
+                        }
+                    }
+                    self.persist_alpha_split_prefs();
+                    self.alpha_last_layout_fingerprint = self.current_alpha_layout_fingerprint();
+                    self.spawn_split_fetches(fetches);
+                    self.set_active_view(ViewId::Alpha);
+                    self.set_cmd_hint(format!(
+                        "Loaded {} basket into Alpha 2x2 ({})",
+                        self.macro_desk.preset.label(),
+                        self.macro_desk.horizon.label()
+                    ));
+                }
+                MacroDeskAction::FetchSeries(reqs) => {
+                    self.macro_desk
+                        .hydrate_from_db(self.core.db(), &self.symbols);
+                    if self.auth.is_some() && !self.offline_preview && !cfg!(test) {
+                        for (sym, tf) in reqs {
+                            self.spawn_candles_fetch_for(sym, tf);
+                        }
+                    }
+                }
+                MacroDeskAction::RefreshAll => {
+                    self.monitor.poll_timers.mark_macro_stale();
+                    self.spawn_macro_desk_fetches(true);
+                    if self.auth.is_some() && !self.offline_preview && !cfg!(test) {
+                        self.poll_f1_feeds();
+                    }
+                }
+                MacroDeskAction::RefreshCalendar => {
+                    self.monitor
+                        .poll_timers
+                        .mark_calendar_dispatched(Instant::now());
+                    if self.auth.is_some() && !self.offline_preview && !cfg!(test) {
+                        self.spawn_calendar_fetch();
+                    }
+                }
+            }
         }
     }
 

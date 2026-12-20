@@ -770,7 +770,7 @@ pub fn render_help_modal(ctx: &egui::Context, theme: &OrcaTheme) -> bool {
                             "SHORTCUTS",
                             &[
                                 ("Ctrl+K", "Open TradingView symbol search"),
-                                ("Ctrl+1..7 · F1–F7", "Switch workspace view"),
+                                ("Ctrl+1..8 · F1–F8", "Switch workspace view"),
                                 ("Ctrl+,", "Open Settings"),
                                 ("/ or `", "Focus command bar"),
                                 ("F11", "Toggle fullscreen"),

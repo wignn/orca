@@ -5,6 +5,7 @@ pub mod detached;
 pub mod global_map;
 pub mod heatmap;
 pub mod inspector;
+pub mod macro_desk;
 pub mod monitor;
 pub mod news;
 pub mod research;

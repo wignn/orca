@@ -401,7 +401,7 @@ pub fn render_ai_agent_panel(
         let full_model = if has_key {
             config.model.as_str()
         } else {
-            "Configure key (F7)"
+            "Configure key (F8)"
         };
         let cap = model_max_chars.max(8);
         let model_lbl: String = if full_model.chars().count() > cap {
@@ -412,7 +412,7 @@ pub fn render_ai_agent_panel(
         };
         if ui
             .add(flat_link_btn(theme, &model_lbl, !has_key))
-            .on_hover_text(format!("{full_model} — Click to open F7 Settings"))
+            .on_hover_text(format!("{full_model} - Click to open F8 Settings"))
             .clicked()
         {
             action = Some(AiAgentPanelAction::OpenSettings);
