@@ -4,6 +4,12 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.3.1] - 2026-12-20
+
+### Changed
+
+- Update README.md (`17e8766`)
+
 ## [3.3.0] - 2026-12-20
 
 ### Added
