@@ -1,6 +1,3 @@
-<p align="center">
-  <img src="crates/orca-app/assets/login-bg.jpg" alt="ORCA Enterprise Terminal backdrop" width="100%" />
-</p>
 
 <div align="center">
   <picture>
