@@ -438,7 +438,7 @@ impl OrcaApp {
 
     pub(super) fn render_alpha_right_sidebar(&mut self, ui: &mut egui::Ui, tab: SidebarTab) {
         let theme = self.theme.clone();
-        let hdr_h = 24.0;
+        let hdr_h = 28.0;
         let hdr_w = ui.available_width().max(1.0);
         let (hdr_rect, _) = ui.allocate_exact_size(egui::vec2(hdr_w, hdr_h), egui::Sense::hover());
         ui.painter()
@@ -459,8 +459,8 @@ impl OrcaApp {
                 .layout(Layout::left_to_right(Align::Center)),
         );
         hdr_ui.set_clip_rect(tabs_rect.intersect(ui.clip_rect()));
-        hdr_ui.spacing_mut().item_spacing.x = 4.0;
-        hdr_ui.add_space(6.0);
+        hdr_ui.spacing_mut().item_spacing.x = 2.0;
+        hdr_ui.add_space(4.0);
         for (entry, lbl) in SidebarTab::ALL {
             let active = entry == tab;
             let mut text = RichText::new(lbl).size(10.0).monospace();
@@ -472,8 +472,28 @@ impl OrcaApp {
             let btn = egui::Button::new(text)
                 .frame_when_inactive(false)
                 .corner_radius(CornerRadius::ZERO)
-                .min_size(egui::vec2(28.0, hdr_h - 1.0));
-            if hdr_ui.add(btn).clicked() {
+                .min_size(egui::vec2(34.0, hdr_h - 1.0));
+            let resp = hdr_ui.add(btn);
+            if active {
+                hdr_ui.painter().rect_filled(
+                    egui::Rect::from_min_size(
+                        egui::pos2(resp.rect.left(), hdr_rect.bottom() - 2.0),
+                        egui::vec2(resp.rect.width(), 2.0),
+                    ),
+                    CornerRadius::ZERO,
+                    theme.accent(),
+                );
+            } else if resp.hovered() {
+                hdr_ui.painter().rect_filled(
+                    egui::Rect::from_min_size(
+                        egui::pos2(resp.rect.left(), hdr_rect.bottom() - 1.0),
+                        egui::vec2(resp.rect.width(), 1.0),
+                    ),
+                    CornerRadius::ZERO,
+                    theme.line(),
+                );
+            }
+            if resp.clicked() {
                 self.alpha_sidebar = Some(entry);
             }
         }
@@ -582,438 +602,89 @@ impl OrcaApp {
                     }
                 }
                 SidebarTab::Watchlist => {
-                    let mut groups_changed = false;
-                    egui::ScrollArea::horizontal()
-                        .id_salt("alpha_sidebar_wl_groups")
-                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.x = 3.0;
-                            let mut pill = |lbl: &str, selected: bool| {
-                                ui.add(crate::views::alpha::workspace::terminal_button(
-                                    &theme, lbl, selected,
-                                ))
-                                .clicked()
-                            };
-                            if pill("ALL", self.monitor.watchlist_groups.active_group_id == GROUP_ALL_ID) {
-                                self.monitor.watchlist_groups.active_group_id = GROUP_ALL_ID.to_string();
-                                groups_changed = true;
-                            }
-                            if pill(
-                                &format!("★{}", self.monitor.watchlist_groups.favorites.len()),
-                                self.monitor.watchlist_groups.active_group_id == GROUP_FAVORITES_ID,
-                            ) {
-                                self.monitor.watchlist_groups.active_group_id = GROUP_FAVORITES_ID.to_string();
-                                groups_changed = true;
-                            }
-                            let group_list: Vec<(String, String)> = self
-                                .monitor
-                                .watchlist_groups
-                                .groups
-                                .iter()
-                                .map(|g| (g.id.clone(), g.name.clone()))
-                                .collect();
-                            for (gid, gname) in group_list {
-                                if pill(
-                                    &gname,
-                                    self.monitor.watchlist_groups.active_group_id == gid,
-                                ) {
-                                    self.monitor.watchlist_groups.active_group_id = gid;
-                                    groups_changed = true;
-                                }
-                            }
-                        });
-                    if let Some(cid) = self
-                        .monitor
-                        .watchlist_groups
-                        .active_custom_group_id()
-                        .map(str::to_string)
-                    {
-                        if ui
-                            .small_button(format!("+ Add {} to group", self.active_symbol))
-                            .clicked()
-                            && self
-                                .monitor
-                                .watchlist_groups
-                                .add_symbol_to_group(&cid, &self.active_symbol)
-                        {
-                            groups_changed = true;
-                        }
-                    }
-                    ui.add_space(3.0);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.alpha_watchlist_filter)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("Filter watchlist…")
-                            .font(egui::FontId::monospace(10.5)),
+                    let wl_actions = render_alpha_watchlist_sidebar(
+                        ui,
+                        &self.theme,
+                        &mut self.monitor.watchlist_groups,
+                        &self.monitor.watchlist_rows,
+                        &self.ticks,
+                        &self.active_symbol,
+                        &mut self.alpha_watchlist_filter,
                     );
-                    ui.add_space(4.0);
-                    let q = self.alpha_watchlist_filter.trim().to_ascii_lowercase();
-                    let mut focus_sym = None;
-                    let mut fav_toggle_sym: Option<String> = None;
-                    let filtered_rows = self
-                        .monitor
-                        .watchlist_groups
-                        .filter_rows(&self.monitor.watchlist_rows);
-                    egui::ScrollArea::vertical()
-                        .id_salt("alpha_sidebar_wl")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            for row in filtered_rows {
-                                if !q.is_empty()
-                                    && !row.symbol.to_ascii_lowercase().contains(&q)
-                                    && !row.name.to_ascii_lowercase().contains(&q)
-                                {
-                                    continue;
-                                }
-                                let active = row.symbol.eq_ignore_ascii_case(&self.active_symbol);
-                                let is_fav = self.monitor.watchlist_groups.is_favorite(&row.symbol);
-                                let resp = Frame::NONE
-                                    .fill(if active { theme.sel() } else { theme.bg() })
-                                    .stroke(Stroke::new(
-                                        1.0,
-                                        if active { theme.accent_dim() } else { theme.line_2() },
-                                    ))
-                                    .corner_radius(CornerRadius::same(2))
-                                    .inner_margin(Margin::symmetric(6, 4))
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        RichText::new(if is_fav { "★" } else { "☆" })
-                                                            .size(10.0)
-                                                            .color(if is_fav {
-                                                                theme.warn()
-                                                            } else {
-                                                                theme.muted()
-                                                            }),
-                                                    )
-                                                    .frame_when_inactive(false),
-                                                )
-                                                .clicked()
-                                            {
-                                                fav_toggle_sym = Some(row.symbol.clone());
-                                            }
-                                            ui.label(
-                                                RichText::new(&row.symbol)
-                                                    .size(10.5)
-                                                    .strong()
-                                                    .monospace()
-                                                    .color(if active {
-                                                        theme.accent()
-                                                    } else {
-                                                        theme.text()
-                                                    }),
-                                            );
-                                            ui.with_layout(
-                                                Layout::right_to_left(Align::Center),
-                                                |ui| {
-                                                    if let Some(pct) = row.pct_24h {
-                                                        let col = if pct >= 0.0 {
-                                                            theme.up()
-                                                        } else {
-                                                            theme.down()
-                                                        };
-                                                        ui.label(
-                                                            RichText::new(format!("{pct:+.2}%"))
-                                                                .size(10.0)
-                                                                .monospace()
-                                                                .color(col),
-                                                        );
-                                                    }
-                                                    ui.label(
-                                                        RichText::new(crate::shell::format_price(
-                                                            row.last,
-                                                        ))
-                                                        .size(10.5)
-                                                        .monospace()
-                                                        .color(theme.text()),
-                                                    );
-                                                },
-                                            );
-                                        });
-                                    })
-                                    .response
-                                    .interact(egui::Sense::click());
-                                if resp.clicked() {
-                                    focus_sym = Some(row.symbol.clone());
-                                }
+                    for wl_action in wl_actions {
+                        match wl_action {
+                            SidebarWatchlistAction::FocusSymbol(sym) => {
+                                self.focus_alpha_symbol(sym);
                             }
-                        });
-                    if let Some(sym) = fav_toggle_sym {
-                        self.monitor.watchlist_groups.toggle_favorite(&sym);
-                        groups_changed = true;
-                    }
-                    if groups_changed {
-                        let _ = self.monitor.watchlist_groups.save_to_db(self.core.db());
-                    }
-                    if let Some(sym) = focus_sym {
-                        self.focus_alpha_symbol(sym);
+                            SidebarWatchlistAction::GroupsChanged => {
+                                let _ = self.monitor.watchlist_groups.save_to_db(self.core.db());
+                            }
+                        }
                     }
                 }
                 SidebarTab::News => {
-                    let mut open_article: Option<NewsWireItem> = None;
-                    let mut open_ext: Option<String> = None;
-                    let mut open_lightbox: Option<SocialLightboxState> = None;
-                    let mut refresh_social = false;
-
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let wire_lbl = format!("WIRE ({})", self.monitor.news.len());
-                        let x_lbl = format!("X POSTS ({})", self.monitor.social_posts.len());
-                        if ui
-                            .selectable_label(!self.alpha_news_show_social, wire_lbl)
-                            .clicked()
-                        {
-                            self.alpha_news_show_social = false;
-                        }
-                        if ui
-                            .selectable_label(self.alpha_news_show_social, x_lbl)
-                            .clicked()
-                        {
-                            self.alpha_news_show_social = true;
-                            if self.auth.is_some()
-                                && self.monitor.social_posts.is_empty()
-                                && !self.monitor.social_syncing
-                            {
-                                refresh_social = true;
+                    let news_actions = render_alpha_news_sidebar(
+                        ui,
+                        &self.theme,
+                        &self.monitor.news,
+                        self.monitor.news_syncing,
+                        &self.monitor.social_posts,
+                        self.monitor.social_syncing,
+                        self.monitor.social_error.as_deref(),
+                        &mut self.monitor.social_media,
+                        &mut self.alpha_news_show_social,
+                        &mut self.alpha_news_symbol_only,
+                        &self.active_symbol,
+                        self.auth.is_some(),
+                    );
+                    for news_action in news_actions {
+                        match news_action {
+                            SidebarNewsAction::OpenArticle(article) => {
+                                self.open_news_reader(article);
+                            }
+                            SidebarNewsAction::OpenExternalUrl(url) => {
+                                self.open_external_url(&url);
+                            }
+                            SidebarNewsAction::OpenLightbox(lightbox) => {
+                                self.social_lightbox = Some(lightbox);
+                            }
+                            SidebarNewsAction::RefreshNews => {
+                                self.monitor.news_syncing = true;
+                                self.monitor.news_thumbs.clear_failed();
+                                self.monitor
+                                    .poll_timers
+                                    .mark_news_dispatched(Instant::now());
+                                if self.auth.is_some() && !self.offline_preview && !cfg!(test) {
+                                    self.spawn_news_fetch();
+                                }
+                            }
+                            SidebarNewsAction::RefreshSocial => {
+                                self.monitor.social_syncing = true;
+                                self.monitor.social_media.clear_failed();
+                                self.monitor
+                                    .poll_timers
+                                    .mark_social_dispatched(Instant::now());
+                                if self.auth.is_some() && !self.offline_preview && !cfg!(test) {
+                                    self.spawn_social_posts_fetch();
+                                }
+                            }
+                            SidebarNewsAction::QueueSocialMedia(urls) => {
+                                self.spawn_social_media_fetches(urls);
                             }
                         }
-                        if self.alpha_news_show_social {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .add_enabled(
-                                        !self.monitor.social_syncing,
-                                        egui::Button::new("↻").small(),
-                                    )
-                                    .on_hover_text("Refresh X posts")
-                                    .clicked()
-                                {
-                                    refresh_social = true;
-                                }
-                            });
-                        }
-                    });
-                    ui.separator();
-
-                    if refresh_social {
-                        self.monitor.social_syncing = true;
-                        self.monitor.social_media.clear_failed();
-                        self.monitor.poll_timers.mark_social_dispatched(Instant::now());
-                        self.spawn_social_posts_fetch();
-                    }
-
-                    if !self.alpha_news_show_social {
-                        egui::ScrollArea::vertical()
-                            .id_salt("alpha_sidebar_news")
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 6.0;
-                                if self.monitor.news.is_empty() {
-                                    ui.label(
-                                        RichText::new("No live headlines loaded yet.")
-                                            .size(10.5)
-                                            .color(theme.muted()),
-                                    );
-                                }
-                                for item in self.monitor.news.iter().take(40) {
-                                    let resp = Frame::NONE
-                                        .fill(theme.bg())
-                                        .stroke(Stroke::new(1.0, theme.line_2()))
-                                        .corner_radius(CornerRadius::same(2))
-                                        .inner_margin(Margin::symmetric(6, 5))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new(&item.source)
-                                                        .size(9.5)
-                                                        .strong()
-                                                        .monospace()
-                                                        .color(theme.accent()),
-                                                );
-                                                if !item.url.trim().is_empty() {
-                                                    ui.with_layout(
-                                                        Layout::right_to_left(Align::Center),
-                                                        |ui| {
-                                                            if ui
-                                                                .small_button("↗")
-                                                                .on_hover_text("Open external source")
-                                                                .clicked()
-                                                            {
-                                                                open_ext = Some(item.url.clone());
-                                                            }
-                                                        },
-                                                    );
-                                                }
-                                            });
-                                            ui.label(
-                                                RichText::new(&item.title)
-                                                    .size(10.5)
-                                                    .color(theme.text()),
-                                            );
-                                        })
-                                        .response
-                                        .interact(egui::Sense::click());
-                                    if resp.clicked() {
-                                        open_article = Some(item.clone());
-                                    }
-                                }
-                            });
-                    } else {
-                        self.monitor.social_media.poll_uploads(ui.ctx());
-                        let queued_media = self.monitor.social_media.request_missing(
-                            self.monitor
-                                .social_posts
-                                .iter()
-                                .take(25)
-                                .flat_map(|p| p.media_urls.iter().take(4).map(String::as_str)),
-                        );
-                        if !queued_media.is_empty() {
-                            self.spawn_social_media_fetches(queued_media);
-                        }
-                        let social_posts = &self.monitor.social_posts;
-                        let social_syncing = self.monitor.social_syncing;
-                        let social_error = self.monitor.social_error.as_deref();
-                        let social_media = &mut self.monitor.social_media;
-
-                        egui::ScrollArea::vertical()
-                            .id_salt("alpha_sidebar_social")
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 6.0;
-                                if social_syncing && social_posts.is_empty() {
-                                    ui.label(
-                                        RichText::new("Loading X / Twitter posts…")
-                                            .size(10.5)
-                                            .color(theme.muted()),
-                                    );
-                                } else if let Some(err) =
-                                    social_error.filter(|_| social_posts.is_empty())
-                                {
-                                    ui.label(
-                                        RichText::new(format!("X feed unavailable: {err}"))
-                                            .size(10.0)
-                                            .color(theme.warn()),
-                                    );
-                                } else if social_posts.is_empty() {
-                                    ui.label(
-                                        RichText::new("No X posts loaded yet.")
-                                            .size(10.5)
-                                            .color(theme.muted()),
-                                    );
-                                }
-                                for post in social_posts.iter().take(25) {
-                                    Frame::NONE
-                                        .fill(theme.bg())
-                                        .stroke(Stroke::new(1.0, theme.line_2()))
-                                        .corner_radius(CornerRadius::same(2))
-                                        .inner_margin(Margin::symmetric(6, 5))
-                                        .show(ui, |ui| {
-                                            let card_w = ui.available_width().max(120.0);
-                                            ui.set_width(card_w);
-                                            ui.set_max_width(card_w);
-                                            ui.spacing_mut().item_spacing.y = 4.0;
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new(&post.author_display_name)
-                                                        .size(10.0)
-                                                        .strong()
-                                                        .color(theme.text()),
-                                                );
-                                                if !post.author_username.is_empty() {
-                                                    ui.label(
-                                                        RichText::new(format!(
-                                                            "@{}",
-                                                            post.author_username
-                                                        ))
-                                                        .size(9.0)
-                                                        .monospace()
-                                                        .color(theme.accent()),
-                                                    );
-                                                }
-                                                if let Some(url) = &post.url {
-                                                    ui.with_layout(
-                                                        Layout::right_to_left(Align::Center),
-                                                        |ui| {
-                                                            if ui
-                                                                .small_button("VIEW ON X ↗")
-                                                                .clicked()
-                                                            {
-                                                                open_ext = Some(url.clone());
-                                                            }
-                                                        },
-                                                    );
-                                                }
-                                            });
-                                            let body_txt = if post.text.trim().is_empty() {
-                                                "Post text unavailable"
-                                            } else {
-                                                post.text.as_str()
-                                            };
-                                            ui.label(
-                                                RichText::new(body_txt)
-                                                    .size(10.0)
-                                                    .color(theme.text_2()),
-                                            );
-                                            if let Some(img_url) = render_social_media_gallery(
-                                                ui,
-                                                &theme,
-                                                &post.media_urls,
-                                                social_media,
-                                                card_w,
-                                                175.0,
-                                            ) {
-                                                let idx = post
-                                                    .media_urls
-                                                    .iter()
-                                                    .position(|u| u == &img_url)
-                                                    .unwrap_or(0);
-                                                let author = if post.author_username.is_empty() {
-                                                    post.author_display_name.clone()
-                                                } else {
-                                                    format!(
-                                                        "{} (@{})",
-                                                        post.author_display_name,
-                                                        post.author_username
-                                                    )
-                                                };
-                                                open_lightbox = Some(SocialLightboxState {
-                                                    urls: post.media_urls.clone(),
-                                                    index: idx,
-                                                    author,
-                                                    caption: post.text.clone(),
-                                                    post_url: post.url.clone(),
-                                                });
-                                            }
-                                        });
-                                }
-                            });
-                    }
-                    if let Some(lightbox) = open_lightbox {
-                        self.social_lightbox = Some(lightbox);
-                    } else if let Some(url) = open_ext {
-                        self.open_external_url(&url);
-                    } else if let Some(article) = open_article {
-                        self.open_news_reader(article);
                     }
                 }
                 SidebarTab::Alerts => {
-                    egui::ScrollArea::vertical()
-                        .id_salt("alpha_sidebar_alerts")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            let price = self.ticks.get(&self.active_symbol).map(|tick| tick.p);
-                            if let Some(action) = render_alerts_panel(
-                                ui,
-                                &self.theme,
-                                &mut self.alpha_alerts,
-                                &self.active_symbol,
-                                price,
-                            ) {
-                                self.handle_alert_action(action);
-                            }
-                        });
+                    let price = self.ticks.get(&self.active_symbol).map(|tick| tick.p);
+                    if let Some(action) = render_alerts_panel(
+                        ui,
+                        &self.theme,
+                        &mut self.alpha_alerts,
+                        &self.active_symbol,
+                        price,
+                    ) {
+                        self.handle_alert_action(action);
+                    }
                 }
                 SidebarTab::Dom => {
                     let dom_ctx = ui.ctx().clone();

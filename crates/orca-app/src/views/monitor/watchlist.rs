@@ -321,7 +321,15 @@ fn render_watchlist_row(
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             if is_favorite {
-                ui.label(RichText::new("★").size(9.5).color(theme.warn()));
+                let (star_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
+                crate::views::alpha::sidebar_watchlist::paint_vector_star(
+                    ui.painter(),
+                    star_rect.center(),
+                    4.2,
+                    true,
+                    theme.warn(),
+                );
             }
             ui.label(
                 RichText::new(base)
@@ -625,7 +633,7 @@ pub fn render_watchlist_panel(
                             }
                             if pill_btn(
                                 ui,
-                                &format!("★{}", groups.favorites.len()),
+                                &format!("FAV {}", groups.favorites.len()),
                                 groups.active_group_id == GROUP_FAVORITES_ID,
                             ) {
                                 next_active = Some(GROUP_FAVORITES_ID.to_string());

@@ -270,16 +270,109 @@ pub struct AiAgentPanelState {
     pub latest_risk: Option<CommitteeRiskAssessment>,
 }
 
-fn flat_link_btn<'a>(theme: &OrcaTheme, label: &'a str, active: bool) -> Button<'a> {
+fn format_tf_display(tf: &str) -> &str {
+    match tf.trim() {
+        "1" => "1m",
+        "5" => "5m",
+        "15" => "15m",
+        "30" => "30m",
+        "60" => "1H",
+        "240" => "4H",
+        "1D" | "D" => "1D",
+        other => other,
+    }
+}
+
+fn pill_btn<'a>(theme: &OrcaTheme, label: &'a str, active: bool) -> Button<'a> {
     let fg = if active {
         theme.accent()
     } else {
-        theme.muted()
+        theme.text_2()
     };
-    Button::new(RichText::new(label).size(10.0).monospace().color(fg))
-        .frame_when_inactive(false)
+    let bg = if active {
+        theme.sel()
+    } else {
+        theme.bar_2()
+    };
+    let border = if active {
+        theme.accent_dim()
+    } else {
+        theme.line_2()
+    };
+    Button::new(RichText::new(label).size(9.5).monospace().strong().color(fg))
+        .fill(bg)
+        .stroke(Stroke::new(1.0, border))
         .corner_radius(CornerRadius::same(2))
-        .min_size(vec2(24.0, 18.0))
+        .min_size(vec2(26.0, 20.0))
+}
+
+fn is_all_caps_heading(trimmed: &str) -> bool {
+    let len = trimmed.chars().count();
+    if !(4..=48).contains(&len) {
+        return false;
+    }
+    let has_alpha = trimmed.chars().any(|c| c.is_ascii_alphabetic());
+    let has_lower = trimmed.chars().any(|c| c.is_ascii_lowercase());
+    has_alpha && !has_lower
+}
+
+fn build_inline_layout_job(theme: &OrcaTheme, text: &str, max_width: f32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = max_width.max(40.0);
+
+    let normal_fmt = egui::text::TextFormat {
+        font_id: egui::FontId::proportional(11.5),
+        color: theme.text(),
+        line_height: Some(16.5),
+        ..Default::default()
+    };
+    let bold_fmt = egui::text::TextFormat {
+        font_id: egui::FontId::proportional(11.5),
+        color: theme.accent(),
+        line_height: Some(16.5),
+        ..Default::default()
+    };
+    let code_fmt = egui::text::TextFormat {
+        font_id: egui::FontId::monospace(10.5),
+        color: theme.accent(),
+        background: theme.code_bg(),
+        line_height: Some(16.5),
+        ..Default::default()
+    };
+
+    let mut rest = text;
+    while !rest.is_empty() {
+        let next_bold = rest.find("**");
+        let next_code = rest.find('`');
+        let next_pos = match (next_bold, next_code) {
+            (Some(b), Some(c)) => Some((b.min(c), b <= c)),
+            (Some(b), None) => Some((b, true)),
+            (None, Some(c)) => Some((c, false)),
+            (None, None) => None,
+        };
+        let Some((pos, is_bold)) = next_pos else {
+            job.append(rest, 0.0, normal_fmt.clone());
+            break;
+        };
+        if pos > 0 {
+            job.append(&rest[..pos], 0.0, normal_fmt.clone());
+        }
+        let delim = if is_bold { "**" } else { "`" };
+        let after = &rest[pos + delim.len()..];
+        if let Some(end) = after.find(delim) {
+            let inner = &after[..end];
+            if is_bold {
+                job.append(inner, 0.0, bold_fmt.clone());
+            } else {
+                job.append(inner, 0.0, code_fmt.clone());
+            }
+            rest = &after[end + delim.len()..];
+        } else {
+            job.append(&rest[pos..], 0.0, normal_fmt.clone());
+            break;
+        }
+    }
+    job
 }
 
 fn render_formatted_line(ui: &mut egui::Ui, theme: &OrcaTheme, line: &str) {
@@ -298,21 +391,14 @@ fn render_formatted_line(ui: &mut egui::Ui, theme: &OrcaTheme, line: &str) {
 
     let is_section_heading = trimmed.starts_with("### ")
         || trimmed.starts_with("## ")
-        || matches!(
-            trimmed,
-            s if (s.starts_with("REGIME")
-                || s.starts_with("KEY LEVELS")
-                || s.starts_with("SCENARIOS")
-                || s.starts_with("PLOTTED OVERLAYS")
-                || s.starts_with("ADVERSARIAL"))
-                && s.len() <= 72
-        );
+        || trimmed.starts_with("SMC ")
+        || is_all_caps_heading(trimmed);
     if is_section_heading {
         let title = trimmed.trim_start_matches('#').trim();
         ui.add_space(4.0);
         ui.label(
             RichText::new(title)
-                .size(10.5)
+                .size(10.0)
                 .strong()
                 .monospace()
                 .color(theme.accent()),
@@ -325,58 +411,23 @@ fn render_formatted_line(ui: &mut egui::Ui, theme: &OrcaTheme, line: &str) {
         .or_else(|| trimmed.strip_prefix("* "))
         .or_else(|| trimmed.strip_prefix("• "))
     {
-        ui.horizontal_wrapped(|ui| {
+        let avail = ui.available_width().max(60.0);
+        ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(RichText::new("•").size(10.5).color(theme.muted()));
-            render_inline_tokens(ui, theme, rest);
+            ui.label(
+                RichText::new("•")
+                    .size(11.0)
+                    .strong()
+                    .color(theme.accent()),
+            );
+            let job = build_inline_layout_job(theme, rest, (avail - 14.0).max(40.0));
+            ui.add(egui::Label::new(job));
         });
         return;
     }
 
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        render_inline_tokens(ui, theme, trimmed);
-    });
-}
-
-fn render_inline_tokens(ui: &mut egui::Ui, theme: &OrcaTheme, text: &str) {
-    let mut rest = text;
-    while !rest.is_empty() {
-        let next_bold = rest.find("**");
-        let next_code = rest.find('`');
-        let next_pos = match (next_bold, next_code) {
-            (Some(b), Some(c)) => Some((b.min(c), b <= c)),
-            (Some(b), None) => Some((b, true)),
-            (None, Some(c)) => Some((c, false)),
-            (None, None) => None,
-        };
-        let Some((pos, is_bold)) = next_pos else {
-            ui.label(RichText::new(rest).size(11.0).color(theme.text()));
-            break;
-        };
-        if pos > 0 {
-            ui.label(RichText::new(&rest[..pos]).size(11.0).color(theme.text()));
-        }
-        let delim = if is_bold { "**" } else { "`" };
-        let after = &rest[pos + delim.len()..];
-        if let Some(end) = after.find(delim) {
-            let inner = &after[..end];
-            if is_bold {
-                ui.label(RichText::new(inner).size(11.0).strong().color(theme.text()));
-            } else {
-                ui.label(
-                    RichText::new(inner)
-                        .size(10.5)
-                        .monospace()
-                        .color(theme.text_2()),
-                );
-            }
-            rest = &after[end + delim.len()..];
-        } else {
-            ui.label(RichText::new(&rest[pos..]).size(11.0).color(theme.text()));
-            break;
-        }
-    }
+    let job = build_inline_layout_job(theme, trimmed, ui.available_width().max(60.0));
+    ui.add(egui::Label::new(job));
 }
 
 pub fn render_ai_agent_panel(
@@ -390,11 +441,12 @@ pub fn render_ai_agent_panel(
     visible_charts: &[AiVisibleChartSummary],
 ) -> Option<AiAgentPanelAction> {
     let mut action = None;
+    let tf_display = format_tf_display(active_tf);
 
-    // Quiet inline utility strip under the sidebar header (2 uncluttered rows so narrow 240px sidebars never collide)
+    // Compact top controls (2 crisp pill rows)
     let row_w = ui.available_width().max(120.0);
-    let clear_reserve = if state.messages.is_empty() { 0.0 } else { 44.0 };
-    let model_max_chars = (((row_w - clear_reserve - 16.0).max(48.0)) / 6.2).floor() as usize;
+    let clear_reserve = if state.messages.is_empty() { 0.0 } else { 52.0 };
+    let model_max_chars = (((row_w - clear_reserve - 28.0).max(48.0)) / 6.2).floor() as usize;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let has_key = !config.api_key.trim().is_empty() || config.base_url.contains("localhost");
@@ -406,35 +458,50 @@ pub fn render_ai_agent_panel(
         let cap = model_max_chars.max(8);
         let model_lbl: String = if full_model.chars().count() > cap {
             let prefix: String = full_model.chars().take(cap.saturating_sub(1)).collect();
-            format!("{prefix}…")
+            format!("{prefix}...")
         } else {
             full_model.to_string()
         };
-        if ui
-            .add(flat_link_btn(theme, &model_lbl, !has_key))
-            .on_hover_text(format!("{full_model} - Click to open F8 Settings"))
-            .clicked()
-        {
+        let dot_col = if has_key { theme.up() } else { theme.warn() };
+        let model_resp = Frame::NONE
+            .fill(theme.bar_2())
+            .stroke(Stroke::new(1.0, theme.line()))
+            .corner_radius(CornerRadius::same(2))
+            .inner_margin(Margin::symmetric(6, 3))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    let (dot_r, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
+                    ui.painter().circle_filled(dot_r.center(), 3.0, dot_col);
+                    ui.label(
+                        RichText::new(model_lbl)
+                            .size(9.5)
+                            .monospace()
+                            .color(if has_key { theme.text_2() } else { theme.warn() }),
+                    );
+                });
+            })
+            .response
+            .interact(Sense::click())
+            .on_hover_text(format!("{full_model} - Click to open F8 Settings"));
+        if model_resp.clicked() {
             action = Some(AiAgentPanelAction::OpenSettings);
         }
 
         if !state.messages.is_empty() {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(flat_link_btn(theme, "Clear", false)).clicked() {
+                if ui.add(pill_btn(theme, "Clear", false)).clicked() {
                     action = Some(AiAgentPanelAction::ClearChat);
                 }
             });
         }
     });
 
+    ui.add_space(3.0);
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(8.0, 2.0);
+        ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
         if ui
-            .add(flat_link_btn(
-                theme,
-                "Sentinel",
-                state.sentinel_config.enabled,
-            ))
+            .add(pill_btn(theme, "Sentinel", state.sentinel_config.enabled))
             .on_hover_text("Toggle 30s Autonomous Sentinel 4-pillar confluence scanner")
             .clicked()
         {
@@ -444,14 +511,14 @@ pub fn render_ai_agent_panel(
             }
         }
         if ui
-            .add(flat_link_btn(theme, "Deep", state.committee_mode))
+            .add(pill_btn(theme, "Deep", state.committee_mode))
             .on_hover_text("Toggle Deep Review cross-check & Committee risk sizing")
             .clicked()
         {
             state.committee_mode = !state.committee_mode;
         }
         if ui
-            .add(flat_link_btn(theme, "Clear overlays", false))
+            .add(pill_btn(theme, "Clear overlays", false))
             .on_hover_text("Remove only ORCA AI overlays on visible charts")
             .clicked()
         {
@@ -459,30 +526,53 @@ pub fn render_ai_agent_panel(
         }
     });
 
+    ui.add_space(3.0);
     if visible_charts.len() > 1 {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
-            ui.label(
-                RichText::new(format!("CTX {layout_label} ({})", visible_charts.len()))
-                    .size(9.5)
-                    .strong()
-                    .monospace()
-                    .color(theme.muted()),
-            );
-            for pane in visible_charts {
-                let col = if pane.is_active {
-                    theme.accent()
-                } else {
-                    theme.text_2()
-                };
+        Frame::NONE
+            .fill(theme.bar_2())
+            .stroke(Stroke::new(1.0, theme.line_2()))
+            .corner_radius(CornerRadius::same(2))
+            .inner_margin(Margin::symmetric(6, 3))
+            .show(ui, |ui| {
+                ui.set_min_width((ui.available_width() - 2.0).max(120.0));
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(5.0, 2.0);
+                    ui.label(
+                        RichText::new(format!("CTX {layout_label} ({})", visible_charts.len()))
+                            .size(9.0)
+                            .strong()
+                            .monospace()
+                            .color(theme.accent()),
+                    );
+                    for pane in visible_charts {
+                        let col = if pane.is_active {
+                            theme.accent()
+                        } else {
+                            theme.text_2()
+                        };
+                        ui.label(
+                            RichText::new(format!("#{} {} {}", pane.slot, pane.symbol, pane.timeframe))
+                                .size(9.0)
+                                .monospace()
+                                .color(col),
+                        );
+                    }
+                });
+            });
+    } else {
+        Frame::NONE
+            .fill(theme.bar_2())
+            .stroke(Stroke::new(1.0, theme.line_2()))
+            .corner_radius(CornerRadius::same(2))
+            .inner_margin(Margin::symmetric(6, 3))
+            .show(ui, |ui| {
                 ui.label(
-                    RichText::new(format!("#{} {} {}", pane.slot, pane.symbol, pane.timeframe))
-                        .size(9.5)
+                    RichText::new(format!("CTX {active_symbol} · {tf_display}"))
+                        .size(9.0)
                         .monospace()
-                        .color(col),
+                        .color(theme.muted()),
                 );
-            }
-        });
+            });
     }
 
     if state.committee_mode {
@@ -492,6 +582,7 @@ pub fn render_ai_agent_panel(
                 CommitteeRiskVerdict::Caution => theme.warn(),
                 CommitteeRiskVerdict::Vetoed => theme.down(),
             };
+            ui.add_space(3.0);
             Frame::NONE
                 .fill(theme.panel())
                 .stroke(Stroke::new(1.0, vcol))
@@ -526,6 +617,7 @@ pub fn render_ai_agent_panel(
     }
 
     if state.sentinel_config.enabled || !state.sentinel_alerts.is_empty() {
+        ui.add_space(3.0);
         Frame::NONE
             .fill(theme.panel())
             .stroke(Stroke::new(1.0, theme.line_2()))
@@ -549,7 +641,7 @@ pub fn render_ai_agent_panel(
                         }),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(flat_link_btn(theme, "Scan", false)).clicked() {
+                        if ui.add(pill_btn(theme, "Scan", false)).clicked() {
                             action = Some(AiAgentPanelAction::RunSentinelNow);
                         }
                     });
@@ -557,7 +649,7 @@ pub fn render_ai_agent_panel(
                 if state.sentinel_alerts.is_empty() {
                     ui.label(
                         RichText::new(format!(
-                            "Monitoring {active_symbol} ({active_tf}) >= {}/100 confluence…",
+                            "Monitoring {active_symbol} ({tf_display}) >= {}/100 confluence...",
                             state.sentinel_config.min_score
                         ))
                         .size(9.5)
@@ -581,12 +673,13 @@ pub fn render_ai_agent_panel(
             });
     }
 
+    ui.add_space(4.0);
     let (sep_rect, _) =
         ui.allocate_exact_size(vec2(ui.available_width().max(1.0), 1.0), Sense::hover());
     ui.painter().rect_filled(sep_rect, 0.0, theme.line_2());
     ui.add_space(4.0);
 
-    let scroll_h = (ui.available_height() - 34.0).max(80.0);
+    let scroll_h = (ui.available_height() - 36.0).max(80.0);
     egui::ScrollArea::vertical()
         .id_salt("alpha_ai_sidebar_scroll")
         .max_height(scroll_h)
@@ -594,13 +687,14 @@ pub fn render_ai_agent_panel(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
+            let card_w = (ui.available_width() - 4.0).max(120.0);
 
             if state.messages.is_empty() && !state.is_busy {
-                ui.add_space(6.0);
+                ui.add_space(4.0);
                 let header_text = if visible_charts.len() > 1 {
                     format!("{layout_label} · {} visible charts", visible_charts.len())
                 } else {
-                    format!("{active_symbol} · {active_tf}")
+                    format!("{active_symbol} · {tf_display}")
                 };
                 ui.label(
                     RichText::new(header_text)
@@ -615,22 +709,39 @@ pub fn render_ai_agent_panel(
                         .color(theme.muted()),
                 );
                 ui.add_space(4.0);
+
+                let mut suggestion_card = |lbl: &str, prompt: &str| {
+                    let resp = Frame::NONE
+                        .fill(theme.bar_2())
+                        .stroke(Stroke::new(1.0, theme.line_2()))
+                        .corner_radius(CornerRadius::same(3))
+                        .inner_margin(Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            ui.set_min_width((card_w - 18.0).max(80.0));
+                            ui.label(RichText::new(lbl).size(10.5).color(theme.text_2()));
+                        })
+                        .response
+                        .interact(Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_stroke(
+                            resp.rect,
+                            CornerRadius::same(3),
+                            Stroke::new(1.0, theme.accent_dim()),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    if resp.clicked() {
+                        action = Some(AiAgentPanelAction::SendPrompt(prompt.to_string()));
+                    }
+                };
+
                 if visible_charts.len() > 1 {
                     let count = visible_charts.len();
                     let lbl = format!("Analyze all {count} visible charts");
                     let prompt = format!(
                         "Analisa semua {count} chart yang sedang tampil (#1..#{count}), bandingkan struktur dan level kuncinya, lalu tandai level utama di masing-masing chart secara rapi."
                     );
-                    if ui
-                        .add(
-                            Button::new(RichText::new(lbl).size(10.5).color(theme.text_2()))
-                                .frame_when_inactive(false)
-                                .corner_radius(CornerRadius::same(2)),
-                        )
-                        .clicked()
-                    {
-                        action = Some(AiAgentPanelAction::SendPrompt(prompt));
-                    }
+                    suggestion_card(&lbl, &prompt);
                 }
                 for (lbl, prompt) in [
                     (
@@ -642,110 +753,125 @@ pub fn render_ai_agent_panel(
                         "Hitung dealing range swing terbaru (Premium/Discount) dan plot Fibonacci Retracement untuk zona OTE di chart aktif.",
                     ),
                 ] {
-                    if ui
-                        .add(
-                            Button::new(RichText::new(lbl).size(10.5).color(theme.text_2()))
-                                .frame_when_inactive(false)
-                                .corner_radius(CornerRadius::same(2)),
-                        )
-                        .clicked()
-                    {
-                        action = Some(AiAgentPanelAction::SendPrompt(prompt.to_string()));
-                    }
+                    suggestion_card(lbl, prompt);
                 }
             }
 
-            for (idx, msg) in state.messages.iter().enumerate() {
-                if idx > 0 {
-                    let (r, _) = ui.allocate_exact_size(
-                        vec2(ui.available_width().max(1.0), 1.0),
-                        Sense::hover(),
-                    );
-                    ui.painter().rect_filled(r, 0.0, theme.line_2());
-                }
-
+            for msg in &state.messages {
                 let is_user = msg.role == "user";
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let (role_lbl, role_col) = if is_user {
-                        ("YOU", theme.muted())
-                    } else {
-                        ("ALPHA", theme.accent())
-                    };
-                    ui.label(
-                        RichText::new(role_lbl)
-                            .size(9.5)
-                            .strong()
-                            .monospace()
-                            .color(role_col),
-                    );
-                    if !msg.calls.is_empty() {
-                        let trace_key = format!("calls_{}", msg.id);
-                        let open = state.expanded_traces.contains(&trace_key);
-                        let total_ms: u64 = msg.calls.iter().map(|c| c.duration_ms).sum();
-                        let lbl = format!(
-                            "{} tools · {}ms {}",
-                            msg.calls.len(),
-                            total_ms,
-                            if open { "▾" } else { "▸" }
-                        );
-                        if ui.add(flat_link_btn(theme, &lbl, open)).clicked() {
-                            if open {
-                                state.expanded_traces.remove(&trace_key);
-                            } else {
-                                state.expanded_traces.insert(trace_key);
-                            }
-                        }
-                    }
-                    if msg.thought.is_some() {
-                        let thought_key = format!("thought_{}", msg.id);
-                        let open = state.expanded_traces.contains(&thought_key);
-                        let lbl = if open { "Reasoning ▾" } else { "Reasoning ▸" };
-                        if ui.add(flat_link_btn(theme, lbl, open)).clicked() {
-                            if open {
-                                state.expanded_traces.remove(&thought_key);
-                            } else {
-                                state.expanded_traces.insert(thought_key);
-                            }
-                        }
-                    }
-                });
-
-                let trace_key = format!("calls_{}", msg.id);
-                if !msg.calls.is_empty() && state.expanded_traces.contains(&trace_key) {
-                    for call in &msg.calls {
-                        let (st, col) = if call.is_error {
-                            ("ERR", theme.down())
-                        } else {
-                            ("OK", theme.up())
-                        };
+                let (bg, pad_x, pad_y) = if is_user {
+                    (theme.bar_2(), 8.0, 6.0)
+                } else {
+                    (theme.bg(), 9.0, 7.0)
+                };
+                let resp = Frame::NONE
+                    .fill(bg)
+                    .stroke(Stroke::new(1.0, theme.line_2()))
+                    .corner_radius(CornerRadius::same(3))
+                    .inner_margin(Margin::symmetric(pad_x as i8, pad_y as i8))
+                    .show(ui, |ui| {
+                        ui.set_min_width((card_w - pad_x * 2.0 - 2.0).max(80.0));
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         ui.horizontal(|ui| {
-                            ui.add_space(6.0);
-                            ui.label(RichText::new(st).size(9.5).monospace().color(col));
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            let (role_lbl, role_col) = if is_user {
+                                ("YOU", theme.muted())
+                            } else {
+                                ("ORCA AI", theme.accent())
+                            };
                             ui.label(
-                                RichText::new(format!("{} ({}ms)", call.name, call.duration_ms))
-                                    .size(10.0)
+                                RichText::new(role_lbl)
+                                    .size(9.0)
+                                    .strong()
                                     .monospace()
-                                    .color(theme.text_2()),
+                                    .color(role_col),
                             );
+                            if !msg.calls.is_empty() {
+                                let trace_key = format!("calls_{}", msg.id);
+                                let open = state.expanded_traces.contains(&trace_key);
+                                let total_ms: u64 = msg.calls.iter().map(|c| c.duration_ms).sum();
+                                let lbl = format!(
+                                    "{} tools · {}ms {}",
+                                    msg.calls.len(),
+                                    total_ms,
+                                    if open { "[-]" } else { "[+]" }
+                                );
+                                if ui.add(pill_btn(theme, &lbl, open)).clicked() {
+                                    if open {
+                                        state.expanded_traces.remove(&trace_key);
+                                    } else {
+                                        state.expanded_traces.insert(trace_key);
+                                    }
+                                }
+                            }
+                            if msg.thought.is_some() {
+                                let thought_key = format!("thought_{}", msg.id);
+                                let open = state.expanded_traces.contains(&thought_key);
+                                let lbl = if open { "Reasoning [-]" } else { "Reasoning [+]" };
+                                if ui.add(pill_btn(theme, lbl, open)).clicked() {
+                                    if open {
+                                        state.expanded_traces.remove(&thought_key);
+                                    } else {
+                                        state.expanded_traces.insert(thought_key);
+                                    }
+                                }
+                            }
                         });
-                    }
-                }
 
-                let thought_key = format!("thought_{}", msg.id);
-                if let Some(thought) = &msg.thought {
-                    if state.expanded_traces.contains(&thought_key) {
-                        ui.label(
-                            RichText::new(thought)
-                                .size(10.0)
-                                .monospace()
-                                .color(theme.muted()),
-                        );
-                    }
-                }
+                        let trace_key = format!("calls_{}", msg.id);
+                        if !msg.calls.is_empty() && state.expanded_traces.contains(&trace_key) {
+                            ui.add_space(2.0);
+                            for call in &msg.calls {
+                                let (st, col) = if call.is_error {
+                                    ("ERR", theme.down())
+                                } else {
+                                    ("OK", theme.up())
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.add_space(4.0);
+                                    ui.label(RichText::new(st).size(9.0).monospace().color(col));
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} ({}ms)",
+                                            call.name, call.duration_ms
+                                        ))
+                                        .size(9.5)
+                                        .monospace()
+                                        .color(theme.text_2()),
+                                    );
+                                });
+                            }
+                        }
 
-                for line in msg.content.lines() {
-                    render_formatted_line(ui, theme, line);
+                        let thought_key = format!("thought_{}", msg.id);
+                        if let Some(thought) = &msg.thought {
+                            if state.expanded_traces.contains(&thought_key) {
+                                ui.add_space(2.0);
+                                ui.label(
+                                    RichText::new(thought)
+                                        .size(9.5)
+                                        .monospace()
+                                        .color(theme.muted()),
+                                );
+                            }
+                        }
+
+                        ui.add_space(2.0);
+                        for line in msg.content.lines() {
+                            render_formatted_line(ui, theme, line);
+                        }
+                    })
+                    .response;
+
+                if !is_user {
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_size(
+                            resp.rect.min,
+                            vec2(2.0, resp.rect.height()),
+                        ),
+                        CornerRadius::same(1),
+                        theme.accent(),
+                    );
                 }
             }
 
@@ -755,7 +881,7 @@ pub fn render_ai_agent_panel(
                         state
                             .status_line
                             .as_deref()
-                            .unwrap_or("Evaluating market structure…"),
+                            .unwrap_or("Evaluating market structure..."),
                     )
                     .size(10.5)
                     .monospace()
@@ -768,16 +894,18 @@ pub fn render_ai_agent_panel(
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let input_w = (ui.available_width() - 56.0).max(90.0);
+        let btn_w = 54.0_f32;
+        let input_w = (ui.available_width() - btn_w - 4.0).max(90.0);
         let hint = if visible_charts.len() > 1 {
-            format!("Ask about {} visible charts ({layout_label})…", visible_charts.len())
+            format!("Ask about {} visible charts ({layout_label})...", visible_charts.len())
         } else {
-            format!("Ask about {active_symbol} ({active_tf})…")
+            format!("Ask about {active_symbol} ({tf_display})...")
         };
         let resp = ui.add_enabled(
             !state.is_busy,
             TextEdit::singleline(&mut state.input)
                 .desired_width(input_w)
+                .min_size(vec2(input_w, 26.0))
                 .hint_text(hint)
                 .font(egui::FontId::monospace(10.5)),
         );
@@ -793,7 +921,7 @@ pub fn render_ai_agent_panel(
             )
             .fill(theme.down())
             .corner_radius(CornerRadius::same(2))
-            .min_size(vec2(50.0, 22.0));
+            .min_size(vec2(btn_w, 26.0));
             if ui.add(stop_btn).clicked() {
                 action = Some(AiAgentPanelAction::Stop);
             }
@@ -807,7 +935,7 @@ pub fn render_ai_agent_panel(
             )
             .fill(theme.accent())
             .corner_radius(CornerRadius::same(2))
-            .min_size(vec2(50.0, 22.0));
+            .min_size(vec2(btn_w, 26.0));
             if (ui.add(send_btn).clicked() || enter) && !state.input.trim().is_empty() {
                 let text = std::mem::take(&mut state.input);
                 action = Some(AiAgentPanelAction::SendPrompt(text));

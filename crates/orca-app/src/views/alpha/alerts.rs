@@ -56,15 +56,6 @@ impl AlertDirection {
     pub fn is_pct(self) -> bool {
         matches!(self, Self::PctUp | Self::PctDown)
     }
-
-    fn cycle_next(self) -> Self {
-        match self {
-            Self::Above => Self::Below,
-            Self::Below => Self::PctUp,
-            Self::PctUp => Self::PctDown,
-            Self::PctDown => Self::Above,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -400,136 +391,320 @@ pub fn render_alerts_panel(
 ) -> Option<AlertsPanelAction> {
     let mut action = None;
     let selected_dir = state.direction.unwrap_or(AlertDirection::Above);
+    let panel_w = ui.available_width().max(180.0);
 
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
+    // Clean section header with live symbol pill
+    ui.horizontal(|ui| {
         ui.label(
-            RichText::new(format!("PRICE ALERTS · {active_symbol}"))
-                .size(11.0)
+            RichText::new("PRICE ALERTS")
+                .size(10.5)
                 .strong()
                 .monospace()
                 .color(theme.accent()),
         );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let live_txt = match active_price.filter(|p| p.is_finite() && *p > 0.0) {
+                Some(p) => format!("{active_symbol} · {}", format_price(p)),
+                None => active_symbol.to_string(),
+            };
+            Frame::NONE
+                .fill(theme.bar_2())
+                .stroke(Stroke::new(1.0, theme.line_2()))
+                .corner_radius(CornerRadius::same(2))
+                .inner_margin(Margin::symmetric(5, 1))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(live_txt)
+                            .size(9.0)
+                            .monospace()
+                            .color(theme.text_2()),
+                    );
+                });
+        });
+    });
+
+    ui.add_space(5.0);
+
+    // Full-width "New Alert" Composer Card
+    Frame::NONE
+        .fill(theme.bar_2())
+        .stroke(Stroke::new(1.0, theme.line()))
+        .corner_radius(CornerRadius::same(3))
+        .inner_margin(Margin::same(8))
+        .show(ui, |ui| {
+            let inner_w = (panel_w - 18.0).max(150.0);
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
+            ui.spacing_mut().item_spacing.y = 6.0;
+
+            // Row 1: 4-way segmented condition selector
+            let seg_w = ((inner_w - 6.0) / 4.0).floor().max(32.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (dir, lbl) in [
+                    (AlertDirection::Above, "ABOVE"),
+                    (AlertDirection::Below, "BELOW"),
+                    (AlertDirection::PctUp, "+PCT%"),
+                    (AlertDirection::PctDown, "-PCT%"),
+                ] {
+                    let active = selected_dir == dir;
+                    let accent_col = match dir {
+                        AlertDirection::Above | AlertDirection::PctUp => theme.up(),
+                        AlertDirection::Below | AlertDirection::PctDown => theme.down(),
+                    };
+                    let btn = egui::Button::new(
+                        RichText::new(lbl)
+                            .size(9.0)
+                            .strong()
+                            .monospace()
+                            .color(if active { accent_col } else { theme.muted() }),
+                    )
+                    .fill(if active {
+                        accent_col.gamma_multiply(0.18)
+                    } else {
+                        theme.bg()
+                    })
+                    .stroke(Stroke::new(
+                        1.0,
+                        if active { accent_col } else { theme.line_2() },
+                    ))
+                    .corner_radius(CornerRadius::same(2))
+                    .min_size(egui::vec2(seg_w, 22.0));
+                    if ui.add(btn).clicked() {
+                        state.direction = Some(dir);
+                    }
+                }
+            });
+
+            // Row 2: Target input + quick-fill pills
+            ui.label(
+                RichText::new(if selected_dir.is_pct() {
+                    "MOVE THRESHOLD (%)"
+                } else {
+                    "TARGET PRICE"
+                })
+                .size(8.5)
+                .strong()
+                .monospace()
+                .color(theme.muted()),
+            );
+            let hint_str = if selected_dir.is_pct() {
+                "2.5 (%)".to_string()
+            } else {
+                active_price
+                    .map(format_price)
+                    .unwrap_or_else(|| "price".to_string())
+            };
+            ui.add_sized(
+                [inner_w, 24.0],
+                TextEdit::singleline(&mut state.target_price_input)
+                    .hint_text(hint_str)
+                    .font(egui::FontId::monospace(11.0)),
+            );
+
+            let q_w = ((inner_w - 8.0) / 3.0).floor().max(40.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if selected_dir.is_pct() {
+                    for pct in ["0.5", "1.0", "2.5"] {
+                        let btn = egui::Button::new(
+                            RichText::new(format!("{pct}%"))
+                                .size(9.0)
+                                .monospace()
+                                .color(theme.text_2()),
+                        )
+                        .fill(theme.bg())
+                        .stroke(Stroke::new(1.0, theme.line_2()))
+                        .corner_radius(CornerRadius::same(2))
+                        .min_size(egui::vec2(q_w, 19.0));
+                        if ui.add(btn).clicked() {
+                            state.target_price_input = pct.to_string();
+                        }
+                    }
+                } else if let Some(last_px) = active_price.filter(|p| p.is_finite() && *p > 0.0) {
+                    for (lbl, mult) in [("-0.5%", 0.995_f64), ("LAST", 1.0), ("+0.5%", 1.005)] {
+                        let btn = egui::Button::new(
+                            RichText::new(lbl)
+                                .size(9.0)
+                                .monospace()
+                                .color(theme.text_2()),
+                        )
+                        .fill(theme.bg())
+                        .stroke(Stroke::new(1.0, theme.line_2()))
+                        .corner_radius(CornerRadius::same(2))
+                        .min_size(egui::vec2(q_w, 19.0));
+                        if ui.add(btn).clicked() {
+                            state.target_price_input = format_price(last_px * mult);
+                        }
+                    }
+                }
+            });
+
+            // Row 3: Trigger mode segmented ONCE / REPEAT + cooldown pills
+            let mode_w = ((inner_w - 4.0) / 2.0).floor().max(56.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (is_rep, lbl) in [(false, "ONCE"), (true, "REPEAT")] {
+                    let active = state.recurring_input == is_rep;
+                    let btn = egui::Button::new(
+                        RichText::new(lbl)
+                            .size(9.0)
+                            .strong()
+                            .monospace()
+                            .color(if active {
+                                theme.accent()
+                            } else {
+                                theme.muted()
+                            }),
+                    )
+                    .fill(if active { theme.sel() } else { theme.bg() })
+                    .stroke(Stroke::new(
+                        1.0,
+                        if active {
+                            theme.accent_dim()
+                        } else {
+                            theme.line_2()
+                        },
+                    ))
+                    .corner_radius(CornerRadius::same(2))
+                    .min_size(egui::vec2(mode_w, 20.0));
+                    if ui.add(btn).clicked() {
+                        state.recurring_input = is_rep;
+                    }
+                }
+            });
+
+            if state.recurring_input {
+                let cd_w = ((inner_w - 12.0) / 4.0).floor().max(28.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for secs in COOLDOWN_PRESETS_SECS {
+                        let active = state.cooldown_secs_input == secs;
+                        let lbl = format_cooldown_label(secs);
+                        let btn = egui::Button::new(
+                            RichText::new(lbl)
+                                .size(9.0)
+                                .monospace()
+                                .color(if active {
+                                    theme.accent()
+                                } else {
+                                    theme.muted()
+                                }),
+                        )
+                        .fill(if active { theme.sel() } else { theme.bg() })
+                        .stroke(Stroke::new(1.0, theme.line_2()))
+                        .corner_radius(CornerRadius::same(2))
+                        .min_size(egui::vec2(cd_w, 18.0));
+                        if ui.add(btn).clicked() {
+                            state.cooldown_secs_input = secs;
+                        }
+                    }
+                });
+            }
+
+            // Row 4: Note input
+            ui.add_sized(
+                [inner_w, 22.0],
+                TextEdit::singleline(&mut state.note_input)
+                    .hint_text("Optional note...")
+                    .font(egui::FontId::monospace(10.0)),
+            );
+
+            // Row 5: Full-width CREATE ALERT button
+            let create_btn = egui::Button::new(
+                RichText::new("CREATE ALERT")
+                    .size(10.0)
+                    .strong()
+                    .monospace()
+                    .color(theme.on_accent()),
+            )
+            .fill(theme.accent())
+            .corner_radius(CornerRadius::same(2))
+            .min_size(egui::vec2(inner_w, 26.0));
+            if ui.add(create_btn).clicked() {
+                match state
+                    .target_price_input
+                    .trim()
+                    .replace(',', "")
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                {
+                    Some(price) => {
+                        let note = (!state.note_input.trim().is_empty())
+                            .then(|| state.note_input.clone());
+                        match state.add_alert_with_meta(
+                            active_symbol,
+                            price,
+                            selected_dir,
+                            note,
+                            Utc::now().timestamp_millis(),
+                            state.recurring_input,
+                            state.cooldown_secs_input,
+                            active_price,
+                        ) {
+                            Ok(created) => {
+                                state.last_error = None;
+                                state.target_price_input.clear();
+                                state.note_input.clear();
+                                action = Some(AlertsPanelAction::Upsert(created));
+                            }
+                            Err(err) => state.last_error = Some(err),
+                        }
+                    }
+                    None => state.last_error = Some("Enter a valid positive value".to_string()),
+                }
+            }
+
+            if let Some(err) = &state.last_error {
+                ui.label(RichText::new(err).size(9.5).monospace().color(theme.down()));
+            }
+        });
+
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
         ui.label(
-            RichText::new(if selected_dir.is_pct() { "PCT" } else { "TARGET" })
-                .size(10.0)
+            RichText::new(format!("ARMED & HISTORY ({})", state.alerts.len()))
+                .size(9.5)
+                .strong()
                 .monospace()
                 .color(theme.muted()),
         );
-        let hint_str = if selected_dir.is_pct() {
-            "2.5 (%)".to_string()
-        } else {
-            active_price
-                .map(format_price)
-                .unwrap_or_else(|| "price".to_string())
-        };
-        ui.add_sized(
-            [88.0, 20.0],
-            TextEdit::singleline(&mut state.target_price_input)
-                .hint_text(hint_str)
-                .font(egui::TextStyle::Monospace),
-        );
-        if ui
-            .small_button(match selected_dir {
-                AlertDirection::Above => "ABOVE ▲",
-                AlertDirection::Below => "BELOW ▼",
-                AlertDirection::PctUp => "+PCT %",
-                AlertDirection::PctDown => "-PCT %",
-            })
-            .on_hover_text("Cycle condition: Price Above / Below / % Move Up / % Move Down")
-            .clicked()
-        {
-            state.direction = Some(selected_dir.cycle_next());
-        }
-        if ui
-            .small_button(if state.recurring_input { "REPEAT" } else { "ONCE" })
-            .on_hover_text("Toggle one-shot vs recurring alert with cooldown")
-            .clicked()
-        {
-            state.recurring_input = !state.recurring_input;
-        }
-        if state.recurring_input {
-            let cd_label = format!("CD {}", format_cooldown_label(state.cooldown_secs_input));
-            if ui
-                .small_button(cd_label)
-                .on_hover_text("Cycle recurring cooldown interval")
-                .clicked()
-            {
-                let idx = COOLDOWN_PRESETS_SECS
-                    .iter()
-                    .position(|&c| c == state.cooldown_secs_input)
-                    .map(|i| (i + 1) % COOLDOWN_PRESETS_SECS.len())
-                    .unwrap_or(0);
-                state.cooldown_secs_input = COOLDOWN_PRESETS_SECS[idx];
-            }
-        }
-        ui.add_sized(
-            [110.0, 20.0],
-            TextEdit::singleline(&mut state.note_input)
-                .hint_text("note (opt)")
-                .font(egui::TextStyle::Monospace),
-        );
-        let add_btn = egui::Button::new(
-            RichText::new("ADD ALERT")
-                .size(10.0)
-                .strong()
-                .monospace()
-                .color(theme.on_accent()),
-        )
-        .fill(theme.accent())
-        .corner_radius(CornerRadius::same(2));
-        if ui.add(add_btn).clicked() {
-            match state
-                .target_price_input
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|v| v.is_finite() && *v > 0.0)
-            {
-                Some(price) => {
-                    let note = (!state.note_input.trim().is_empty()).then(|| state.note_input.clone());
-                    match state.add_alert_with_meta(
-                        active_symbol,
-                        price,
-                        selected_dir,
-                        note,
-                        Utc::now().timestamp_millis(),
-                        state.recurring_input,
-                        state.cooldown_secs_input,
-                        active_price,
-                    ) {
-                        Ok(created) => {
-                            state.last_error = None;
-                            state.target_price_input.clear();
-                            state.note_input.clear();
-                            action = Some(AlertsPanelAction::Upsert(created));
-                        }
-                        Err(err) => state.last_error = Some(err),
-                    }
-                }
-                None => state.last_error = Some("Enter a valid positive value".to_string()),
-            }
-        }
     });
-
-    if let Some(err) = &state.last_error {
-        ui.label(RichText::new(err).size(10.0).monospace().color(theme.down()));
-    }
-
     ui.add_space(4.0);
+
+    let list_h = ui.available_height().max(120.0);
     egui::ScrollArea::vertical()
         .id_salt("alpha_alerts_scroll")
-        .max_height(140.0)
+        .max_height(list_h)
+        .auto_shrink([false, false])
         .show(ui, |ui| {
+            let list_w = ui.available_width().max(150.0);
             if state.alerts.is_empty() {
-                ui.label(
-                    RichText::new("No price alerts configured.")
-                        .size(10.5)
-                        .monospace()
-                        .color(theme.muted()),
-                );
+                Frame::NONE
+                    .fill(theme.bg())
+                    .stroke(Stroke::new(1.0, theme.line_2()))
+                    .corner_radius(CornerRadius::same(3))
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_min_width((list_w - 22.0).max(110.0));
+                        ui.label(
+                            RichText::new("No price alerts armed yet.")
+                                .size(10.5)
+                                .strong()
+                                .color(theme.text_2()),
+                        );
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new("Tip: type 'alert XAUUSD 3700 above' in the command bar.")
+                                .size(9.5)
+                                .monospace()
+                                .color(theme.muted()),
+                        );
+                    });
                 return;
             }
+
             let mut delete_id: Option<String> = None;
             let mut reset_id: Option<String> = None;
             for alert in &state.alerts {
@@ -542,7 +717,7 @@ pub fn render_alerts_panel(
                     "TRIGGERED".to_string()
                 } else if is_recurring {
                     if trig_count > 0 {
-                        format!("REPEAT ×{trig_count}")
+                        format!("REPEAT x{trig_count}")
                     } else {
                         "REPEAT".to_string()
                     }
@@ -562,18 +737,20 @@ pub fn render_alerts_panel(
                     _ => format!("{} {}", dir.short_label(), format_price(alert.target_price)),
                 };
 
-                Frame::NONE
-                    .fill(theme.bar_2())
+                let resp = Frame::NONE
+                    .fill(theme.bg())
                     .stroke(Stroke::new(1.0, theme.line_2()))
                     .corner_radius(CornerRadius::same(2))
-                    .inner_margin(Margin::symmetric(6, 3))
+                    .inner_margin(Margin::symmetric(8, 6))
                     .show(ui, |ui| {
+                        ui.set_min_width((list_w - 18.0).max(110.0));
+                        ui.spacing_mut().item_spacing.y = 3.0;
                         ui.horizontal(|ui| {
                             if ui
                                 .selectable_label(
                                     false,
                                     RichText::new(&alert.symbol)
-                                        .size(10.5)
+                                        .size(10.0)
                                         .strong()
                                         .monospace()
                                         .color(theme.accent()),
@@ -588,32 +765,69 @@ pub fn render_alerts_panel(
                                     .monospace()
                                     .color(theme.text()),
                             );
-                            if let Some(note) = &alert.note {
-                                ui.label(RichText::new(note).size(10.0).color(theme.text_2()));
-                            }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.small_button("DEL").clicked() {
-                                    delete_id = Some(alert.id.clone());
-                                }
-                                if alert.triggered
-                                    && ui
-                                        .small_button("↺")
-                                        .on_hover_text("Re-arm alert")
-                                        .clicked()
-                                {
-                                    reset_id = Some(alert.id.clone());
-                                }
                                 ui.label(
                                     RichText::new(status_tag)
-                                        .size(9.5)
+                                        .size(8.5)
                                         .strong()
                                         .monospace()
                                         .color(status_color),
                                 );
                             });
                         });
-                    });
-                ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            if let Some(note) = &alert.note {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(note).size(9.5).color(theme.text_2()),
+                                    )
+                                    .truncate(),
+                                );
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let del_btn = egui::Button::new(
+                                    RichText::new("DEL")
+                                        .size(8.5)
+                                        .monospace()
+                                        .color(theme.down()),
+                                )
+                                .fill(theme.bar_2())
+                                .stroke(Stroke::new(1.0, theme.line_2()))
+                                .corner_radius(CornerRadius::same(2))
+                                .min_size(egui::vec2(32.0, 17.0));
+                                if ui.add(del_btn).clicked() {
+                                    delete_id = Some(alert.id.clone());
+                                }
+                                if alert.triggered {
+                                    let rearm_btn = egui::Button::new(
+                                        RichText::new("REARM")
+                                            .size(8.5)
+                                            .monospace()
+                                            .color(theme.accent()),
+                                    )
+                                    .fill(theme.bar_2())
+                                    .stroke(Stroke::new(1.0, theme.line_2()))
+                                    .corner_radius(CornerRadius::same(2))
+                                    .min_size(egui::vec2(42.0, 17.0));
+                                    if ui
+                                        .add(rearm_btn)
+                                        .on_hover_text("Re-arm alert")
+                                        .clicked()
+                                    {
+                                        reset_id = Some(alert.id.clone());
+                                    }
+                                }
+                            });
+                        });
+                    })
+                    .response;
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(resp.rect.min, egui::vec2(3.0, resp.rect.height())),
+                    CornerRadius::ZERO,
+                    status_color,
+                );
+                ui.add_space(4.0);
             }
             if let Some(id) = delete_id {
                 if state.delete_alert(&id) {
@@ -729,5 +943,42 @@ mod tests {
         let second = state.evaluate_ticks(&ticks, 75_000);
         assert_eq!(second.len(), 1);
         assert_eq!(state.rule_meta.get(&pct_alert.id).map(|m| m.trigger_count), Some(2));
+    }
+
+    #[test]
+    fn alerts_panel_renders_cleanly_at_narrow_sidebar_widths() {
+        use crate::theme::ThemePreference;
+        for pref in [ThemePreference::Dark, ThemePreference::Light] {
+            let mut theme = OrcaTheme::default();
+            theme.set_preference(pref);
+            for width in [240.0_f32, 310.0_f32] {
+                let mut state = AlertsState::default();
+                let ctx = egui::Context::default();
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 640.0),
+                    )),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    egui::Panel::right("alerts_test_sidebar")
+                        .exact_size(width)
+                        .show(ui, |ui| {
+                            let _ = render_alerts_panel(
+                                ui,
+                                &theme,
+                                &mut state,
+                                "XAUUSD",
+                                Some(3674.26),
+                            );
+                        });
+                });
+                let dbg = format!("{:?}", out.shapes);
+                out.drop_without_applying_deltas();
+                assert!(dbg.contains("PRICE ALERTS"));
+                assert!(dbg.contains("CREATE ALERT"));
+            }
+        }
     }
 }

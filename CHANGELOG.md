@@ -4,6 +4,22 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.4.1] - 2026-12-21
+
+### Changed
+
+- Redesigned all 5 F2 Alpha right-sidebar panels (`WL`, `AI`, `NEWS`, `ALRT`, `DOM`) and upgraded the shared sidebar tab header to `28px` with a `2px` active bottom accent underline.
+- Extracted Watchlist and News sidebars out of `app/alpha_view.rs` into focused modules (`views/alpha/sidebar_watchlist.rs`, `views/alpha/sidebar_news.rs`).
+- Aligned the DOM ladder into a 3-column `BID | PRICE | ASK` SuperDOM with a full-width order ticket and compact `K`/`M` CVD formatting.
+- Structured the Alerts composer with segmented condition controls, quick-fill chips, trigger mode toggles, and a full-height alert list.
+- Upgraded the AI sidebar with compact bordered control pills, styled turn cards, and single `LayoutJob` inline markdown rendering.
+
+### Fixed
+
+- Fixed vertical stacking of Alpha Watchlist group pills and added real `16x16` instrument logos to rows.
+- Replaced broken Unicode glyphs (`★`, `☆`, `↺`, `↻`, `▲`, `▼`) and color-emoji news buttons (`↗`) with crisp vector stars and clean monospace actions across Alpha and F1 Monitor.
+- Fixed double-space inline code artifacts in AI chat responses and widened DOM `SL%`/`TP%` inputs so values do not clip.
+
 ## [3.4.0] - 2026-12-21
 
 ### Added

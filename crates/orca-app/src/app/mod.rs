@@ -71,6 +71,8 @@ use crate::views::alpha::{
         PiaScriptPanelAction, PiaScriptPanelState,
     },
     screener::{render_screener_panel, ScreenerFilter},
+    sidebar_news::{render_alpha_news_sidebar, SidebarNewsAction},
+    sidebar_watchlist::{render_alpha_watchlist_sidebar, SidebarWatchlistAction},
     split::{
         render_split_grid, AlphaSplitState, SplitGridMode, SplitLayoutPrefs, SplitPaneAction,
         SplitSyncField,
@@ -101,7 +103,7 @@ use crate::views::monitor::{
 };
 use crate::views::news::{
     render_news_reader_modal, render_news_view, render_social_lightbox_modal,
-    render_social_media_gallery, CachedTranslation, NewsReaderAction, NewsReaderState,
+    CachedTranslation, NewsReaderAction, NewsReaderState,
     NewsViewAction, NewsViewState, SocialLightboxAction, SocialLightboxState,
 };
 use crate::views::research::{render_research_view, ResearchAction, ResearchViewState};
@@ -112,7 +114,7 @@ use crate::views::settings::{
     AI_AGENT_CONFIG_KEY, AUDIO_CONFIG_KEY, DISCORD_RPC_KEY, NEWS_LOCALE_KEY,
 };
 use crate::views::symbol_picker::build_instruments;
-use crate::views::watchlist_groups::{WatchlistGroupsState, GROUP_ALL_ID, GROUP_FAVORITES_ID};
+use crate::views::watchlist_groups::WatchlistGroupsState;
 use egui_charts::model::Instrument;
 use egui_charts::ui::top_toolbar::components::{SymbolSearchConfig, SymbolSearchDialog};
 use egui_charts::widget::SeriesId;
@@ -270,6 +272,7 @@ pub struct OrcaApp {
     show_inspector: bool,
     inspector_state: InspectorState,
     alpha_news_show_social: bool,
+    alpha_news_symbol_only: bool,
     news_view: NewsViewState,
     news_reader: Option<NewsReaderState>,
     social_lightbox: Option<SocialLightboxState>,
@@ -540,6 +543,7 @@ impl OrcaApp {
             show_inspector: false,
             inspector_state: InspectorState::default(),
             alpha_news_show_social: false,
+            alpha_news_symbol_only: false,
             news_view: NewsViewState::default(),
             news_reader: None,
             social_lightbox: None,
