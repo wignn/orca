@@ -4,6 +4,12 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.4.2] - 2026-12-21
+
+### Changed
+
+- Refactor code structure for improved readability and maintainability (`e15e45e`)
+
 ## [3.4.1] - 2026-12-21
 
 ### Changed
