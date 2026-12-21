@@ -4,6 +4,12 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.4.3] - 2026-12-21
+
+### Changed
+
+- **live_tv:** validate dynamic preset list and unique IDs (`3cfdf41`)
+
 ## [3.4.2] - 2026-12-21
 
 ### Changed
