@@ -33,9 +33,39 @@ pub const LIVE_TV_PRESETS: &[LiveTvPreset] = &[
         url: "https://dwamdstream102.akamaized.net/hls/live/2015525/dwstream102/index.m3u8",
     },
     LiveTvPreset {
-        id: "france24",
-        name: "FRANCE 24",
-        url: "https://live.france24.com/hls/live/2037218-b/F24_EN_HI_HLS/master_5000.m3u8",
+        id: "bloomberg",
+        name: "BLOOMBERG US",
+        url: "https://www.bloomberg.com/media-manifest/streams/us.m3u8",
+    },
+    LiveTvPreset {
+        id: "bloomberg_eu",
+        name: "BLOOMBERG EUROPE",
+        url: "https://www.bloomberg.com/media-manifest/streams/eu.m3u8",
+    },
+    LiveTvPreset {
+        id: "bloomberg_phoenix",
+        name: "BLOOMBERG PHOENIX",
+        url: "https://www.bloomberg.com/media-manifest/streams/phoenix-us.m3u8",
+    },
+    LiveTvPreset {
+        id: "cnbc",
+        name: "CNBC",
+        url: "https://amg01079-nbcuuk-amg01079c2-samsung-gb-1258.playouts.now.amagi.tv/playlist.m3u8",
+    },
+    LiveTvPreset {
+        id: "yahoo_finance",
+        name: "YAHOO FINANCE",
+        url: "https://d1ewctnvcwvvvu.cloudfront.net/playlist.m3u8",
+    },
+    LiveTvPreset {
+        id: "cnn",
+        name: "CNN",
+        url: "https://turnerlive.warnermediacdn.com/hls/live/586495/cnngo/cnn_slate/VIDEO_0_3564000.m3u8",
+    },
+    LiveTvPreset {
+        id: "bbc",
+        name: "BBC NEWS",
+        url: "https://vs-hls-push-ww-live.akamaized.net/x=4/i=urn:bbc:pips:service:bbc_news_channel_hd/t=3840/v=pv10/b=1604032/main.m3u8",
     },
     LiveTvPreset {
         id: "aljazeera",
@@ -43,9 +73,39 @@ pub const LIVE_TV_PRESETS: &[LiveTvPreset] = &[
         url: "https://live-hls-web-aje.getaj.net/AJE/index.m3u8",
     },
     LiveTvPreset {
+        id: "france24",
+        name: "FRANCE 24",
+        url: "https://live.france24.com/hls/live/2037218/F24_EN_HI_HLS/master_5000.m3u8",
+    },
+    LiveTvPreset {
+        id: "abc",
+        name: "ABC NEWS LIVE",
+        url: "https://content.uplynk.com/channel/3324f2467c414329b3b0cc5cd987b6be.m3u8",
+    },
+    LiveTvPreset {
+        id: "cbs",
+        name: "CBS NEWS",
+        url: "https://cbsnews.akamaized.net/hls/live/2020607/cbsnlineup_8/master.m3u8",
+    },
+    LiveTvPreset {
+        id: "nbc",
+        name: "NBC NEWS NOW",
+        url: "https://d1si3n1st4nkgb.cloudfront.net/10502/88896001/hls/master.m3u8",
+    },
+    LiveTvPreset {
         id: "nhk",
         name: "NHK WORLD",
         url: "https://nhkwlive-ojp.akamaized.net/hls/live/2003459/nhkwlive-ojp-en/index.m3u8",
+    },
+    LiveTvPreset {
+        id: "trt",
+        name: "TRT WORLD",
+        url: "https://tv-trtworld.medya.trt.com.tr/master.m3u8",
+    },
+    LiveTvPreset {
+        id: "cna",
+        name: "CHANNEL NEWS ASIA",
+        url: "https://d2e1asnsl7br7b.cloudfront.net/7782e205e72f43aeb4a48ec97f66ebbe/index.m3u8",
     },
 ];
 
