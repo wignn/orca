@@ -232,10 +232,7 @@ pub fn classify_stream_url(raw: &str) -> Result<StreamUrlKind, String> {
     }
 
     let path_and_more = &rest[auth_end..];
-    let path_only = path_and_more
-        .split(['?', '#'])
-        .next()
-        .unwrap_or("");
+    let path_only = path_and_more.split(['?', '#']).next().unwrap_or("");
     if path_only.ends_with(".m3u8") {
         return Ok(StreamUrlKind::DirectHls(normalized));
     }
@@ -705,7 +702,10 @@ impl LiveTvPlayer {
     }
 
     pub fn missing_media_tools(&self) -> (bool, bool) {
-        (self.binaries.ffmpeg.is_none(), self.binaries.ytdlp.is_none())
+        (
+            self.binaries.ffmpeg.is_none(),
+            self.binaries.ytdlp.is_none(),
+        )
     }
 
     pub fn apply_runtime_paths(
@@ -839,7 +839,8 @@ impl LiveTvPlayer {
         if !self.spawn_enabled {
             if self.binaries.ffmpeg.is_none() {
                 *lock_or_recover(&self.status) = LiveTvStatus::Unavailable(
-                    "ffmpeg binary not found (install ffmpeg or bundle next to executable)".to_string(),
+                    "ffmpeg binary not found (install ffmpeg or bundle next to executable)"
+                        .to_string(),
                 );
                 (self.repaint)();
                 return;
@@ -1177,7 +1178,8 @@ impl LiveTvPlayer {
         }
 
         if let Some(frame) = lock_or_recover(&self.latest_frame).take() {
-            let image = ColorImage::from_rgba_unmultiplied([frame.width, frame.height], &frame.rgba);
+            let image =
+                ColorImage::from_rgba_unmultiplied([frame.width, frame.height], &frame.rgba);
             match &mut self.texture {
                 Some(tex) => tex.set(image, TextureOptions::LINEAR),
                 None => {
@@ -1193,9 +1195,7 @@ impl LiveTvPlayer {
         let current_status = lock_or_recover(&self.status).clone();
         let is_playing = matches!(
             current_status,
-            LiveTvStatus::Playing
-                | LiveTvStatus::Resolving
-                | LiveTvStatus::Provisioning { .. }
+            LiveTvStatus::Playing | LiveTvStatus::Resolving | LiveTvStatus::Provisioning { .. }
         );
 
         let mut select_preset: Option<&'static str> = None;
@@ -1356,23 +1356,20 @@ impl LiveTvPlayer {
                 }
             });
 
-        let url_btn = egui::Button::new(
-            RichText::new("+URL")
-                .size(9.0)
-                .strong()
-                .monospace()
-                .color(if self.show_custom_input {
+        let url_btn =
+            egui::Button::new(RichText::new("+URL").size(9.0).strong().monospace().color(
+                if self.show_custom_input {
                     theme.on_accent()
                 } else {
                     theme.text_2()
-                }),
-        )
-        .fill(if self.show_custom_input {
-            theme.accent()
-        } else {
-            theme.bar()
-        })
-        .corner_radius(CornerRadius::same(2));
+                },
+            ))
+            .fill(if self.show_custom_input {
+                theme.accent()
+            } else {
+                theme.bar()
+            })
+            .corner_radius(CornerRadius::same(2));
         if hdr_ui.add(url_btn).clicked() {
             self.show_custom_input = !self.show_custom_input;
         }
@@ -1506,25 +1503,21 @@ impl LiveTvPlayer {
                             });
                         ui.add_space(6.0);
                         let (msg, msg_col) = match &current_status {
-                            LiveTvStatus::Idle => (
-                                "On-demand broadcast · idle to save CPU/RAM",
-                                theme.muted(),
-                            ),
-                            LiveTvStatus::Resolving => (
-                                "Connecting HLS broadcast stream…",
-                                theme.accent(),
-                            ),
+                            LiveTvStatus::Idle => {
+                                ("On-demand broadcast · idle to save CPU/RAM", theme.muted())
+                            }
+                            LiveTvStatus::Resolving => {
+                                ("Connecting HLS broadcast stream…", theme.accent())
+                            }
                             LiveTvStatus::Provisioning { detail, .. } => {
                                 (detail.as_str(), theme.accent())
                             }
-                            LiveTvStatus::Playing => (
-                                "Buffering initial video frames…",
-                                theme.accent(),
-                            ),
-                            LiveTvStatus::PausedHidden => (
-                                "Muted LiveTV paused while Monitor is hidden",
-                                theme.muted(),
-                            ),
+                            LiveTvStatus::Playing => {
+                                ("Buffering initial video frames…", theme.accent())
+                            }
+                            LiveTvStatus::PausedHidden => {
+                                ("Muted LiveTV paused while Monitor is hidden", theme.muted())
+                            }
                             LiveTvStatus::Unavailable(e) => (e.as_str(), theme.warn()),
                             LiveTvStatus::Error(e) => (e.as_str(), theme.down()),
                         };
@@ -1681,8 +1674,20 @@ mod tests {
 
     #[test]
     fn all_builtin_presets_use_direct_https_hls_m3u8_urls() {
-        assert_eq!(LIVE_TV_PRESETS.len(), 4);
+        assert!(!LIVE_TV_PRESETS.is_empty());
+        let mut seen_ids = std::collections::HashSet::new();
         for preset in LIVE_TV_PRESETS {
+            assert!(!preset.id.trim().is_empty(), "preset id must not be empty");
+            assert!(
+                !preset.name.trim().is_empty(),
+                "preset {} name must not be empty",
+                preset.id
+            );
+            assert!(
+                seen_ids.insert(preset.id),
+                "duplicate preset id: {}",
+                preset.id
+            );
             assert!(
                 preset.url.starts_with("https://"),
                 "preset {} must use https://",
