@@ -261,199 +261,203 @@ pub fn render_alpha_watchlist_sidebar(
     );
 
     let q = filter_query.trim().to_ascii_lowercase();
-    let filtered_rows = groups.filter_rows(rows);
+    let visible_rows: Vec<&WatchlistRow> = groups
+        .filter_rows(rows)
+        .into_iter()
+        .filter(|row| {
+            q.is_empty()
+                || row.symbol.to_ascii_lowercase().contains(&q)
+                || row.name.to_ascii_lowercase().contains(&q)
+        })
+        .collect();
     let mut focus_sym: Option<String> = None;
     let mut fav_toggle_sym: Option<String> = None;
 
-    egui::ScrollArea::vertical()
-        .id_salt("alpha_sidebar_wl")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let row_w = ui.available_width().max(180.0);
-            if filtered_rows.is_empty() {
-                ui.add_space(12.0);
-                ui.label(
-                    RichText::new("No symbols in this watchlist group.")
-                        .size(10.5)
-                        .color(theme.muted()),
-                );
-                return;
-            }
-            for row in filtered_rows {
-                if !q.is_empty()
-                    && !row.symbol.to_ascii_lowercase().contains(&q)
-                    && !row.name.to_ascii_lowercase().contains(&q)
-                {
-                    continue;
-                }
-                let active = row.symbol.eq_ignore_ascii_case(active_symbol);
-                let is_fav = groups.is_favorite(&row.symbol);
-                let tick = ticks.get(&row.symbol).or_else(|| {
-                    ticks
-                        .iter()
-                        .find(|(k, _)| k.eq_ignore_ascii_case(&row.symbol))
-                        .map(|(_, v)| v)
-                });
-                let last_price = tick
-                    .map(|t| t.p)
-                    .filter(|p| p.is_finite() && *p > 0.0)
-                    .unwrap_or(row.last);
-                let pct = tick
-                    .and_then(|t| t.chg24)
-                    .filter(|v| v.is_finite())
-                    .or_else(|| row.pct_24h.filter(|v| v.is_finite()));
-                let (base, badge) = split_symbol_label(&row.symbol);
-
-                let row_h = 30.0_f32;
-                let (row_rect, row_resp) =
-                    ui.allocate_exact_size(vec2(row_w, row_h), Sense::click());
-
-                // Separate star click zone on left
-                let star_rect = Rect::from_min_size(
-                    Pos2::new(row_rect.left() + 4.0, row_rect.top()),
-                    vec2(18.0, row_h),
-                );
-                let star_resp = ui.interact(
-                    star_rect,
-                    ui.scope_id().with(("wl_star", &row.symbol)),
-                    Sense::click(),
-                );
-                let row_bg = if active {
-                    theme.sel()
-                } else if row_resp.hovered() || star_resp.hovered() {
-                    theme.bar_2()
-                } else {
-                    Color32::TRANSPARENT
-                };
-                let p = ui.painter();
-                p.rect_filled(row_rect, CornerRadius::ZERO, row_bg);
-                if active {
-                    p.rect_filled(
-                        Rect::from_min_size(row_rect.min, vec2(3.0, row_h)),
-                        CornerRadius::ZERO,
-                        theme.accent(),
-                    );
-                }
-                p.line_segment(
-                    [row_rect.left_bottom(), row_rect.right_bottom()],
-                    Stroke::new(1.0, theme.line_2()),
-                );
-
-                // Vector star
-                paint_vector_star(
-                    p,
-                    star_rect.center(),
-                    4.6,
-                    is_fav,
-                    if is_fav {
-                        theme.warn()
-                    } else if star_resp.hovered() {
-                        theme.text_2()
-                    } else {
-                        theme.muted()
-                    },
-                );
-
-                // Real 16x16 instrument logo without egui::Image's spinning loader fallback
-                let logo_rect = Rect::from_center_size(
-                    Pos2::new(star_rect.right() + 9.0, row_rect.center().y),
-                    vec2(16.0, 16.0),
-                );
-                let uri = symbol_logo_uri(&row.symbol);
-                match ui.ctx().try_load_texture(
-                    &uri,
-                    egui::TextureOptions::LINEAR,
-                    egui::SizeHint::default(),
-                ) {
-                    Ok(egui::load::TexturePoll::Ready { texture }) => {
-                        egui::Image::from_texture(texture)
-                            .fit_to_exact_size(vec2(16.0, 16.0))
-                            .corner_radius(CornerRadius::same(8))
-                            .paint_at(ui, logo_rect);
-                    }
-                    _ => {
-                        let (bg, initials) = fallback_logo_badge(&row.symbol);
-                        p.circle_filled(logo_rect.center(), 8.0, bg);
-                        p.text(
-                            logo_rect.center(),
-                            Align2::CENTER_CENTER,
-                            initials,
-                            FontId::monospace(7.5),
-                            Color32::WHITE,
-                        );
-                    }
-                }
-
-                // Right-aligned price and % change
-                let r_pct_right = row_rect.right() - 8.0;
-                let r_last_right = r_pct_right - pct_w - col_gap;
-                let pct_col = match pct {
-                    Some(v) if v > 0.0 => theme.up(),
-                    Some(v) if v < 0.0 => theme.down(),
-                    _ => theme.muted(),
-                };
-                let pct_txt = match pct {
-                    Some(v) => format!("{v:+.2}%"),
-                    None => "-".to_string(),
-                };
-                p.text(
-                    Pos2::new(r_pct_right, row_rect.center().y),
-                    Align2::RIGHT_CENTER,
-                    pct_txt,
-                    FontId::monospace(10.0),
-                    pct_col,
-                );
-                p.text(
-                    Pos2::new(r_last_right, row_rect.center().y),
-                    Align2::RIGHT_CENTER,
-                    format_price(last_price),
-                    FontId::monospace(10.0),
-                    if active { theme.text() } else { theme.text_2() },
-                );
-
-                // Truncated symbol label (+ subtle badge if space allows)
-                let sym_left = logo_rect.right() + 6.0;
-                let sym_right = (r_last_right - last_w - 4.0).max(sym_left + 20.0);
-                let sym_rect = Rect::from_min_max(
-                    Pos2::new(sym_left, row_rect.top()),
-                    Pos2::new(sym_right, row_rect.bottom()),
-                );
-                let mut sym_ui = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(sym_rect)
-                        .layout(Layout::left_to_right(Align::Center)),
-                );
-                sym_ui.set_clip_rect(sym_rect.intersect(ui.clip_rect()));
-                sym_ui.spacing_mut().item_spacing.x = 3.0;
-                sym_ui.add(
-                    egui::Label::new(
-                        RichText::new(base)
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical()
+            .id_salt("alpha_sidebar_wl")
+            .auto_shrink([false, false])
+            .show_rows(ui, 30.0, visible_rows.len(), |ui, row_range| {
+                let row_w = ui.available_width().max(180.0);
+                if visible_rows.is_empty() {
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new("No symbols in this watchlist group.")
                             .size(10.5)
-                            .strong()
-                            .monospace()
-                            .color(if active { theme.accent() } else { theme.text() }),
-                    )
-                    .truncate(),
-                );
-                if let Some(tag) = badge {
-                    if sym_rect.width() >= 76.0 {
-                        sym_ui.label(
-                            RichText::new(tag)
-                                .size(8.0)
-                                .monospace()
-                                .color(theme.muted()),
+                            .color(theme.muted()),
+                    );
+                    return;
+                }
+                for row in &visible_rows[row_range] {
+                    let active = row.symbol.eq_ignore_ascii_case(active_symbol);
+                    let is_fav = groups.is_favorite(&row.symbol);
+                    let tick = ticks.get(&row.symbol).or_else(|| {
+                        ticks
+                            .iter()
+                            .find(|(k, _)| k.eq_ignore_ascii_case(&row.symbol))
+                            .map(|(_, v)| v)
+                    });
+                    let last_price = tick
+                        .map(|t| t.p)
+                        .filter(|p| p.is_finite() && *p > 0.0)
+                        .unwrap_or(row.last);
+                    let pct = tick
+                        .and_then(|t| t.chg24)
+                        .filter(|v| v.is_finite())
+                        .or_else(|| row.pct_24h.filter(|v| v.is_finite()));
+                    let (base, badge) = split_symbol_label(&row.symbol);
+
+                    let row_h = 30.0_f32;
+                    let (row_rect, row_resp) =
+                        ui.allocate_exact_size(vec2(row_w, row_h), Sense::click());
+
+                    // Separate star click zone on left
+                    let star_rect = Rect::from_min_size(
+                        Pos2::new(row_rect.left() + 4.0, row_rect.top()),
+                        vec2(18.0, row_h),
+                    );
+                    let star_resp = ui.interact(
+                        star_rect,
+                        ui.scope_id().with(("wl_star", &row.symbol)),
+                        Sense::click(),
+                    );
+                    let row_bg = if active {
+                        theme.sel()
+                    } else if row_resp.hovered() || star_resp.hovered() {
+                        theme.bar_2()
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    let p = ui.painter();
+                    p.rect_filled(row_rect, CornerRadius::ZERO, row_bg);
+                    if active {
+                        p.rect_filled(
+                            Rect::from_min_size(row_rect.min, vec2(3.0, row_h)),
+                            CornerRadius::ZERO,
+                            theme.accent(),
                         );
                     }
-                }
+                    p.line_segment(
+                        [row_rect.left_bottom(), row_rect.right_bottom()],
+                        Stroke::new(1.0, theme.line_2()),
+                    );
 
-                if star_resp.on_hover_text("Toggle favorite").clicked() {
-                    fav_toggle_sym = Some(row.symbol.clone());
-                } else if row_resp.clicked() {
-                    focus_sym = Some(row.symbol.clone());
+                    // Vector star
+                    paint_vector_star(
+                        p,
+                        star_rect.center(),
+                        4.6,
+                        is_fav,
+                        if is_fav {
+                            theme.warn()
+                        } else if star_resp.hovered() {
+                            theme.text_2()
+                        } else {
+                            theme.muted()
+                        },
+                    );
+
+                    // Real 16x16 instrument logo without egui::Image's spinning loader fallback
+                    let logo_rect = Rect::from_center_size(
+                        Pos2::new(star_rect.right() + 9.0, row_rect.center().y),
+                        vec2(16.0, 16.0),
+                    );
+                    let uri = symbol_logo_uri(&row.symbol);
+                    match ui.ctx().try_load_texture(
+                        &uri,
+                        egui::TextureOptions::LINEAR,
+                        egui::SizeHint::default(),
+                    ) {
+                        Ok(egui::load::TexturePoll::Ready { texture }) => {
+                            egui::Image::from_texture(texture)
+                                .fit_to_exact_size(vec2(16.0, 16.0))
+                                .corner_radius(CornerRadius::same(8))
+                                .paint_at(ui, logo_rect);
+                        }
+                        _ => {
+                            let (bg, initials) = fallback_logo_badge(&row.symbol);
+                            p.circle_filled(logo_rect.center(), 8.0, bg);
+                            p.text(
+                                logo_rect.center(),
+                                Align2::CENTER_CENTER,
+                                initials,
+                                FontId::monospace(7.5),
+                                Color32::WHITE,
+                            );
+                        }
+                    }
+
+                    // Right-aligned price and % change
+                    let r_pct_right = row_rect.right() - 8.0;
+                    let r_last_right = r_pct_right - pct_w - col_gap;
+                    let pct_col = match pct {
+                        Some(v) if v > 0.0 => theme.up(),
+                        Some(v) if v < 0.0 => theme.down(),
+                        _ => theme.muted(),
+                    };
+                    let pct_txt = match pct {
+                        Some(v) => format!("{v:+.2}%"),
+                        None => "-".to_string(),
+                    };
+                    p.text(
+                        Pos2::new(r_pct_right, row_rect.center().y),
+                        Align2::RIGHT_CENTER,
+                        pct_txt,
+                        FontId::monospace(10.0),
+                        pct_col,
+                    );
+                    p.text(
+                        Pos2::new(r_last_right, row_rect.center().y),
+                        Align2::RIGHT_CENTER,
+                        format_price(last_price),
+                        FontId::monospace(10.0),
+                        if active { theme.text() } else { theme.text_2() },
+                    );
+
+                    // Truncated symbol label (+ subtle badge if space allows)
+                    let sym_left = logo_rect.right() + 6.0;
+                    let sym_right = (r_last_right - last_w - 4.0).max(sym_left + 20.0);
+                    let sym_rect = Rect::from_min_max(
+                        Pos2::new(sym_left, row_rect.top()),
+                        Pos2::new(sym_right, row_rect.bottom()),
+                    );
+                    let mut sym_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(sym_rect)
+                            .layout(Layout::left_to_right(Align::Center)),
+                    );
+                    sym_ui.set_clip_rect(sym_rect.intersect(ui.clip_rect()));
+                    sym_ui.spacing_mut().item_spacing.x = 3.0;
+                    sym_ui.add(
+                        egui::Label::new(
+                            RichText::new(base)
+                                .size(10.5)
+                                .strong()
+                                .monospace()
+                                .color(if active { theme.accent() } else { theme.text() }),
+                        )
+                        .truncate(),
+                    );
+                    if let Some(tag) = badge {
+                        if sym_rect.width() >= 76.0 {
+                            sym_ui.label(
+                                RichText::new(tag)
+                                    .size(8.0)
+                                    .monospace()
+                                    .color(theme.muted()),
+                            );
+                        }
+                    }
+
+                    if star_resp.on_hover_text("Toggle favorite").clicked() {
+                        fav_toggle_sym = Some(row.symbol.clone());
+                    } else if row_resp.clicked() {
+                        focus_sym = Some(row.symbol.clone());
+                    }
                 }
-            }
-        });
+            });
+    });
 
     if let Some(sym) = fav_toggle_sym {
         groups.toggle_favorite(&sym);

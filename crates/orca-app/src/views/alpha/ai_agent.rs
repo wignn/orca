@@ -2,8 +2,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{atomic::AtomicBool, Arc};
 use std::time::Instant;
 
-use egui::{vec2, Align, Button, CornerRadius, Frame, Key, Layout, Margin, RichText, Sense, Stroke, TextEdit};
-use orca_core::ai_agent::{compute_technical_analysis, AgentChatMessage, AiAgentConfig, BarSnapshot};
+use egui::{
+    vec2, Align, Button, CornerRadius, Frame, Key, Layout, Margin, RichText, Sense, Stroke,
+    TextEdit,
+};
+use orca_core::ai_agent::{
+    compute_technical_analysis, AgentChatMessage, AiAgentConfig, BarSnapshot,
+};
 use serde_json::Value;
 
 use crate::theme::OrcaTheme;
@@ -226,8 +231,8 @@ pub fn evaluate_sentinel_confluence(
     }
 
     // Pillar 4: VWAP alignment + healthy volatility
-    let vwap_aligned = (direction == "BULLISH" && price >= vwap)
-        || (direction == "BEARISH" && price <= vwap);
+    let vwap_aligned =
+        (direction == "BULLISH" && price >= vwap) || (direction == "BEARISH" && price <= vwap);
     if vwap_aligned && atr14.is_finite() && atr14 > 0.0 {
         score = score.saturating_add(25);
     } else if atr14.is_finite() && atr14 > 0.0 {
@@ -289,21 +294,23 @@ fn pill_btn<'a>(theme: &OrcaTheme, label: &'a str, active: bool) -> Button<'a> {
     } else {
         theme.text_2()
     };
-    let bg = if active {
-        theme.sel()
-    } else {
-        theme.bar_2()
-    };
+    let bg = if active { theme.sel() } else { theme.bar_2() };
     let border = if active {
         theme.accent_dim()
     } else {
         theme.line_2()
     };
-    Button::new(RichText::new(label).size(9.5).monospace().strong().color(fg))
-        .fill(bg)
-        .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(2))
-        .min_size(vec2(26.0, 20.0))
+    Button::new(
+        RichText::new(label)
+            .size(9.5)
+            .monospace()
+            .strong()
+            .color(fg),
+    )
+    .fill(bg)
+    .stroke(Stroke::new(1.0, border))
+    .corner_radius(CornerRadius::same(2))
+    .min_size(vec2(26.0, 20.0))
 }
 
 fn is_all_caps_heading(trimmed: &str) -> bool {
@@ -396,12 +403,15 @@ fn render_formatted_line(ui: &mut egui::Ui, theme: &OrcaTheme, line: &str) {
     if is_section_heading {
         let title = trimmed.trim_start_matches('#').trim();
         ui.add_space(4.0);
-        ui.label(
-            RichText::new(title)
-                .size(10.0)
-                .strong()
-                .monospace()
-                .color(theme.accent()),
+        ui.add(
+            egui::Label::new(
+                RichText::new(title)
+                    .size(10.0)
+                    .strong()
+                    .monospace()
+                    .color(theme.accent()),
+            )
+            .wrap(),
         );
         return;
     }
@@ -414,12 +424,7 @@ fn render_formatted_line(ui: &mut egui::Ui, theme: &OrcaTheme, line: &str) {
         let avail = ui.available_width().max(60.0);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(
-                RichText::new("•")
-                    .size(11.0)
-                    .strong()
-                    .color(theme.accent()),
-            );
+            ui.label(RichText::new("•").size(11.0).strong().color(theme.accent()));
             let job = build_inline_layout_job(theme, rest, (avail - 14.0).max(40.0));
             ui.add(egui::Label::new(job));
         });
@@ -442,9 +447,11 @@ pub fn render_ai_agent_panel(
 ) -> Option<AiAgentPanelAction> {
     let mut action = None;
     let tf_display = format_tf_display(active_tf);
+    let panel_w = ui.available_width().max(120.0);
+    ui.set_max_width(panel_w);
 
     // Compact top controls (2 crisp pill rows)
-    let row_w = ui.available_width().max(120.0);
+    let row_w = panel_w;
     let clear_reserve = if state.messages.is_empty() { 0.0 } else { 52.0 };
     let model_max_chars = (((row_w - clear_reserve - 28.0).max(48.0)) / 6.2).floor() as usize;
     ui.horizontal(|ui| {
@@ -463,27 +470,29 @@ pub fn render_ai_agent_panel(
             full_model.to_string()
         };
         let dot_col = if has_key { theme.up() } else { theme.warn() };
-        let model_resp = Frame::NONE
-            .fill(theme.bar_2())
-            .stroke(Stroke::new(1.0, theme.line()))
-            .corner_radius(CornerRadius::same(2))
-            .inner_margin(Margin::symmetric(6, 3))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    let (dot_r, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
-                    ui.painter().circle_filled(dot_r.center(), 3.0, dot_col);
-                    ui.label(
-                        RichText::new(model_lbl)
-                            .size(9.5)
-                            .monospace()
-                            .color(if has_key { theme.text_2() } else { theme.warn() }),
-                    );
-                });
-            })
-            .response
-            .interact(Sense::click())
-            .on_hover_text(format!("{full_model} - Click to open F8 Settings"));
+        let model_resp =
+            Frame::NONE
+                .fill(theme.bar_2())
+                .stroke(Stroke::new(1.0, theme.line()))
+                .corner_radius(CornerRadius::same(2))
+                .inner_margin(Margin::symmetric(6, 3))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        let (dot_r, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
+                        ui.painter().circle_filled(dot_r.center(), 3.0, dot_col);
+                        ui.label(RichText::new(model_lbl).size(9.5).monospace().color(
+                            if has_key {
+                                theme.text_2()
+                            } else {
+                                theme.warn()
+                            },
+                        ));
+                    });
+                })
+                .response
+                .interact(Sense::click())
+                .on_hover_text(format!("{full_model} - Click to open F8 Settings"));
         if model_resp.clicked() {
             action = Some(AiAgentPanelAction::OpenSettings);
         }
@@ -551,10 +560,13 @@ pub fn render_ai_agent_panel(
                             theme.text_2()
                         };
                         ui.label(
-                            RichText::new(format!("#{} {} {}", pane.slot, pane.symbol, pane.timeframe))
-                                .size(9.0)
-                                .monospace()
-                                .color(col),
+                            RichText::new(format!(
+                                "#{} {} {}",
+                                pane.slot, pane.symbol, pane.timeframe
+                            ))
+                            .size(9.0)
+                            .monospace()
+                            .color(col),
                         );
                     }
                 });
@@ -589,7 +601,8 @@ pub fn render_ai_agent_panel(
                 .corner_radius(CornerRadius::same(2))
                 .inner_margin(Margin::symmetric(6, 4))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(5.0, 2.0);
                         ui.label(
                             RichText::new(format!("RISK {}", risk.verdict.label()))
                                 .size(9.5)
@@ -607,10 +620,13 @@ pub fn render_ai_agent_panel(
                             .color(theme.text_2()),
                         );
                     });
-                    ui.label(
-                        RichText::new(&risk.rationale)
-                            .size(9.5)
-                            .color(theme.muted()),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&risk.rationale)
+                                .size(9.5)
+                                .color(theme.muted()),
+                        )
+                        .wrap(),
                     );
                 });
         }
@@ -647,13 +663,16 @@ pub fn render_ai_agent_panel(
                     });
                 });
                 if state.sentinel_alerts.is_empty() {
-                    ui.label(
-                        RichText::new(format!(
-                            "Monitoring {active_symbol} ({tf_display}) >= {}/100 confluence...",
-                            state.sentinel_config.min_score
-                        ))
-                        .size(9.5)
-                        .color(theme.muted()),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "Monitoring {active_symbol} ({tf_display}) >= {}/100 confluence...",
+                                state.sentinel_config.min_score
+                            ))
+                            .size(9.5)
+                            .color(theme.muted()),
+                        )
+                        .wrap(),
                     );
                 } else {
                     for alert in state.sentinel_alerts.iter().take(3) {
@@ -662,11 +681,14 @@ pub fn render_ai_agent_panel(
                         } else {
                             theme.down()
                         };
-                        ui.label(
-                            RichText::new(format!("[{}] {}", alert.score, alert.summary))
-                                .size(9.5)
-                                .monospace()
-                                .color(acol),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("[{}] {}", alert.score, alert.summary))
+                                    .size(9.5)
+                                    .monospace()
+                                    .color(acol),
+                            )
+                            .wrap(),
                         );
                     }
                 }
@@ -679,15 +701,18 @@ pub fn render_ai_agent_panel(
     ui.painter().rect_filled(sep_rect, 0.0, theme.line_2());
     ui.add_space(4.0);
 
-    let scroll_h = (ui.available_height() - 36.0).max(80.0);
+    let scroll_h = (ui.available_height() - 36.0).max(40.0);
     egui::ScrollArea::vertical()
         .id_salt("alpha_ai_sidebar_scroll")
+        .max_width(panel_w)
         .max_height(scroll_h)
         .stick_to_bottom(true)
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let inner_w = ui.available_width().max(100.0);
+            ui.set_max_width(inner_w);
             ui.spacing_mut().item_spacing.y = 6.0;
-            let card_w = (ui.available_width() - 4.0).max(120.0);
+            let card_w = (inner_w - 4.0).max(100.0);
 
             if state.messages.is_empty() && !state.is_busy {
                 ui.add_space(4.0);
@@ -717,8 +742,15 @@ pub fn render_ai_agent_panel(
                         .corner_radius(CornerRadius::same(3))
                         .inner_margin(Margin::symmetric(8, 6))
                         .show(ui, |ui| {
-                            ui.set_min_width((card_w - 18.0).max(80.0));
-                            ui.label(RichText::new(lbl).size(10.5).color(theme.text_2()));
+                            let content_w = (card_w - 22.0).max(80.0);
+                            ui.set_width(content_w);
+                            ui.set_max_width(content_w);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(lbl).size(10.5).color(theme.text_2()),
+                                )
+                                .wrap(),
+                            );
                         })
                         .response
                         .interact(Sense::click());
@@ -770,10 +802,12 @@ pub fn render_ai_agent_panel(
                     .corner_radius(CornerRadius::same(3))
                     .inner_margin(Margin::symmetric(pad_x as i8, pad_y as i8))
                     .show(ui, |ui| {
-                        ui.set_min_width((card_w - pad_x * 2.0 - 2.0).max(80.0));
+                        let content_w = (inner_w - pad_x * 2.0 - 6.0).max(80.0);
+                        ui.set_width(content_w);
+                        ui.set_max_width(content_w);
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 5.0;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(5.0, 2.0);
                             let (role_lbl, role_col) = if is_user {
                                 ("YOU", theme.muted())
                             } else {
@@ -827,17 +861,20 @@ pub fn render_ai_agent_panel(
                                 } else {
                                     ("OK", theme.up())
                                 };
-                                ui.horizontal(|ui| {
+                                ui.horizontal_top(|ui| {
                                     ui.add_space(4.0);
                                     ui.label(RichText::new(st).size(9.0).monospace().color(col));
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} ({}ms)",
-                                            call.name, call.duration_ms
-                                        ))
-                                        .size(9.5)
-                                        .monospace()
-                                        .color(theme.text_2()),
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!(
+                                                "{} ({}ms)",
+                                                call.name, call.duration_ms
+                                            ))
+                                            .size(9.5)
+                                            .monospace()
+                                            .color(theme.text_2()),
+                                        )
+                                        .wrap(),
                                     );
                                 });
                             }
@@ -847,11 +884,14 @@ pub fn render_ai_agent_panel(
                         if let Some(thought) = &msg.thought {
                             if state.expanded_traces.contains(&thought_key) {
                                 ui.add_space(2.0);
-                                ui.label(
-                                    RichText::new(thought)
-                                        .size(9.5)
-                                        .monospace()
-                                        .color(theme.muted()),
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(thought)
+                                            .size(9.5)
+                                            .monospace()
+                                            .color(theme.muted()),
+                                    )
+                                    .wrap(),
                                 );
                             }
                         }
@@ -876,16 +916,19 @@ pub fn render_ai_agent_panel(
             }
 
             if state.is_busy {
-                ui.label(
-                    RichText::new(
-                        state
-                            .status_line
-                            .as_deref()
-                            .unwrap_or("Evaluating market structure..."),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            state
+                                .status_line
+                                .as_deref()
+                                .unwrap_or("Evaluating market structure..."),
+                        )
+                        .size(10.5)
+                        .monospace()
+                        .color(theme.accent()),
                     )
-                    .size(10.5)
-                    .monospace()
-                    .color(theme.accent()),
+                    .wrap(),
                 );
             }
         });
@@ -895,9 +938,12 @@ pub fn render_ai_agent_panel(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let btn_w = 54.0_f32;
-        let input_w = (ui.available_width() - btn_w - 4.0).max(90.0);
+        let input_w = (panel_w - btn_w - 6.0).max(60.0);
         let hint = if visible_charts.len() > 1 {
-            format!("Ask about {} visible charts ({layout_label})...", visible_charts.len())
+            format!(
+                "Ask about {} visible charts ({layout_label})...",
+                visible_charts.len()
+            )
         } else {
             format!("Ask about {active_symbol} ({tf_display})...")
         };
@@ -1112,14 +1158,7 @@ mod tests {
                     .inner_margin(Margin::symmetric(8, 6))
                     .show(ui, |ui| {
                         let _ = render_ai_agent_panel(
-                            ui,
-                            &theme,
-                            &mut state,
-                            &cfg,
-                            "XAUUSD",
-                            "15",
-                            "2x2",
-                            &summaries,
+                            ui, &theme, &mut state, &cfg, "XAUUSD", "15", "2x2", &summaries,
                         );
                     });
             });
@@ -1129,5 +1168,107 @@ mod tests {
             assert!(shapes_dbg.contains("#4 SOLUSDT_PERP 5"));
             assert!(shapes_dbg.contains("Analyze all 4 visible charts"));
         }
+    }
+
+    #[test]
+    fn right_sidebar_stays_clamped_with_long_unbroken_ai_text() {
+        let theme = OrcaTheme::default();
+        let cfg = AiAgentConfig {
+            model: "cx/gpt-long-model-name-check".to_string(),
+            api_key: "sk-test".to_string(),
+            ..AiAgentConfig::default()
+        };
+        let long_blob = "X".repeat(1000);
+        let mut expanded_traces = HashSet::new();
+        expanded_traces.insert("thought_m1".to_string());
+        let mut state = AiAgentPanelState {
+            is_busy: true,
+            status_line: Some(long_blob.clone()),
+            expanded_traces,
+            messages: vec![AgentChatMessage {
+                id: "m1".to_string(),
+                role: "assistant".to_string(),
+                content: long_blob.clone(),
+                calls: Vec::new(),
+                thought: Some(long_blob),
+                timestamp_ms: 1_700_000_000_000,
+            }],
+            ..AiAgentPanelState::default()
+        };
+
+        let ctx = egui::Context::default();
+        let screen_w = 1280.0_f32;
+        let mut sidebar_rect = egui::Rect::NOTHING;
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(screen_w, 720.0),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                egui::Panel::right("alpha_tools_rail")
+                    .exact_size(36.0)
+                    .show(ui, |_ui| {});
+                let max_sidebar = (ui.available_width() - 260.0).clamp(240.0, 480.0);
+                sidebar_rect = egui::Panel::right("alpha_right_sidebar")
+                    .resizable(true)
+                    .default_size(310.0)
+                    .size_range(240.0..=max_sidebar)
+                    .show_separator_line(true)
+                    .frame(Frame::NONE.fill(theme.panel()))
+                    .show(ui, |ui| {
+                        let panel_rect = ui.max_rect();
+                        let hdr_h = 28.0;
+                        let (hdr_rect, _) = ui.allocate_exact_size(
+                            vec2(panel_rect.width().max(1.0), hdr_h),
+                            Sense::hover(),
+                        );
+                        let body_rect = egui::Rect::from_min_max(
+                            egui::Pos2::new(panel_rect.left(), hdr_rect.bottom()),
+                            panel_rect.max,
+                        );
+                        ui.allocate_rect(body_rect, Sense::hover());
+                        let mut body_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("alpha_sidebar_body_test")
+                                .max_rect(body_rect)
+                                .layout(Layout::top_down(Align::Min)),
+                        );
+                        body_ui.set_clip_rect(body_rect.intersect(ui.clip_rect()));
+                        body_ui.set_max_width(body_rect.width().max(1.0));
+                        Frame::NONE
+                            .inner_margin(Margin::symmetric(8, 6))
+                            .show(&mut body_ui, |ui| {
+                                let inner_w = ui.available_width().max(1.0);
+                                ui.set_max_width(inner_w);
+                                let _ = render_ai_agent_panel(
+                                    ui,
+                                    &theme,
+                                    &mut state,
+                                    &cfg,
+                                    "BTCUSDT_PERP",
+                                    "5",
+                                    "1x1",
+                                    &[],
+                                );
+                            });
+                    })
+                    .response
+                    .rect;
+            });
+            out.drop_without_applying_deltas();
+        }
+        assert!(
+            (240.0..=480.0).contains(&sidebar_rect.width()),
+            "expected sidebar width in 240..=480, got {}",
+            sidebar_rect.width()
+        );
+        assert!(
+            sidebar_rect.right() <= screen_w - 30.0,
+            "sidebar right edge shifted past tools rail: {} (screen_w={screen_w})",
+            sidebar_rect.right()
+        );
     }
 }

@@ -9,11 +9,17 @@ impl OrcaApp {
             .insert(self.active_symbol.clone())
         {
             let stored = self.core.db().load_egui_drawings_json(&self.active_symbol);
-            if let Err(err) = stored.and_then(|json| {
-                json.map(|json| self.chart_panel.import_drawings_json(&json))
+            match stored.and_then(|json| {
+                json.map(|json| self.chart_panel.import_drawings_json_and_heal(&json))
                     .transpose()
             }) {
-                self.set_cmd_hint(format!("Could not restore drawings: {err}"));
+                Ok(Some((_, healed))) if healed > 0 => {
+                    let _ = self.persist_alpha_drawings();
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    self.set_cmd_hint(format!("Could not restore drawings: {err}"));
+                }
             }
         }
         self.sync_alpha_chart_overlays();
@@ -122,10 +128,11 @@ impl OrcaApp {
                 ));
             });
         if let Some(tab) = self.alpha_sidebar {
+            let max_sidebar = (ui.available_width() - 260.0).clamp(240.0, 480.0);
             Panel::right("alpha_right_sidebar")
                 .resizable(true)
                 .default_size(310.0)
-                .size_range(240.0..=480.0)
+                .size_range(240.0..=max_sidebar)
                 .show_separator_line(true)
                 .frame(Frame::NONE.fill(theme.panel()))
                 .show(ui, |ui| self.render_alpha_right_sidebar(ui, tab));
@@ -436,8 +443,9 @@ impl OrcaApp {
 
     pub(super) fn render_alpha_right_sidebar(&mut self, ui: &mut egui::Ui, tab: SidebarTab) {
         let theme = self.theme.clone();
+        let panel_rect = ui.max_rect();
         let hdr_h = 28.0;
-        let hdr_w = ui.available_width().max(1.0);
+        let hdr_w = panel_rect.width().max(1.0);
         let (hdr_rect, _) = ui.allocate_exact_size(egui::vec2(hdr_w, hdr_h), egui::Sense::hover());
         ui.painter()
             .rect_filled(hdr_rect, CornerRadius::ZERO, theme.bar_2());
@@ -525,9 +533,26 @@ impl OrcaApp {
             self.alpha_sidebar = None;
         }
 
+        let body_rect = egui::Rect::from_min_max(
+            egui::Pos2::new(panel_rect.left(), hdr_rect.bottom()),
+            panel_rect.max,
+        );
+        ui.allocate_rect(body_rect, egui::Sense::hover());
+        let mut body_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("alpha_sidebar_body", tab as u8))
+                .max_rect(body_rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        body_ui.set_clip_rect(body_rect.intersect(ui.clip_rect()));
+        body_ui.set_max_width(body_rect.width().max(1.0));
+
         Frame::NONE
             .inner_margin(Margin::symmetric(8, 6))
-            .show(ui, |ui| match tab {
+            .show(&mut body_ui, |ui| {
+                let inner_w = ui.available_width().max(1.0);
+                ui.set_max_width(inner_w);
+                match tab {
                 SidebarTab::AiAgent => {
                     if self.alpha_ai.committee_mode && self.alpha_ai.latest_risk.is_none() {
                         self.refresh_committee_risk();
@@ -722,6 +747,7 @@ impl OrcaApp {
                         self.handle_dom_panel_action(&dom_ctx, action);
                     }
                 }
+            }
             });
     }
 

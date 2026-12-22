@@ -4,6 +4,14 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.4.5] - 2026-12-22
+
+### Fixed
+
+- Isolated F2 Alpha right-sidebar body inside `ui.new_child` with strict width clamping and added text wrapping across AI chat cards, reasoning traces, and status lines so long AI replies no longer cause `Panel::right` to collapse off-screen.
+- Switched F1 Monitor read-only drawing protection from per-drawing `d.locked` mutation to chart-level non-persisted `dm.set_locked`, auto-healed previously persisted locked `orca_ai` and bulk-locked SQLite drawings on load, and made `Clear overlays` always remove `orca_ai` drawings.
+- Virtualized the F2 Alpha Watchlist sidebar with `ScrollArea::show_rows`, canonicalized `_PERP`/`_SPOT`/base cache keys inside `OrcaSymbolLogoLoader`, and increased `MAX_SYNC_LOCAL_PER_PASS` (`24`) and `LOADER_MAX_CACHE` (`640`) to stop icon cache thrashing and reload flicker.
+
 ## [3.4.4] - 2026-12-21
 
 ### Added

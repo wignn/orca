@@ -14,8 +14,8 @@ pub const MAX_LOGO_CACHE: usize = 160;
 pub const MAX_CONCURRENT_LOGO_FETCHES: usize = 8;
 pub const SYMBOL_LOGO_URI_PREFIX: &str = "orca-logo://";
 const MAX_LOCAL_LOGO_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_SYNC_LOCAL_PER_PASS: usize = 10;
-const LOADER_MAX_CACHE: usize = 320;
+const MAX_SYNC_LOCAL_PER_PASS: usize = 24;
+const LOADER_MAX_CACHE: usize = 640;
 const LOADER_MAX_CONCURRENT: usize = 12;
 
 pub type LogoFetchOutcome = (String, Result<egui::ColorImage, String>);
@@ -37,6 +37,11 @@ const KNOWN_CRYPTO_TICKERS: &[&str] = &[
 
 pub fn normalize_logo_key(symbol: &str) -> String {
     symbol.trim().to_ascii_uppercase()
+}
+
+fn canonical_loader_key(raw: &str) -> String {
+    let norm = normalize_logo_key(raw);
+    strip_market_suffix(&norm).to_string()
 }
 
 fn strip_market_suffix(sym: &str) -> &str {
@@ -920,7 +925,7 @@ impl egui::load::TextureLoader for OrcaSymbolLogoLoader {
         let Some(raw) = uri.strip_prefix(SYMBOL_LOGO_URI_PREFIX) else {
             return Err(egui::load::LoadError::NotSupported);
         };
-        let key = normalize_logo_key(raw);
+        let key = canonical_loader_key(raw);
         if key.is_empty() {
             return Err(egui::load::LoadError::Loading("empty symbol".into()));
         }
@@ -991,7 +996,7 @@ impl egui::load::TextureLoader for OrcaSymbolLogoLoader {
 
     fn forget(&self, uri: &str) {
         if let Some(raw) = uri.strip_prefix(SYMBOL_LOGO_URI_PREFIX) {
-            let key = normalize_logo_key(raw);
+            let key = canonical_loader_key(raw);
             if let Ok(mut cache) = self.cache.lock() {
                 cache.entries.remove(&key);
             }
@@ -1236,5 +1241,39 @@ mod tests {
             .expect("dark logo decodes");
         let dark_corner_bg = dark_decoded[(16, 4)];
         assert_eq!(dark_corner_bg, Color32::WHITE);
+    }
+
+    #[test]
+    fn orca_symbol_logo_loader_shares_cache_entry_across_perp_spot_and_base() {
+        use egui::load::{TextureLoader, TexturePoll};
+
+        let ctx = egui::Context::default();
+        let loader = OrcaSymbolLogoLoader::new(
+            std::env::temp_dir().join("orca-logo-loader-canon-test"),
+            None,
+            None,
+            Arc::new(AtomicBool::new(true)),
+        );
+
+        let load_id = |sym: &str| match loader
+            .load(
+                &ctx,
+                &symbol_logo_uri(sym),
+                egui::TextureOptions::LINEAR,
+                egui::SizeHint::default(),
+            )
+            .expect("bundled BTC logo loads")
+        {
+            TexturePoll::Ready { texture } => texture.id,
+            TexturePoll::Pending { .. } => panic!("expected immediate bundled texture"),
+        };
+
+        let perp_id = load_id("BTCUSDT_PERP");
+        let spot_id = load_id("BTCUSDT_SPOT");
+        let base_id = load_id("BTCUSDT");
+
+        assert_eq!(perp_id, spot_id);
+        assert_eq!(spot_id, base_id);
+        assert_eq!(loader.cache.lock().unwrap().entries.len(), 1);
     }
 }

@@ -3,28 +3,30 @@
 mod alpha;
 mod candles;
 pub mod datafeed;
-mod indicators;
-#[cfg(test)]
-mod tests;
 #[allow(dead_code)] // Wired into AlphaWorkspaceState in Step 6.
 pub mod footprint;
+mod indicators;
 pub mod orderflow;
 #[allow(dead_code)] // Wired into AlphaWorkspaceState in Step 6.
 pub mod replay;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use chrono::{DateTime, TimeDelta, Utc};
+pub(crate) use self::candles::{
+    json_value_timestamp, parse_candle_row, sample_bars_for_symbol, THREE_MIN_SECS, TWO_HOUR_SECS,
+};
 pub use self::candles::{parse_timeframe, to_egui_charts_theme};
-pub(crate) use self::candles::{json_value_timestamp, parse_candle_row, sample_bars_for_symbol, THREE_MIN_SECS, TWO_HOUR_SECS};
 pub use self::indicators::apply_stored_indicators_to_chart;
 #[cfg(test)]
 pub use self::indicators::extract_stored_indicators;
 #[cfg(test)]
 use self::indicators::{build_ema_indicator, has_ema_period};
 use self::indicators::{is_ema_period, stored_indicators};
+use chrono::{DateTime, TimeDelta, Utc};
 
 use egui_charts::{
     config::{ChartConfig, DrawingToolType, NavigationButtons},
@@ -32,7 +34,8 @@ use egui_charts::{
     drawings::Drawing,
     model::{Bar, BarClock, ChartType, LineStyle, Marker, PriceLine, Timeframe},
     scales::PriceScaleMode,
-    studies::{CustomIndicator, Indicator, IndicatorFactory, Volume},    widget::{ChartEvent, ImageExportOptions, SeriesId, StudyEventKind},
+    studies::{CustomIndicator, Indicator, IndicatorFactory, Volume},
+    widget::{ChartEvent, ImageExportOptions, SeriesId, StudyEventKind},
     Chart, ChartBuilder,
 };
 use orca_core::{db::StoredIndicator, market_ipc::MarketTick};
@@ -96,7 +99,7 @@ pub struct OrcaChartPanel {
     using_sample_data: bool,
     feed_paused: bool,
     monitor_readonly: bool,
-    pre_readonly_unlocked_ids: Vec<usize>,
+    alpha_drawings_locked: bool,
     alpha_workspace: bool,
     alpha_preset: bool,
     alpha_studies: Vec<(SeriesId, String)>,
@@ -185,7 +188,7 @@ impl OrcaChartPanel {
             using_sample_data: false,
             feed_paused: false,
             monitor_readonly: true,
-            pre_readonly_unlocked_ids: Vec::new(),
+            alpha_drawings_locked: false,
             alpha_workspace: false,
             alpha_preset: true,
             alpha_studies: Vec::new(),
@@ -218,7 +221,7 @@ impl OrcaChartPanel {
             using_sample_data: false,
             feed_paused: false,
             monitor_readonly: true,
-            pre_readonly_unlocked_ids: Vec::new(),
+            alpha_drawings_locked: false,
             alpha_workspace: false,
             alpha_preset: true,
             alpha_studies: Vec::new(),
@@ -242,33 +245,19 @@ impl OrcaChartPanel {
         self.apply_view_mode(readonly);
         if prev != readonly {
             if readonly {
-                let unlocked: Vec<usize> = self
-                    .chart
-                    .drawings()
-                    .drawings
-                    .iter()
-                    .filter(|d| !d.locked)
-                    .map(|d| d.id)
-                    .collect();
-                self.pre_readonly_unlocked_ids = unlocked;
+                self.alpha_drawings_locked = self.chart.drawings().is_locked();
                 let dm = self.chart.drawings_mut();
+                dm.set_locked(true);
                 dm.set_active_tool(None);
                 dm.set_eraser_mode(false);
                 dm.deselect();
-                for d in &mut dm.drawings {
-                    d.locked = true;
-                }
             } else {
-                let to_restore = std::mem::take(&mut self.pre_readonly_unlocked_ids);
                 let dm = self.chart.drawings_mut();
-                for d in &mut dm.drawings {
-                    if to_restore.contains(&d.id) {
-                        d.locked = false;
-                    }
-                }
+                dm.set_locked(self.alpha_drawings_locked);
             }
         } else if readonly {
             let dm = self.chart.drawings_mut();
+            dm.set_locked(true);
             dm.set_active_tool(None);
             dm.set_eraser_mode(false);
             dm.deselect();
@@ -614,7 +603,9 @@ impl OrcaChartPanel {
             right_offset,
             show_volume,
             volume_height_fraction,
-            price_scale_mode: Some(Self::price_scale_mode_name(self.price_scale_mode()).to_string()),
+            price_scale_mode: Some(
+                Self::price_scale_mode_name(self.price_scale_mode()).to_string(),
+            ),
         }
     }
 
@@ -717,8 +708,11 @@ impl OrcaChartPanel {
     }
 
     pub fn toggle_drawings_lock(&mut self) {
-        let drawings = self.chart.drawings_mut();
-        drawings.set_locked(!drawings.is_locked());
+        let next = !self.chart.drawings().is_locked();
+        self.chart.drawings_mut().set_locked(next);
+        if !self.monitor_readonly {
+            self.alpha_drawings_locked = next;
+        }
     }
 
     pub fn toggle_drawings_hidden(&mut self) {
@@ -797,7 +791,12 @@ impl OrcaChartPanel {
 
     /// Synchronizes non-volume studies from F2's persisted `indicators` rows for the active symbol.
     pub fn sync_indicators_from_stored(&mut self, stored: &[StoredIndicator]) {
-        apply_stored_indicators_to_chart(&mut self.chart, stored, &self.theme, self.alpha_workspace);
+        apply_stored_indicators_to_chart(
+            &mut self.chart,
+            stored,
+            &self.theme,
+            self.alpha_workspace,
+        );
         self.refresh_alpha_studies();
     }
 
@@ -1022,12 +1021,10 @@ impl OrcaChartPanel {
         let mut flags = ChartMutationFlags::default();
         if self.monitor_readonly {
             let dm = self.chart.drawings_mut();
+            dm.set_locked(true);
             dm.set_active_tool(None);
             dm.set_eraser_mode(false);
             dm.deselect();
-            for d in &mut dm.drawings {
-                d.locked = true;
-            }
         }
         let size = egui::vec2(
             ui.available_width().max(1.0),
@@ -1295,14 +1292,13 @@ impl OrcaChartPanel {
     }
 
     pub fn clear_ai_drawings(&mut self) -> usize {
-        let ids: Vec<usize> = self
-            .chart
-            .drawings()
-            .drawings
-            .iter()
-            .filter(|d| !d.locked && d.group.as_deref() == Some(AI_DRAWING_GROUP))
-            .map(|d| d.id)
-            .collect();
+        let mut ids = Vec::new();
+        for d in &mut self.chart.drawings_mut().drawings {
+            if d.group.as_deref() == Some(AI_DRAWING_GROUP) {
+                d.locked = false;
+                ids.push(d.id);
+            }
+        }
         let count = ids.len();
         if !ids.is_empty() {
             self.chart.drawings_mut().delete_drawings(&ids);
@@ -1358,12 +1354,40 @@ impl OrcaChartPanel {
         storage.to_json().map_err(|e| format!("{e:?}"))
     }
 
-    pub fn import_drawings_json(&mut self, json: &str) -> Result<usize, String> {
+    pub fn unlock_legacy_corrupted_drawings(&mut self) -> usize {
+        let dm = self.chart.drawings_mut();
+        let all_locked = !dm.drawings.is_empty() && dm.drawings.iter().all(|d| d.locked);
+        let mut healed = 0usize;
+        for d in &mut dm.drawings {
+            let is_ai = d.group.as_deref() == Some(AI_DRAWING_GROUP);
+            if is_ai {
+                let changed = d.locked || !d.user_edit_enabled || !d.selectable;
+                d.locked = false;
+                d.user_edit_enabled = true;
+                d.selectable = true;
+                if changed {
+                    healed += 1;
+                }
+            } else if all_locked && d.locked {
+                d.locked = false;
+                healed += 1;
+            }
+        }
+        healed
+    }
+
+    pub fn import_drawings_json_and_heal(&mut self, json: &str) -> Result<(usize, usize), String> {
         let skipped = self
             .chart
             .load_drawings(json)
             .map_err(|e| format!("{e:?}"))?;
-        Ok(skipped.len())
+        let healed = self.unlock_legacy_corrupted_drawings();
+        Ok((skipped.len(), healed))
+    }
+
+    pub fn import_drawings_json(&mut self, json: &str) -> Result<usize, String> {
+        let (skipped, _) = self.import_drawings_json_and_heal(json)?;
+        Ok(skipped)
     }
 
     pub fn set_markers(&mut self, markers: Vec<Marker>) {
@@ -1432,4 +1456,3 @@ impl OrcaChartPanel {
         Ok(path)
     }
 }
-
