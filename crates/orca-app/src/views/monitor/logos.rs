@@ -31,8 +31,8 @@ const FIAT_CURRENCIES: &[&str] = &[
 ];
 
 const KNOWN_CRYPTO_TICKERS: &[&str] = &[
-    "BTC", "ETH", "SOL", "XRP", "DOGE", "ADA", "BNB", "AVAX", "DOT", "LINK", "NEAR", "SUI",
-    "APT", "PEPE", "TAO", "ARB", "MATIC", "SHIB", "TRX", "UNI", "LTC",
+    "BTC", "ETH", "SOL", "XRP", "DOGE", "ADA", "BNB", "AVAX", "DOT", "LINK", "NEAR", "SUI", "APT",
+    "PEPE", "TAO", "ARB", "MATIC", "SHIB", "TRX", "UNI", "LTC",
 ];
 
 pub fn normalize_logo_key(symbol: &str) -> String {
@@ -70,9 +70,7 @@ fn alias_target(sym: &str) -> Option<&'static str> {
 }
 
 fn is_forex_pair(sym: &str) -> bool {
-    sym.len() == 6
-        && FIAT_CURRENCIES.contains(&&sym[..3])
-        && FIAT_CURRENCIES.contains(&&sym[3..6])
+    sym.len() == 6 && FIAT_CURRENCIES.contains(&&sym[..3]) && FIAT_CURRENCIES.contains(&&sym[3..6])
 }
 
 /// Resolves `(coin_lower, clean_sym_upper)` for local/CDN logo lookup.
@@ -173,7 +171,12 @@ fn candidate_icon_dirs(app_data_dir: Option<&Path>) -> Vec<PathBuf> {
         dirs.push(data_dir.join("symbol-icons"));
     }
     if let Ok(cwd) = std::env::current_dir() {
-        dirs.push(cwd.join("crates").join("orca-app").join("assets").join("symbol-icons"));
+        dirs.push(
+            cwd.join("crates")
+                .join("orca-app")
+                .join("assets")
+                .join("symbol-icons"),
+        );
     }
     dirs.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/symbol-icons"));
     dirs
@@ -332,8 +335,40 @@ pub fn decode_circular_logo(bytes: &[u8], size: u32) -> Result<egui::ColorImage,
     let (rw, rh) = resized.dimensions();
     let src_rgba = resized.to_rgba8();
 
+    let mut transparent_px = 0_usize;
+    let mut opaque_weight = 0.0_f32;
+    let mut weighted_lum = 0.0_f32;
+    for y in 0..rh {
+        for x in 0..rw {
+            let px = src_rgba.get_pixel(x, y);
+            if px[3] < 64 {
+                transparent_px += 1;
+            }
+            if px[3] >= 38 {
+                let a = px[3] as f32 / 255.0;
+                let lum = 0.2126 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[2] as f32;
+                opaque_weight += a;
+                weighted_lum += lum * a;
+            }
+        }
+    }
+    let is_light_on_transparent = (transparent_px as f32 / (rw * rh).max(1) as f32) > 0.05
+        && opaque_weight > 0.0
+        && (weighted_lum / opaque_weight) > 205.0;
+    let (bg_r, bg_g, bg_b) = if is_light_on_transparent {
+        (24_u8, 28_u8, 36_u8)
+    } else {
+        (255_u8, 255_u8, 255_u8)
+    };
+
     let s = size as usize;
-    let mut out = vec![255_u8; s * s * 4];
+    let mut out = vec![0_u8; s * s * 4];
+    for pixel in out.chunks_exact_mut(4) {
+        pixel[0] = bg_r;
+        pixel[1] = bg_g;
+        pixel[2] = bg_b;
+        pixel[3] = 255;
+    }
     let ox = (size.saturating_sub(rw)) / 2;
     let oy = (size.saturating_sub(rh)) / 2;
 
@@ -345,9 +380,9 @@ pub fn decode_circular_logo(bytes: &[u8], size: u32) -> Result<egui::ColorImage,
             let dx = (ox + x) as usize;
             let dy = (oy + y) as usize;
             let idx = (dy * s + dx) * 4;
-            out[idx] = (px[0] as f32 * a + 255.0 * inv).round().clamp(0.0, 255.0) as u8;
-            out[idx + 1] = (px[1] as f32 * a + 255.0 * inv).round().clamp(0.0, 255.0) as u8;
-            out[idx + 2] = (px[2] as f32 * a + 255.0 * inv).round().clamp(0.0, 255.0) as u8;
+            out[idx] = (px[0] as f32 * a + bg_r as f32 * inv).round().clamp(0.0, 255.0) as u8;
+            out[idx + 1] = (px[1] as f32 * a + bg_g as f32 * inv).round().clamp(0.0, 255.0) as u8;
+            out[idx + 2] = (px[2] as f32 * a + bg_b as f32 * inv).round().clamp(0.0, 255.0) as u8;
             out[idx + 3] = 255;
         }
     }
@@ -399,8 +434,20 @@ pub fn fallback_logo_badge(symbol: &str) -> (Color32, String) {
         Color32::from_rgb(0xea, 0x58, 0x0c)
     } else if matches!(
         s.as_str(),
-        "SPX" | "NDX" | "DJI" | "DAX" | "DXY" | "VIX" | "RUT" | "SSEC" | "N225" | "HSI"
-            | "DE30" | "FTSE" | "KOSPI" | "IHSG"
+        "SPX"
+            | "NDX"
+            | "DJI"
+            | "DAX"
+            | "DXY"
+            | "VIX"
+            | "RUT"
+            | "SSEC"
+            | "N225"
+            | "HSI"
+            | "DE30"
+            | "FTSE"
+            | "KOSPI"
+            | "IHSG"
     ) || s.starts_with("FH_")
         || s.contains("500")
         || s.contains("100")
@@ -422,7 +469,10 @@ pub fn fallback_logo_badge(symbol: &str) -> (Color32, String) {
         ];
         let mut hash = 0_i32;
         for byte in s.bytes() {
-            hash = hash.wrapping_shl(5).wrapping_sub(hash).wrapping_add(byte as i32);
+            hash = hash
+                .wrapping_shl(5)
+                .wrapping_sub(hash)
+                .wrapping_add(byte as i32);
         }
         let idx = hash.unsigned_abs() as usize % HUES.len();
         HUES[idx]
@@ -523,7 +573,10 @@ impl SymbolLogoCache {
         }
     }
 
-    pub fn request_missing<'a>(&mut self, symbols: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    pub fn request_missing<'a>(
+        &mut self,
+        symbols: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<String> {
         let mut to_fetch = Vec::new();
         let mut seen = HashSet::new();
         let mut in_flight = self.in_flight_count();
@@ -568,7 +621,13 @@ impl SymbolLogoCache {
                 }
                 Err(_) => LogoEntry::Failed,
             };
-            self.entries.insert(key, LogoSlot { entry, last_used: seq });
+            self.entries.insert(
+                key,
+                LogoSlot {
+                    entry,
+                    last_used: seq,
+                },
+            );
             self.evict_if_needed();
         }
     }
@@ -576,7 +635,9 @@ impl SymbolLogoCache {
     #[cfg(test)]
     pub(crate) fn is_in_flight(&self, symbol: &str) -> bool {
         matches!(
-            self.entries.get(&normalize_logo_key(symbol)).map(|s| &s.entry),
+            self.entries
+                .get(&normalize_logo_key(symbol))
+                .map(|s| &s.entry),
             Some(LogoEntry::InFlight)
         )
     }
@@ -584,7 +645,9 @@ impl SymbolLogoCache {
     #[cfg(test)]
     pub(crate) fn is_failed(&self, symbol: &str) -> bool {
         matches!(
-            self.entries.get(&normalize_logo_key(symbol)).map(|s| &s.entry),
+            self.entries
+                .get(&normalize_logo_key(symbol))
+                .map(|s| &s.entry),
             Some(LogoEntry::Failed)
         )
     }
@@ -649,7 +712,13 @@ impl LoaderCache {
 
     fn insert_entry(&mut self, key: String, entry: LoaderEntry) {
         let seq = self.bump_seq();
-        self.entries.insert(key, LoaderSlot { entry, last_used: seq });
+        self.entries.insert(
+            key,
+            LoaderSlot {
+                entry,
+                last_used: seq,
+            },
+        );
         self.evict_if_needed();
     }
 }
@@ -702,7 +771,9 @@ impl OrcaSymbolLogoLoader {
         let offline = self.offline_preview.load(Ordering::Relaxed);
         let should_queue = {
             let Ok(mut cache) = self.cache.lock() else {
-                return Err(egui::load::LoadError::Loading("logo cache unavailable".into()));
+                return Err(egui::load::LoadError::Loading(
+                    "logo cache unavailable".into(),
+                ));
             };
             if let Some(slot) = cache.entries.get_mut(&key) {
                 return match &slot.entry {
@@ -856,7 +927,9 @@ impl egui::load::TextureLoader for OrcaSymbolLogoLoader {
 
         let try_sync_local = {
             let Ok(mut cache) = self.cache.lock() else {
-                return Err(egui::load::LoadError::Loading("logo cache unavailable".into()));
+                return Err(egui::load::LoadError::Loading(
+                    "logo cache unavailable".into(),
+                ));
             };
             if let Some(slot) = cache.entries.get(&key) {
                 match &slot.entry {
@@ -1010,7 +1083,10 @@ mod tests {
     fn decode_circular_logo_creates_white_circle_with_transparent_corners() {
         let png = encode_test_png(32, 32, Rgba([20, 120, 220, 255]));
         let img = decode_circular_logo(&png, LOGO_DECODE_SIZE).expect("logo decode");
-        assert_eq!(img.size, [LOGO_DECODE_SIZE as usize, LOGO_DECODE_SIZE as usize]);
+        assert_eq!(
+            img.size,
+            [LOGO_DECODE_SIZE as usize, LOGO_DECODE_SIZE as usize]
+        );
 
         // Top-left corner (0, 0) must be fully transparent outside the circle.
         assert_eq!(img.pixels[0].a(), 0);
@@ -1055,7 +1131,8 @@ mod tests {
         let tx = cache.sender();
         let img = egui::ColorImage::new([4, 4], vec![Color32::WHITE; 16]);
         tx.send(("NVDA".to_string(), Ok(img))).unwrap();
-        tx.send(("AAPL".to_string(), Err("404".to_string()))).unwrap();
+        tx.send(("AAPL".to_string(), Err("404".to_string())))
+            .unwrap();
 
         cache.poll_uploads(&ctx);
         assert!(cache.texture_for("NVDA").is_some());
@@ -1132,5 +1209,32 @@ mod tests {
             TexturePoll::Pending { .. } => panic!("expected cached texture"),
         }
         assert!(loader.byte_size() > 0);
+    }
+
+    #[test]
+    fn decode_circular_logo_uses_dark_backdrop_for_light_transparent_png() {
+        fn encode_png(rgb: [u8; 3]) -> Vec<u8> {
+            let mut img = image::RgbaImage::new(32, 32);
+            for y in 8..24 {
+                for x in 8..24 {
+                    img.put_pixel(x, y, image::Rgba([rgb[0], rgb[1], rgb[2], 255]));
+                }
+            }
+            let mut buf = Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut buf, image::ImageFormat::Png)
+                .expect("png encodes");
+            buf.into_inner()
+        }
+
+        let light_decoded = decode_circular_logo(&encode_png([250, 250, 250]), 32)
+            .expect("light logo decodes");
+        let corner_bg = light_decoded[(16, 4)];
+        assert_eq!(corner_bg, Color32::from_rgb(24, 28, 36));
+
+        let dark_decoded = decode_circular_logo(&encode_png([20, 20, 20]), 32)
+            .expect("dark logo decodes");
+        let dark_corner_bg = dark_decoded[(16, 4)];
+        assert_eq!(dark_corner_bg, Color32::WHITE);
     }
 }

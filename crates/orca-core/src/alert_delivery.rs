@@ -172,9 +172,10 @@ pub fn validate_telegram_config(token: &str, chat_id: &str) -> Result<(String, S
     if clean_chat.is_empty() {
         return Err("Telegram chat ID cannot be empty.".into());
     }
-    if clean_token.chars().any(|c| {
-        c.is_whitespace() || c.is_control() || matches!(c, '/' | '?' | '#' | '@' | '\\')
-    }) {
+    if clean_token
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '?' | '#' | '@' | '\\'))
+    {
         return Err("Telegram bot token contains invalid URL characters.".into());
     }
     let Some((bot_id, secret)) = clean_token.split_once(':') else {
@@ -233,79 +234,12 @@ pub fn build_windows_toast_script(title: &str, body: &str) -> String {
 
 /// Synthesizes a gentle two-tone 16-bit mono 22,050 Hz PCM WAV alert chime in memory.
 pub fn synthesize_chime_wav(volume: f32) -> Vec<u8> {
-    const SAMPLE_RATE: u32 = 22_050;
-    const NUM_CHANNELS: u16 = 1;
-    const BITS_PER_SAMPLE: u16 = 16;
-    const NOTE_SAMPLES: usize = 2_646; // ~120ms per note -> ~240ms total
-    let total_samples = NOTE_SAMPLES * 2;
-    let data_bytes = (total_samples * 2) as u32;
-    let gain = volume.clamp(0.0, 1.0);
-
-    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
-    wav.extend_from_slice(b"WAVE");
-    wav.extend_from_slice(b"fmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    wav.extend_from_slice(&NUM_CHANNELS.to_le_bytes());
-    wav.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
-    let byte_rate = SAMPLE_RATE * u32::from(NUM_CHANNELS) * u32::from(BITS_PER_SAMPLE) / 8;
-    wav.extend_from_slice(&byte_rate.to_le_bytes());
-    let block_align = NUM_CHANNELS * BITS_PER_SAMPLE / 8;
-    wav.extend_from_slice(&block_align.to_le_bytes());
-    wav.extend_from_slice(&BITS_PER_SAMPLE.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_bytes.to_le_bytes());
-
-    for idx in 0..total_samples {
-        let (freq, local_idx) = if idx < NOTE_SAMPLES {
-            (880.0_f32, idx)
-        } else {
-            (1318.5_f32, idx - NOTE_SAMPLES)
-        };
-        let t_note = local_idx as f32 / SAMPLE_RATE as f32;
-        let phase = 2.0 * std::f32::consts::PI * freq * t_note;
-        let attack = (local_idx as f32 / 140.0).min(1.0);
-        let decay = (-t_note * 14.0).exp();
-        let tail = ((NOTE_SAMPLES - 1 - local_idx) as f32 / 180.0).clamp(0.0, 1.0);
-        let amp = attack * decay * tail * gain * 0.42;
-        let sample = (phase.sin() * amp * f32::from(i16::MAX))
-            .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
-        wav.extend_from_slice(&sample.to_le_bytes());
-    }
-
-    wav
+    crate::audio::synthesize_sound_wav(crate::audio::SynthSound::AlertChime, volume)
 }
 
 /// Plays the alert chime without blocking the UI thread (no-op in tests and non-Windows hosts).
 pub fn play_alert_chime(volume: f32) {
-    if cfg!(test) || volume <= 0.0 || !volume.is_finite() {
-        return;
-    }
-
-    #[cfg(all(target_os = "windows", not(test)))]
-    {
-        let wav = synthesize_chime_wav(volume);
-        let _ = std::thread::Builder::new()
-            .name("orca-alert-chime".to_string())
-            .spawn(move || {
-                #[link(name = "winmm")]
-                extern "system" {
-                    fn PlaySoundA(
-                        psz_sound: *const u8,
-                        hmod: *mut std::ffi::c_void,
-                        fdw_sound: u32,
-                    ) -> i32;
-                }
-                const SND_NODEFAULT: u32 = 0x0002;
-                const SND_MEMORY: u32 = 0x0004;
-                // SAFETY: `wav` stays alive on this thread for the synchronous `PlaySoundA` call.
-                unsafe {
-                    PlaySoundA(wav.as_ptr(), std::ptr::null_mut(), SND_MEMORY | SND_NODEFAULT);
-                }
-            });
-    }
+    crate::audio::play_sound(crate::audio::SynthSound::AlertChime, volume);
 }
 
 /// Sends a native OS desktop toast notification asynchronously (no-op in tests).
@@ -402,7 +336,10 @@ pub async fn deliver_alert(
     report
 }
 
-async fn send_discord_alert(raw_url: &str, payload: &AlertNotificationPayload) -> Result<(), String> {
+async fn send_discord_alert(
+    raw_url: &str,
+    payload: &AlertNotificationPayload,
+) -> Result<(), String> {
     let url = validate_discord_webhook_url(raw_url)?;
     if cfg!(test) {
         return Err("Network dispatch disabled in unit tests.".into());
@@ -413,7 +350,12 @@ async fn send_discord_alert(raw_url: &str, payload: &AlertNotificationPayload) -
         serde_json::json!({ "name": "Condition", "value": format!("{} {}", payload.direction_label, payload.target_desc), "inline": true }),
         serde_json::json!({ "name": "Triggered Price", "value": format!("{:.4}", payload.triggered_price), "inline": true }),
     ];
-    if let Some(note) = payload.note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(note) = payload
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         fields.push(serde_json::json!({ "name": "Note", "value": note, "inline": false }));
     }
     let body = serde_json::json!({
@@ -457,7 +399,12 @@ async fn send_telegram_alert(
             payload.symbol, payload.direction_label, payload.target_desc, payload.triggered_price
         ),
     ];
-    if let Some(note) = payload.note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(note) = payload
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         lines.push(format!("Note: {note}"));
     }
     lines.push(payload.timestamp_iso.clone());
@@ -495,19 +442,17 @@ mod tests {
         )
         .is_ok());
 
-        assert!(validate_discord_webhook_url(
-            "http://discord.com/api/webhooks/123/abc"
-        )
-        .is_err());
-        assert!(validate_discord_webhook_url(
-            "https://169.254.169.254/api/webhooks/123/abc"
-        )
-        .is_err());
-        assert!(validate_discord_webhook_url(
-            "https://user:pass@discord.com/api/webhooks/123/abc"
-        )
-        .is_err());
-        assert!(validate_discord_webhook_url("https://discord.com/api/webhooks/notdigits/abc").is_err());
+        assert!(validate_discord_webhook_url("http://discord.com/api/webhooks/123/abc").is_err());
+        assert!(
+            validate_discord_webhook_url("https://169.254.169.254/api/webhooks/123/abc").is_err()
+        );
+        assert!(
+            validate_discord_webhook_url("https://user:pass@discord.com/api/webhooks/123/abc")
+                .is_err()
+        );
+        assert!(
+            validate_discord_webhook_url("https://discord.com/api/webhooks/notdigits/abc").is_err()
+        );
         assert!(validate_discord_webhook_url("").is_err());
     }
 
@@ -515,7 +460,10 @@ mod tests {
     fn telegram_validation_requires_bot_id_colon_secret_and_safe_chat_id() {
         assert_eq!(
             validate_telegram_config("123456:AAH_token-xyz", "-10099887766").unwrap(),
-            ("123456:AAH_token-xyz".to_string(), "-10099887766".to_string())
+            (
+                "123456:AAH_token-xyz".to_string(),
+                "-10099887766".to_string()
+            )
         );
         assert!(validate_telegram_config("missing_colon", "123").is_err());
         assert!(validate_telegram_config("abc:secret", "123").is_err());
@@ -556,7 +504,10 @@ mod tests {
             .max()
             .unwrap_or(0);
         assert_eq!(silent_peak, 0);
-        assert!(loud_peak > 2_000, "expected audible chime peak, got {loud_peak}");
+        assert!(
+            loud_peak > 2_000,
+            "expected audible chime peak, got {loud_peak}"
+        );
     }
 
     #[test]

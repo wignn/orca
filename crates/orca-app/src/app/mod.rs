@@ -7,9 +7,9 @@ mod chart_state;
 mod commands;
 mod feeds;
 mod shell;
-mod views;
 #[cfg(test)]
 mod tests;
+mod views;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -102,16 +102,16 @@ use crate::views::monitor::{
     logos::OrcaSymbolLogoLoader, models::NewsWireItem, MonitorAction, MonitorState,
 };
 use crate::views::news::{
-    render_news_reader_modal, render_news_view, render_social_lightbox_modal,
-    CachedTranslation, NewsReaderAction, NewsReaderState,
-    NewsViewAction, NewsViewState, SocialLightboxAction, SocialLightboxState,
+    render_news_reader_modal, render_news_view, render_social_lightbox_modal, CachedTranslation,
+    NewsReaderAction, NewsReaderState, NewsViewAction, NewsViewState, SocialLightboxAction,
+    SocialLightboxState,
 };
 use crate::views::research::{render_research_view, ResearchAction, ResearchViewState};
 use crate::views::settings::{
-    effective_news_target_lang, format_download_progress, format_notes_preview, render_progress_bar,
-    render_settings_view as render_legacy_settings_matrix, AudioConfig, DiscordRpcPrefs,
-    NewsLocalePrefs, SettingsAction, SettingsTelemetry, SettingsViewState, UpdaterStatus,
-    AI_AGENT_CONFIG_KEY, AUDIO_CONFIG_KEY, DISCORD_RPC_KEY, NEWS_LOCALE_KEY,
+    effective_news_target_lang, format_download_progress, format_notes_preview,
+    render_progress_bar, render_settings_view as render_legacy_settings_matrix, AudioConfig,
+    DiscordRpcPrefs, NewsLocalePrefs, SettingsAction, SettingsTelemetry, SettingsViewState,
+    UpdaterStatus, AI_AGENT_CONFIG_KEY, AUDIO_CONFIG_KEY, DISCORD_RPC_KEY, NEWS_LOCALE_KEY,
 };
 use crate::views::symbol_picker::build_instruments;
 use crate::views::watchlist_groups::WatchlistGroupsState;
@@ -187,7 +187,8 @@ pub struct OrcaApp {
     pub auth: Option<AuthProfile>,
     auth_avatar_url: Option<String>,
     auth_avatar_tex: Option<egui::TextureHandle>,
-    auth_avatar_tx: tokio::sync::mpsc::UnboundedSender<crate::views::monitor::thumbs::ThumbFetchOutcome>,
+    auth_avatar_tx:
+        tokio::sync::mpsc::UnboundedSender<crate::views::monitor::thumbs::ThumbFetchOutcome>,
     auth_avatar_rx:
         tokio::sync::mpsc::UnboundedReceiver<crate::views::monitor::thumbs::ThumbFetchOutcome>,
     pub auth_checked: bool,
@@ -575,9 +576,9 @@ impl OrcaApp {
         self.log_lines.push_back(line);
     }
 
-
     pub(super) fn set_active_view(&mut self, view: ViewId) {
         if self.active_view != view {
+            self.play_click_sound();
             if self.active_view == ViewId::Alpha {
                 self.flush_alpha_state();
                 self.stop_alpha_replay();
@@ -591,7 +592,8 @@ impl OrcaApp {
                 }
             }
             if view == ViewId::Macro {
-                self.macro_desk.hydrate_from_db(self.core.db(), &self.symbols);
+                self.macro_desk
+                    .hydrate_from_db(self.core.db(), &self.symbols);
                 if self.auth.is_some() && !self.offline_preview && !cfg!(test) {
                     self.spawn_macro_desk_fetches(false);
                     if self.monitor.calendar.is_empty() {
@@ -605,12 +607,16 @@ impl OrcaApp {
             if view == ViewId::News && self.auth.is_some() {
                 if self.monitor.news.is_empty() && !self.monitor.news_syncing {
                     self.monitor.news_syncing = true;
-                    self.monitor.poll_timers.mark_news_dispatched(Instant::now());
+                    self.monitor
+                        .poll_timers
+                        .mark_news_dispatched(Instant::now());
                     self.spawn_news_fetch();
                 }
                 if self.monitor.social_posts.is_empty() && !self.monitor.social_syncing {
                     self.monitor.social_syncing = true;
-                    self.monitor.poll_timers.mark_social_dispatched(Instant::now());
+                    self.monitor
+                        .poll_timers
+                        .mark_social_dispatched(Instant::now());
                     self.spawn_social_posts_fetch();
                 }
             }
@@ -654,11 +660,9 @@ impl OrcaApp {
         self.cmd_hint_until = None;
     }
 
-
     pub(super) fn push_log_warn(&self, msg: &str) {
         eprintln!("[ORCA WARN] {msg}");
     }
-
 
     pub(super) fn apply_theme_and_persist(&mut self, ctx: &egui::Context) {
         sync_theme_to_egui(ctx, &self.theme);
@@ -672,7 +676,6 @@ impl OrcaApp {
         }
         self.persist_theme_async();
     }
-
 }
 
 impl eframe::App for OrcaApp {

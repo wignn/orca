@@ -179,9 +179,12 @@ impl OrcaApp {
         }
     }
 
-
     pub(super) fn execute_command(&mut self, ctx: &egui::Context, raw: &str) {
-        match parse_command_with_symbols(raw, &self.symbols) {
+        let parsed = parse_command_with_symbols(raw, &self.symbols);
+        if !matches!(parsed, CommandAction::Empty) {
+            self.play_click_sound();
+        }
+        match parsed {
             CommandAction::Empty => {}
             CommandAction::SelectSymbol(sym) => self.select_symbol(sym),
             CommandAction::SelectTimeframe(tf) => self.select_timeframe(tf),
@@ -327,5 +330,4 @@ impl OrcaApp {
             }
         }
     }
-
 }

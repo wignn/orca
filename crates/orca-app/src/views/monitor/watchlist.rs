@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
-use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke};
+use egui::{
+    Align, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke,
+};
 use orca_core::{daily_change::pct_change_from_baseline, market_ipc::MarketTick};
 
 use super::models::{
@@ -29,9 +31,19 @@ pub enum WatchlistPanelAction {
 #[derive(Debug, Clone)]
 enum RowContextOp {
     ToggleFavorite(String),
-    AddToGroup { group_id: String, symbol: String },
-    RemoveFromGroup { group_id: String, symbol: String },
-    MoveInGroup { group_id: String, symbol: String, delta: isize },
+    AddToGroup {
+        group_id: String,
+        symbol: String,
+    },
+    RemoveFromGroup {
+        group_id: String,
+        symbol: String,
+    },
+    MoveInGroup {
+        group_id: String,
+        symbol: String,
+        delta: isize,
+    },
 }
 
 /// Normalizes a price series into unit `[0.0, 1.0]` `(x, y)` coordinates for `egui::Painter`.
@@ -77,10 +89,16 @@ struct WatchlistColumns {
 }
 
 fn watchlist_column_rects(inner: Rect) -> WatchlistColumns {
-    let spark_w = 40.0_f32;
-    let pct_w = 52.0_f32;
-    let gap = 4.0_f32;
-    let last_w = if inner.width() >= 235.0 { 64.0 } else { 54.0 };
+    let spark_w = 32.0_f32;
+    let pct_w = 46.0_f32;
+    let gap = 3.0_f32;
+    let last_w = if inner.width() >= 245.0 {
+        58.0
+    } else if inner.width() >= 220.0 {
+        54.0
+    } else {
+        48.0
+    };
 
     let spark_left = (inner.right() - spark_w).max(inner.left());
     let spark = Rect::from_min_max(Pos2::new(spark_left, inner.top()), inner.max);
@@ -141,7 +159,8 @@ fn draw_sparkline_in_rect(
             )
         })
         .collect();
-    ui.painter().add(egui::Shape::line(screen_pts, Stroke::new(1.25, color)));
+    ui.painter()
+        .add(egui::Shape::line(screen_pts, Stroke::new(1.25, color)));
 }
 
 fn format_pct(pct: Option<f64>) -> String {
@@ -222,15 +241,9 @@ fn render_market_badge(ui: &mut egui::Ui, theme: &OrcaTheme, tag: &str) {
         .fill(bg)
         .stroke(Stroke::new(1.0, border))
         .corner_radius(CornerRadius::same(2))
-        .inner_margin(Margin::symmetric(4, 1))
+        .inner_margin(Margin::symmetric(3, 0))
         .show(ui, |ui| {
-            ui.label(
-                RichText::new(tag)
-                    .size(9.0)
-                    .strong()
-                    .monospace()
-                    .color(fg),
-            );
+            ui.label(RichText::new(tag).size(8.0).strong().monospace().color(fg));
         });
 }
 
@@ -295,14 +308,16 @@ fn render_watchlist_row(
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(row_w, row_h), Sense::click());
 
     if is_selected {
-        ui.painter().rect_filled(rect, CornerRadius::ZERO, theme.sel());
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, theme.sel());
         ui.painter().rect_filled(
             Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())),
             CornerRadius::ZERO,
             theme.accent(),
         );
     } else if resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::ZERO, theme.bar());
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, theme.bar());
     }
     ui.painter().line_segment(
         [
@@ -319,21 +334,20 @@ fn render_watchlist_row(
     ui.scope_builder(egui::UiBuilder::new().max_rect(cols.sym), |ui| {
         ui.set_clip_rect(cols.sym.intersect(clip_base));
         ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().item_spacing.x = 3.0;
             if is_favorite {
-                let (star_rect, _) =
-                    ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
+                let (star_rect, _) = ui.allocate_exact_size(egui::vec2(9.0, 9.0), Sense::hover());
                 crate::views::alpha::sidebar_watchlist::paint_vector_star(
                     ui.painter(),
                     star_rect.center(),
-                    4.2,
+                    3.9,
                     true,
                     theme.warn(),
                 );
             }
             ui.label(
                 RichText::new(base)
-                    .size(10.5)
+                    .size(10.0)
                     .strong()
                     .monospace()
                     .color(theme.accent()),
@@ -481,7 +495,12 @@ pub fn render_watchlist_panel(
         &mut state_bundle,
         |ui, (_, _, _, _)| {
             let mut act = None;
-            ui.label(RichText::new("WATCHLIST").size(11.0).strong().color(theme.text()));
+            ui.label(
+                RichText::new("WATCHLIST")
+                    .size(11.0)
+                    .strong()
+                    .color(theme.text()),
+            );
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
@@ -502,9 +521,9 @@ pub fn render_watchlist_panel(
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     if ws_connected {
-                        let (dot, _) =
-                            ui.allocate_exact_size(egui::vec2(6.0, 6.0), Sense::hover());
-                        ui.painter().rect_filled(dot, CornerRadius::ZERO, theme.up());
+                        let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), Sense::hover());
+                        ui.painter()
+                            .rect_filled(dot, CornerRadius::ZERO, theme.up());
                     }
                     ui.label(
                         RichText::new(if ws_connected { "LIVE" } else { "OFFLINE" })
@@ -526,8 +545,7 @@ pub fn render_watchlist_panel(
 
             // Flush .market-panel-tabs strip (Watchlist | Cross-Asset)
             let tab_h = 25.0;
-            let (tabs_rect, _) =
-                ui.allocate_exact_size(egui::vec2(body_w, tab_h), Sense::hover());
+            let (tabs_rect, _) = ui.allocate_exact_size(egui::vec2(body_w, tab_h), Sense::hover());
             let half_w = body_w * 0.5;
             for (idx, (variant, label)) in [
                 (WatchlistTab::Watchlist, "Watchlist"),
@@ -537,13 +555,10 @@ pub fn render_watchlist_panel(
             .enumerate()
             {
                 let x = tabs_rect.left() + idx as f32 * half_w;
-                let r = Rect::from_min_size(Pos2::new(x, tabs_rect.top()), egui::vec2(half_w, tab_h));
+                let r =
+                    Rect::from_min_size(Pos2::new(x, tabs_rect.top()), egui::vec2(half_w, tab_h));
                 let active = **tab == variant;
-                let resp = ui.interact(
-                    r,
-                    ui.scope_id().with(("mon_tab", idx)),
-                    Sense::click(),
-                );
+                let resp = ui.interact(r, ui.scope_id().with(("mon_tab", idx)), Sense::click());
                 let fill = if active { theme.sel() } else { theme.bg() };
                 ui.painter().rect_filled(r, CornerRadius::ZERO, fill);
                 if active {
@@ -561,7 +576,11 @@ pub fn render_watchlist_panel(
                     egui::Align2::CENTER_CENTER,
                     label,
                     egui::FontId::monospace(10.5),
-                    if active { theme.accent() } else { theme.text_2() },
+                    if active {
+                        theme.accent()
+                    } else {
+                        theme.text_2()
+                    },
                 );
                 if resp.clicked() {
                     **tab = variant;
@@ -613,16 +632,22 @@ pub fn render_watchlist_panel(
                             let mut next_active: Option<String> = None;
                             let pill_btn = |ui: &mut egui::Ui, lbl: &str, selected: bool| -> bool {
                                 let btn = egui::Button::new(
-                                    RichText::new(lbl)
-                                        .size(9.5)
-                                        .monospace()
-                                        .strong()
-                                        .color(if selected { theme.accent() } else { theme.text_2() }),
+                                    RichText::new(lbl).size(9.5).monospace().strong().color(
+                                        if selected {
+                                            theme.accent()
+                                        } else {
+                                            theme.text_2()
+                                        },
+                                    ),
                                 )
                                 .fill(if selected { theme.sel() } else { theme.panel() })
                                 .stroke(Stroke::new(
                                     1.0,
-                                    if selected { theme.accent_dim() } else { theme.line_2() },
+                                    if selected {
+                                        theme.accent_dim()
+                                    } else {
+                                        theme.line_2()
+                                    },
                                 ))
                                 .corner_radius(CornerRadius::same(2))
                                 .min_size(egui::vec2(20.0, 16.0));
@@ -935,23 +960,25 @@ pub fn render_watchlist_panel(
                                 .inner_margin(Margin::symmetric(8, 5))
                                 .show(ui, |ui| {
                                     ui.label(
-                                        RichText::new("Up to 3 received instruments per catalog category.")
-                                            .size(9.5)
-                                            .monospace()
-                                            .color(theme.text_2()),
+                                        RichText::new(
+                                            "Up to 3 received instruments per catalog category.",
+                                        )
+                                        .size(9.5)
+                                        .monospace()
+                                        .color(theme.text_2()),
                                     );
                                 });
                             if cross_groups.is_empty() && treasury_row.is_none() {
-                                Frame::NONE
-                                    .inner_margin(Margin::same(8))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new("No snapshots loaded. Select Watchlist to return.")
-                                                .size(10.0)
-                                                .monospace()
-                                                .color(theme.muted()),
-                                        );
-                                    });
+                                Frame::NONE.inner_margin(Margin::same(8)).show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(
+                                            "No snapshots loaded. Select Watchlist to return.",
+                                        )
+                                        .size(10.0)
+                                        .monospace()
+                                        .color(theme.muted()),
+                                    );
+                                });
                                 return;
                             }
                             let mut has_bonds_group = false;
@@ -990,7 +1017,8 @@ pub fn render_watchlist_panel(
                                         });
                                     });
                                 for row in &group.rows {
-                                    let is_selected = row.symbol.eq_ignore_ascii_case(active_symbol);
+                                    let is_selected =
+                                        row.symbol.eq_ignore_ascii_case(active_symbol);
                                     let is_fav = groups.is_favorite(&row.symbol);
                                     let tick = ticks.get(&row.symbol);
                                     let daily_entry =
@@ -1006,7 +1034,9 @@ pub fn render_watchlist_panel(
                                         Some(&*groups),
                                         &mut menu_op,
                                     ) {
-                                        body_act = Some(WatchlistPanelAction::SelectSymbol(row.symbol.clone()));
+                                        body_act = Some(WatchlistPanelAction::SelectSymbol(
+                                            row.symbol.clone(),
+                                        ));
                                     }
                                 }
                                 if is_bonds {
@@ -1115,8 +1145,7 @@ pub fn render_market_movers_panel(
                     .chain(summary.losers.iter())
                     .any(|r| r.change_basis == DAILY_CHANGE_BASIS)
                     || rows.iter().any(|r| {
-                        r.pct_24h.is_some()
-                            && r.change_basis.as_deref() == Some(DAILY_CHANGE_BASIS)
+                        r.pct_24h.is_some() && r.change_basis.as_deref() == Some(DAILY_CHANGE_BASIS)
                     });
                 let basis_txt = if summary.valid == 0 {
                     "Prices only · Loaded universe"
@@ -1253,12 +1282,24 @@ pub fn render_market_movers_panel(
                     Stroke::new(1.0, theme.line()),
                 );
 
-                let left_rect = Rect::from_min_max(split_rect.min, Pos2::new(mid_x - 1.0, split_rect.bottom()));
-                let right_rect = Rect::from_min_max(Pos2::new(mid_x + 1.0, split_rect.top()), split_rect.max);
+                let left_rect =
+                    Rect::from_min_max(split_rect.min, Pos2::new(mid_x - 1.0, split_rect.bottom()));
+                let right_rect =
+                    Rect::from_min_max(Pos2::new(mid_x + 1.0, split_rect.top()), split_rect.max);
 
                 for (col_idx, (rect, heading, rows_slice, tone_color)) in [
-                    (left_rect, "Top gainers", summary.gainers.as_slice(), theme.up()),
-                    (right_rect, "Top decliners", summary.losers.as_slice(), theme.down()),
+                    (
+                        left_rect,
+                        "Top gainers",
+                        summary.gainers.as_slice(),
+                        theme.up(),
+                    ),
+                    (
+                        right_rect,
+                        "Top decliners",
+                        summary.losers.as_slice(),
+                        theme.down(),
+                    ),
                 ]
                 .into_iter()
                 .enumerate()
@@ -1285,7 +1326,11 @@ pub fn render_market_movers_panel(
                                         ui.label(
                                             RichText::new(format!(
                                                 "No {} instruments.",
-                                                if col_idx == 0 { "advancing" } else { "declining" }
+                                                if col_idx == 0 {
+                                                    "advancing"
+                                                } else {
+                                                    "declining"
+                                                }
                                             ))
                                             .size(10.0)
                                             .color(theme.muted()),
@@ -1388,7 +1433,8 @@ pub fn render_market_breadth_panel(
         Some(selected_category)
     };
     let summary = compute_market_movers(rows, filter, now_ms);
-    let cat_title = if selected_category.eq_ignore_ascii_case("ALL") || selected_category.is_empty() {
+    let cat_title = if selected_category.eq_ignore_ascii_case("ALL") || selected_category.is_empty()
+    {
         "All Categories".to_string()
     } else {
         selected_category.to_ascii_uppercase()
@@ -1418,8 +1464,7 @@ pub fn render_market_breadth_panel(
                 .chain(summary.losers.iter())
                 .any(|r| r.change_basis == DAILY_CHANGE_BASIS)
                 || rows.iter().any(|r| {
-                    r.pct_24h.is_some()
-                        && r.change_basis.as_deref() == Some(DAILY_CHANGE_BASIS)
+                    r.pct_24h.is_some() && r.change_basis.as_deref() == Some(DAILY_CHANGE_BASIS)
                 });
             let breadth_basis = if summary.valid == 0 {
                 "No change data"
@@ -1438,142 +1483,149 @@ pub fn render_market_breadth_panel(
             });
         },
         |ui, _, _body_h| {
-            Frame::NONE
-                .inner_margin(Margin::same(10))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+            Frame::NONE.inner_margin(Margin::same(10)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(&cat_title)
+                            .size(11.0)
+                            .strong()
+                            .color(theme.text()),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
-                            RichText::new(&cat_title)
-                                .size(11.0)
-                                .strong()
-                                .color(theme.text()),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(
-                                RichText::new("Loaded universe")
-                                    .size(9.5)
-                                    .color(theme.muted()),
-                            );
-                        });
-                    });
-
-                    ui.add_space(6.0);
-
-                    for (dot_color, label, val_opt) in [
-                        (
-                            theme.up(),
-                            "Advancing",
-                            (summary.valid > 0).then_some(summary.advancing),
-                        ),
-                        (
-                            theme.down(),
-                            "Declining",
-                            (summary.valid > 0).then_some(summary.declining),
-                        ),
-                        (
-                            theme.muted(),
-                            "Unchanged",
-                            (summary.valid > 0).then_some(summary.unchanged),
-                        ),
-                    ] {
-                        let row_w = ui.available_width().max(80.0);
-                        let (r, _) = ui.allocate_exact_size(egui::vec2(row_w, 22.0), Sense::hover());
-                        ui.painter().line_segment(
-                            [Pos2::new(r.left(), r.bottom()), Pos2::new(r.right(), r.bottom())],
-                            Stroke::new(1.0, theme.line_2()),
-                        );
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
-                            ui.horizontal_centered(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                let (sq, _) = ui.allocate_exact_size(egui::vec2(5.0, 5.0), Sense::hover());
-                                ui.painter().rect_filled(sq, CornerRadius::ZERO, dot_color);
-                                ui.label(RichText::new(label).size(10.5).color(theme.text_2()));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let txt = val_opt.map(|n| n.to_string()).unwrap_or_else(|| "—".into());
-                                    let val_col = if val_opt.is_some() { dot_color } else { theme.muted() };
-                                    ui.label(
-                                        RichText::new(txt)
-                                            .size(12.5)
-                                            .strong()
-                                            .monospace()
-                                            .color(val_col),
-                                    );
-                                });
-                            });
-                        });
-                    }
-
-                    ui.add_space(8.0);
-
-                    let bar_w = ui.available_width().max(80.0);
-                    let (bar_rect, _) = ui.allocate_exact_size(egui::vec2(bar_w, 5.0), Sense::hover());
-                    ui.painter().rect_filled(bar_rect, CornerRadius::ZERO, theme.bar());
-                    if summary.valid > 0 {
-                        let tot = summary.valid as f32;
-                        let up_w = bar_rect.width() * (summary.advancing as f32 / tot);
-                        let dn_w = bar_rect.width() * (summary.declining as f32 / tot);
-                        let fl_w = (bar_rect.width() - up_w - dn_w).max(0.0);
-                        ui.painter().rect_filled(
-                            Rect::from_min_size(bar_rect.min, egui::vec2(up_w, 5.0)),
-                            CornerRadius::ZERO,
-                            theme.up(),
-                        );
-                        ui.painter().rect_filled(
-                            Rect::from_min_size(Pos2::new(bar_rect.left() + up_w, bar_rect.top()), egui::vec2(dn_w, 5.0)),
-                            CornerRadius::ZERO,
-                            theme.down(),
-                        );
-                        ui.painter().rect_filled(
-                            Rect::from_min_size(Pos2::new(bar_rect.left() + up_w + dn_w, bar_rect.top()), egui::vec2(fl_w, 5.0)),
-                            CornerRadius::ZERO,
-                            theme.muted(),
-                        );
-                    }
-
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let ratio_txt = summary
-                            .advancing_pct
-                            .map(|p| format!("{p:.0}%"))
-                            .unwrap_or_else(|| "—".to_string());
-                        ui.label(
-                            RichText::new(ratio_txt)
-                                .size(24.0)
-                                .strong()
-                                .monospace()
-                                .color(theme.text()),
-                        );
-                        ui.label(
-                            RichText::new("advancing")
-                                .size(10.0)
+                            RichText::new("Loaded universe")
+                                .size(9.5)
                                 .color(theme.muted()),
                         );
                     });
-
-                    ui.add_space(6.0);
-                    let breadth_footer_basis = if summary.valid == 0 {
-                        "Prices loaded; change unavailable"
-                    } else if rows.iter().any(|r| {
-                        r.pct_24h.is_some()
-                            && r.change_basis.as_deref() == Some(DAILY_CHANGE_BASIS)
-                    }) {
-                        "Hourly 24h"
-                    } else {
-                        "Provider 24h"
-                    };
-                    ui.label(
-                        RichText::new(format!(
-                            "{} valid / {} loaded · {}",
-                            summary.valid,
-                            summary.loaded,
-                            breadth_footer_basis,
-                        ))
-                        .size(9.5)
-                        .monospace()
-                        .color(theme.muted()),
-                    );
                 });
+
+                ui.add_space(6.0);
+
+                for (dot_color, label, val_opt) in [
+                    (
+                        theme.up(),
+                        "Advancing",
+                        (summary.valid > 0).then_some(summary.advancing),
+                    ),
+                    (
+                        theme.down(),
+                        "Declining",
+                        (summary.valid > 0).then_some(summary.declining),
+                    ),
+                    (
+                        theme.muted(),
+                        "Unchanged",
+                        (summary.valid > 0).then_some(summary.unchanged),
+                    ),
+                ] {
+                    let row_w = ui.available_width().max(80.0);
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(row_w, 22.0), Sense::hover());
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(r.left(), r.bottom()),
+                            Pos2::new(r.right(), r.bottom()),
+                        ],
+                        Stroke::new(1.0, theme.line_2()),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let (sq, _) =
+                                ui.allocate_exact_size(egui::vec2(5.0, 5.0), Sense::hover());
+                            ui.painter().rect_filled(sq, CornerRadius::ZERO, dot_color);
+                            ui.label(RichText::new(label).size(10.5).color(theme.text_2()));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let txt =
+                                    val_opt.map(|n| n.to_string()).unwrap_or_else(|| "—".into());
+                                let val_col = if val_opt.is_some() {
+                                    dot_color
+                                } else {
+                                    theme.muted()
+                                };
+                                ui.label(
+                                    RichText::new(txt)
+                                        .size(12.5)
+                                        .strong()
+                                        .monospace()
+                                        .color(val_col),
+                                );
+                            });
+                        });
+                    });
+                }
+
+                ui.add_space(8.0);
+
+                let bar_w = ui.available_width().max(80.0);
+                let (bar_rect, _) = ui.allocate_exact_size(egui::vec2(bar_w, 5.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(bar_rect, CornerRadius::ZERO, theme.bar());
+                if summary.valid > 0 {
+                    let tot = summary.valid as f32;
+                    let up_w = bar_rect.width() * (summary.advancing as f32 / tot);
+                    let dn_w = bar_rect.width() * (summary.declining as f32 / tot);
+                    let fl_w = (bar_rect.width() - up_w - dn_w).max(0.0);
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(bar_rect.min, egui::vec2(up_w, 5.0)),
+                        CornerRadius::ZERO,
+                        theme.up(),
+                    );
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(bar_rect.left() + up_w, bar_rect.top()),
+                            egui::vec2(dn_w, 5.0),
+                        ),
+                        CornerRadius::ZERO,
+                        theme.down(),
+                    );
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(bar_rect.left() + up_w + dn_w, bar_rect.top()),
+                            egui::vec2(fl_w, 5.0),
+                        ),
+                        CornerRadius::ZERO,
+                        theme.muted(),
+                    );
+                }
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let ratio_txt = summary
+                        .advancing_pct
+                        .map(|p| format!("{p:.0}%"))
+                        .unwrap_or_else(|| "—".to_string());
+                    ui.label(
+                        RichText::new(ratio_txt)
+                            .size(24.0)
+                            .strong()
+                            .monospace()
+                            .color(theme.text()),
+                    );
+                    ui.label(RichText::new("advancing").size(10.0).color(theme.muted()));
+                });
+
+                ui.add_space(6.0);
+                let breadth_footer_basis = if summary.valid == 0 {
+                    "Prices loaded; change unavailable"
+                } else if rows.iter().any(|r| {
+                    r.pct_24h.is_some() && r.change_basis.as_deref() == Some(DAILY_CHANGE_BASIS)
+                }) {
+                    "Hourly 24h"
+                } else {
+                    "Provider 24h"
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "{} valid / {} loaded · {}",
+                        summary.valid, summary.loaded, breadth_footer_basis,
+                    ))
+                    .size(9.5)
+                    .monospace()
+                    .color(theme.muted()),
+                );
+            });
         },
     );
 }
@@ -1608,13 +1660,29 @@ mod tests {
 
     #[test]
     fn watchlist_column_rects_never_overlap_at_narrow_and_wide_widths() {
-        for w in [210.0_f32, 270.0, 340.0] {
+        for w in [210.0_f32, 260.0, 270.0, 340.0] {
             let inner = Rect::from_min_size(Pos2::ZERO, egui::vec2(w - 12.0, 18.0));
             let cols = watchlist_column_rects(inner);
-            assert!(cols.sym.right() < cols.last.left(), "sym overlaps last at w={w}");
-            assert!(cols.last.right() < cols.pct.left(), "last overlaps pct at w={w}");
-            assert!(cols.pct.right() < cols.spark.left(), "pct overlaps spark at w={w}");
-            assert!(cols.spark.width() >= 39.0);
+            assert!(
+                cols.sym.right() < cols.last.left(),
+                "sym overlaps last at w={w}"
+            );
+            assert!(
+                cols.last.right() < cols.pct.left(),
+                "last overlaps pct at w={w}"
+            );
+            assert!(
+                cols.pct.right() < cols.spark.left(),
+                "pct overlaps spark at w={w}"
+            );
+            assert!(cols.spark.width() >= 31.0);
+            if (w - 260.0).abs() < 1.0 {
+                assert!(
+                    cols.sym.width() >= 95.0,
+                    "expected >=95px for sym column at w={w}, got {}",
+                    cols.sym.width()
+                );
+            }
         }
     }
 

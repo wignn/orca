@@ -150,7 +150,13 @@ impl OrcaApp {
                 let _ = self.alpha_alerts.save_meta_to_db(self.core.db());
             }
             AlertsPanelAction::Reset(id) => {
-                if let Some(alert) = self.alpha_alerts.alerts.iter().find(|a| a.id == id).cloned() {
+                if let Some(alert) = self
+                    .alpha_alerts
+                    .alerts
+                    .iter()
+                    .find(|a| a.id == id)
+                    .cloned()
+                {
                     if let Err(err) = self.core.db().upsert_alert(&alert) {
                         self.push_log("WARN", format!("Failed to re-arm alert: {err}"));
                     }
@@ -201,7 +207,6 @@ impl OrcaApp {
         self.alpha_piascript.script = script;
     }
 
-
     pub(super) fn handle_dom_panel_action(&mut self, ctx: &egui::Context, action: DomPanelAction) {
         match action {
             DomPanelAction::PlaceOrder {
@@ -222,6 +227,7 @@ impl OrcaApp {
                     take_profit,
                 ) {
                     Ok(pos_id) => {
+                        self.play_order_fill_sound();
                         self.save_paper_account();
                         if let Some(png) = self.capture_journal_snapshot(ctx, &pos_id, "entry") {
                             self.alpha_journal.record_entry_snapshot(&pos_id, png);
@@ -246,10 +252,11 @@ impl OrcaApp {
                 position_id,
                 exit_price,
             } => {
-                if let Some(closed) = self
-                    .alpha_paper
-                    .close_position(&position_id, exit_price, "DOM")
+                if let Some(closed) =
+                    self.alpha_paper
+                        .close_position(&position_id, exit_price, "DOM")
                 {
+                    self.play_order_fill_sound();
                     self.save_paper_account();
                     let exit_png = self.capture_journal_snapshot(ctx, &closed.id, "exit");
                     self.alpha_journal
@@ -272,7 +279,8 @@ impl OrcaApp {
                     .collect();
                 let mut closed_count = 0_usize;
                 for id in ids {
-                    if let Some(closed) = self.alpha_paper.close_position(&id, exit_price, "DOM FLAT")
+                    if let Some(closed) =
+                        self.alpha_paper.close_position(&id, exit_price, "DOM FLAT")
                     {
                         let exit_png = self.capture_journal_snapshot(ctx, &closed.id, "exit");
                         self.alpha_journal
@@ -281,6 +289,7 @@ impl OrcaApp {
                     }
                 }
                 if closed_count > 0 {
+                    self.play_order_fill_sound();
                     self.save_paper_account();
                     self.save_trade_journal();
                     self.sync_alpha_chart_overlays();
@@ -291,7 +300,6 @@ impl OrcaApp {
             }
         }
     }
-
 
     pub(super) fn handle_alpha_action(&mut self, ctx: &egui::Context, action: AlphaAction) {
         let active_slot = self.alpha_split.effective_active_slot();
@@ -621,7 +629,6 @@ impl OrcaApp {
         }
     }
 
-
     pub(super) fn select_alpha_range(&mut self, range: AlphaRange) {
         use chrono::Datelike;
         let active_slot = self.alpha_split.effective_active_slot();
@@ -660,7 +667,6 @@ impl OrcaApp {
         }
     }
 
-
     pub(super) fn stop_alpha_replay(&mut self) {
         if self.alpha_replay.is_active() {
             let bars = self.alpha_replay.stop();
@@ -668,5 +674,4 @@ impl OrcaApp {
             self.alpha_range = None;
         }
     }
-
 }

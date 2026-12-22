@@ -1,4 +1,6 @@
-use egui::{vec2, Align, Button, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Ui};
+use egui::{
+    vec2, Align, Button, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Ui,
+};
 use egui_charts::{
     config::DrawingToolType,
     icons::{icons, Icon},
@@ -198,12 +200,7 @@ pub(crate) fn terminal_button<'a>(theme: &OrcaTheme, label: &'a str, selected: b
     btn
 }
 
-fn icon_text_button(
-    theme: &OrcaTheme,
-    icon: Icon,
-    label: &str,
-    selected: bool,
-) -> Button<'static> {
+fn icon_text_button(theme: &OrcaTheme, icon: Icon, label: &str, selected: bool) -> Button<'static> {
     let mut text = RichText::new(label.to_owned()).size(10.5).monospace();
     text = if selected {
         text.strong().color(theme.accent())
@@ -345,14 +342,12 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                             action = Some(Action::Timeframe(id));
                         }
                     }
-                    let extra_tf_label = if QUICK_TIMEFRAMES
-                        .iter()
-                        .any(|(_, id)| *id == view.timeframe)
-                    {
-                        "▾".to_owned()
-                    } else {
-                        format!("{timeframe} ▾")
-                    };
+                    let extra_tf_label =
+                        if QUICK_TIMEFRAMES.iter().any(|(_, id)| *id == view.timeframe) {
+                            "▾".to_owned()
+                        } else {
+                            format!("{timeframe} ▾")
+                        };
                     let tf = ui
                         .add(terminal_button(
                             theme,
@@ -390,14 +385,8 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                     .iter()
                     .find_map(|(_, kind, icon)| (*kind == view.chart_type).then_some(*icon))
                     .unwrap_or(icons::CHART_CANDLES);
-                let types = icon_button(
-                    ui,
-                    theme,
-                    type_icon,
-                    "Chart style",
-                    false,
-                    vec2(26.0, 22.0),
-                );
+                let types =
+                    icon_button(ui, theme, type_icon, "Chart style", false, vec2(26.0, 22.0));
                 egui::Popup::menu(&types).show(|ui| {
                     for (label, kind, icon) in CHART_TYPES {
                         if ui
@@ -430,7 +419,9 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                         !view.active_studies.is_empty(),
                     ))
                     .on_hover_text("Indicators & studies");
-                egui::Popup::menu(&studies).show(|ui| {
+                egui::Popup::menu(&studies)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
                     ui.set_min_width(245.0);
                     if ui
                         .selectable_label(view.preset, "Alpha intraday preset")
@@ -480,18 +471,12 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                                 }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     let rm = Button::new(
-                                        RichText::new("×")
-                                            .size(13.0)
-                                            .strong()
-                                            .color(theme.down()),
+                                        RichText::new("×").size(13.0).strong().color(theme.down()),
                                     )
                                     .frame_when_inactive(false)
                                     .corner_radius(CornerRadius::same(2))
                                     .min_size(vec2(20.0, 18.0));
-                                    if ui
-                                        .add(rm)
-                                        .on_hover_text(format!("Remove {name}"))
-                                        .clicked()
+                                    if ui.add(rm).on_hover_text(format!("Remove {name}")).clicked()
                                     {
                                         action = Some(Action::RemoveStudy(*id));
                                     }
@@ -571,7 +556,9 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                             view.split_mode != SplitGridMode::Single,
                         ))
                         .on_hover_text("Multi-chart split layout and sync controls");
-                    egui::Popup::menu(&layout_btn).show(|ui| {
+                    egui::Popup::menu(&layout_btn)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| {
                         ui.set_min_width(178.0);
                         ui.label(
                             RichText::new("SPLIT LAYOUT")
@@ -639,7 +626,9 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                     let flow_btn = ui
                         .add(terminal_button(theme, "FLOW v", flow_active))
                         .on_hover_text("Orderflow overlays: Session Volume Profile & CVD");
-                    egui::Popup::menu(&flow_btn).show(|ui| {
+                    egui::Popup::menu(&flow_btn)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| {
                         ui.set_min_width(248.0);
                         ui.label(
                             RichText::new("ORDERFLOW OVERLAYS")
@@ -657,7 +646,6 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                             .clicked()
                         {
                             action = Some(Action::ToggleSessionVp);
-                            ui.close();
                         }
                         let cvd_mark = if view.show_cvd { "[x]" } else { "[ ]" };
                         if ui
@@ -668,7 +656,6 @@ pub(crate) fn toolbar(ui: &mut Ui, theme: &OrcaTheme, view: Toolbar<'_>) -> Opti
                             .clicked()
                         {
                             action = Some(Action::ToggleCvd);
-                            ui.close();
                         }
                         ui.separator();
                         if ui.button("Open DOM Ladder").clicked() {
@@ -845,7 +832,10 @@ pub(crate) fn tools_rail(
 
     // Bottom utility icons (Help & Settings) pinned to bottom of right icon rail
     let bottom_rect = egui::Rect::from_min_max(
-        egui::pos2(total_rect.left(), (total_rect.bottom() - 68.0).max(total_rect.top())),
+        egui::pos2(
+            total_rect.left(),
+            (total_rect.bottom() - 68.0).max(total_rect.top()),
+        ),
         total_rect.max,
     );
     let mut bot_ui = ui.new_child(
@@ -1054,4 +1044,139 @@ pub(crate) fn bottom_dock_strip(
     }
 
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn find_widget_center(output: &egui::FullOutput, role: egui::Role, needle: &str) -> egui::Pos2 {
+        let tree = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("accesskit tree");
+        for (_, node) in &tree.nodes {
+            if node.role() == role {
+                let label = node
+                    .label()
+                    .or_else(|| node.placeholder())
+                    .unwrap_or_default();
+                if label.contains(needle) {
+                    let b = node.bounds().expect("widget bounds");
+                    return egui::pos2(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32);
+                }
+            }
+        }
+        panic!("could not find {role:?} containing {needle:?}");
+    }
+
+    fn run_toolbar_frame(
+        ctx: &egui::Context,
+        theme: &OrcaTheme,
+        study_filter: &mut String,
+        available: &[String],
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1280.0, 720.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::Panel::top("test_alpha_tb")
+                .exact_size(TOOLBAR_HEIGHT)
+                .show(ui, |ui| {
+                    let _ = toolbar(
+                        ui,
+                        theme,
+                        Toolbar {
+                            symbol: "BTCUSDT_PERP",
+                            timeframe: "1h",
+                            last_price: Some(60000.0),
+                            pct_24h: Some(1.2),
+                            chart_type: ChartType::Candles,
+                            active_studies: &[],
+                            available_studies: available,
+                            study_filter,
+                            preset: false,
+                            replay: false,
+                            footprint_active: false,
+                            footprint_supported: true,
+                            show_session_vp: false,
+                            show_cvd: false,
+                            split_mode: SplitGridMode::Single,
+                            split_sync: SplitSyncConfig::default(),
+                        },
+                    );
+                });
+        });
+        out.textures_delta.clear();
+        out
+    }
+
+    #[test]
+    fn indicator_popup_stays_open_when_clicking_and_typing_in_search() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let theme = OrcaTheme::default();
+        let available = vec!["ATR".to_string(), "EMA".to_string(), "RSI".to_string()];
+        let mut filter = String::new();
+
+        let out = run_toolbar_frame(&ctx, &theme, &mut filter, &available, vec![]);
+        let ind_pos = find_widget_center(&out, egui::Role::Button, "IND");
+
+        // Open IND popup by clicking the IND button
+        let click_ind = vec![
+            egui::Event::PointerMoved(ind_pos),
+            egui::Event::PointerButton {
+                pos: ind_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: ind_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = run_toolbar_frame(&ctx, &theme, &mut filter, &available, click_ind);
+        let out_open = run_toolbar_frame(&ctx, &theme, &mut filter, &available, vec![]);
+        let search_pos = find_widget_center(&out_open, egui::Role::TextInput, "Search indicators");
+
+        // Click inside search input and type text on the next frame
+        let click_search = vec![
+            egui::Event::PointerMoved(search_pos),
+            egui::Event::PointerButton {
+                pos: search_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: search_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = run_toolbar_frame(&ctx, &theme, &mut filter, &available, click_search);
+        let _ = run_toolbar_frame(
+            &ctx,
+            &theme,
+            &mut filter,
+            &available,
+            vec![egui::Event::Text("rsi".to_string())],
+        );
+        let out_after = run_toolbar_frame(&ctx, &theme, &mut filter, &available, vec![]);
+
+        // Popup must remain open and accept the typed filter
+        let _ = find_widget_center(&out_after, egui::Role::TextInput, "Search indicators");
+        assert_eq!(filter, "rsi");
+    }
 }

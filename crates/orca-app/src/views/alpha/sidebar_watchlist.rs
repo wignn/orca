@@ -9,7 +9,7 @@ use orca_core::market_ipc::MarketTick;
 
 use crate::shell::format_price;
 use crate::theme::OrcaTheme;
-use crate::views::monitor::logos::symbol_logo_uri;
+use crate::views::monitor::logos::{fallback_logo_badge, symbol_logo_uri};
 use crate::views::monitor::models::{split_symbol_label, WatchlistRow};
 use crate::views::watchlist_groups::{WatchlistGroupsState, GROUP_ALL_ID, GROUP_FAVORITES_ID};
 
@@ -54,22 +54,14 @@ pub fn paint_vector_star(
 }
 
 fn group_pill(ui: &mut egui::Ui, theme: &OrcaTheme, label: &str, selected: bool) -> bool {
-    let btn = egui::Button::new(
-        RichText::new(label)
-            .size(9.5)
-            .strong()
-            .monospace()
-            .color(if selected {
-                theme.accent()
-            } else {
-                theme.text_2()
-            }),
-    )
-    .fill(if selected {
-        theme.sel()
-    } else {
-        theme.bar_2()
-    })
+    let btn = egui::Button::new(RichText::new(label).size(9.5).strong().monospace().color(
+        if selected {
+            theme.accent()
+        } else {
+            theme.text_2()
+        },
+    ))
+    .fill(if selected { theme.sel() } else { theme.bar_2() })
     .stroke(Stroke::new(
         1.0,
         if selected {
@@ -91,7 +83,9 @@ fn favorites_pill(ui: &mut egui::Ui, theme: &OrcaTheme, count: usize, selected: 
     } else {
         theme.text_2()
     };
-    let galley = ui.painter().layout_no_wrap(count_txt.clone(), font.clone(), fg);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(count_txt.clone(), font.clone(), fg);
     let w = (10.0 + 4.0 + galley.size().x + 12.0).max(34.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::click());
     let bg = if selected {
@@ -201,8 +195,8 @@ pub fn render_alpha_watchlist_sidebar(
     let clear_w = if filter_query.is_empty() { 0.0 } else { 22.0 };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        let input_w = (ui.available_width() - clear_w - if clear_w > 0.0 { 3.0 } else { 0.0 })
-            .max(80.0);
+        let input_w =
+            (ui.available_width() - clear_w - if clear_w > 0.0 { 3.0 } else { 0.0 }).max(80.0);
         ui.add_sized(
             [input_w, 24.0],
             TextEdit::singleline(filter_query)
@@ -211,7 +205,10 @@ pub fn render_alpha_watchlist_sidebar(
         );
         if clear_w > 0.0 {
             let clr = egui::Button::new(
-                RichText::new("x").size(10.0).monospace().color(theme.muted()),
+                RichText::new("x")
+                    .size(10.0)
+                    .monospace()
+                    .color(theme.muted()),
             )
             .fill(theme.bar_2())
             .stroke(Stroke::new(1.0, theme.line_2()))
@@ -358,16 +355,35 @@ pub fn render_alpha_watchlist_sidebar(
                     },
                 );
 
-                // Real 16x16 instrument logo
+                // Real 16x16 instrument logo without egui::Image's spinning loader fallback
                 let logo_rect = Rect::from_center_size(
                     Pos2::new(star_rect.right() + 9.0, row_rect.center().y),
                     vec2(16.0, 16.0),
                 );
-                p.circle_filled(logo_rect.center(), 8.0, theme.bar());
-                egui::Image::new(symbol_logo_uri(&row.symbol))
-                    .fit_to_exact_size(vec2(16.0, 16.0))
-                    .corner_radius(CornerRadius::same(8))
-                    .paint_at(ui, logo_rect);
+                let uri = symbol_logo_uri(&row.symbol);
+                match ui.ctx().try_load_texture(
+                    &uri,
+                    egui::TextureOptions::LINEAR,
+                    egui::SizeHint::default(),
+                ) {
+                    Ok(egui::load::TexturePoll::Ready { texture }) => {
+                        egui::Image::from_texture(texture)
+                            .fit_to_exact_size(vec2(16.0, 16.0))
+                            .corner_radius(CornerRadius::same(8))
+                            .paint_at(ui, logo_rect);
+                    }
+                    _ => {
+                        let (bg, initials) = fallback_logo_badge(&row.symbol);
+                        p.circle_filled(logo_rect.center(), 8.0, bg);
+                        p.text(
+                            logo_rect.center(),
+                            Align2::CENTER_CENTER,
+                            initials,
+                            FontId::monospace(7.5),
+                            Color32::WHITE,
+                        );
+                    }
+                }
 
                 // Right-aligned price and % change
                 let r_pct_right = row_rect.right() - 8.0;

@@ -174,7 +174,12 @@ impl OrcaApp {
                     source,
                 } => {
                     if !bars.is_empty() && !source.eq_ignore_ascii_case("SAMPLE") {
-                        self.persist_candle_cache(&symbol, &timeframe, bars.clone(), source.clone());
+                        self.persist_candle_cache(
+                            &symbol,
+                            &timeframe,
+                            bars.clone(),
+                            source.clone(),
+                        );
                     }
                     if !self.alpha_replay.is_active()
                         && symbol.eq_ignore_ascii_case(&self.active_symbol)
@@ -358,7 +363,9 @@ impl OrcaApp {
                     error,
                 } => {
                     let has_any = ffmpeg.is_some() || ffplay.is_some() || ytdlp.is_some();
-                    self.monitor.live_tv.apply_runtime_paths(ffmpeg, ffplay, ytdlp);
+                    self.monitor
+                        .live_tv
+                        .apply_runtime_paths(ffmpeg, ffplay, ytdlp);
                     if let Some(err) = error {
                         self.push_log(
                             "WARN",
@@ -379,8 +386,11 @@ impl OrcaApp {
                             reader.resolving = false;
                             match result {
                                 Ok(fetched) => {
-                                    if let Some(title) =
-                                        fetched.title.as_deref().map(str::trim).filter(|t| !t.is_empty())
+                                    if let Some(title) = fetched
+                                        .title
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .filter(|t| !t.is_empty())
                                     {
                                         if reader.article.title.trim().is_empty() {
                                             reader.article.title = title.to_string();
@@ -393,8 +403,8 @@ impl OrcaApp {
                                     reader.fetch_error = Some(err);
                                 }
                             }
-                            should_auto_translate =
-                                self.settings_state.news_locale.auto_translate && !reader.translating;
+                            should_auto_translate = self.settings_state.news_locale.auto_translate
+                                && !reader.translating;
                         }
                     }
                     if should_auto_translate {
@@ -652,6 +662,7 @@ impl OrcaApp {
         let drained_active = self.core.ticks().drain_active();
         let had_new_ticks = !drained_ticks.is_empty() || !drained_active.is_empty();
         let active_stream_handled = !drained_active.is_empty();
+        let mut active_tick_dir = 0_i8;
 
         if !drained_active.is_empty() {
             for tick in drained_active {
@@ -666,6 +677,9 @@ impl OrcaApp {
                 }
                 let tick_sym = tick.s.trim();
                 if !tick_sym.is_empty() {
+                    if tick_sym.eq_ignore_ascii_case(&self.active_symbol) && tick.d != 0 {
+                        active_tick_dir = tick.d;
+                    }
                     self.alpha_split.apply_tick(&tick);
                     for win in &mut self.detached_charts {
                         if win.symbol.eq_ignore_ascii_case(tick_sym) {
@@ -689,6 +703,9 @@ impl OrcaApp {
                 if active_stream_handled && matches_active {
                     self.monitor.on_tick_watchlist_only(&tick);
                 } else {
+                    if matches_active && tick.d != 0 {
+                        active_tick_dir = tick.d;
+                    }
                     self.monitor.on_tick(&tick, &self.active_symbol);
                     if !self.alpha_replay.is_active()
                         && !self.chart_panel.is_sample_data()
@@ -714,9 +731,14 @@ impl OrcaApp {
             }
         }
 
+        if active_tick_dir != 0 {
+            self.play_tick_sound(active_tick_dir);
+        }
+
         if had_new_ticks && !self.ticks.is_empty() {
             let closed = self.alpha_paper.update_marks(&self.ticks);
             if !closed.is_empty() {
+                self.play_order_fill_sound();
                 for trade in &closed {
                     self.alpha_journal
                         .record_closed_trade(trade, &self.active_tf, None);
@@ -830,5 +852,4 @@ impl OrcaApp {
             });
         }
     }
-
 }

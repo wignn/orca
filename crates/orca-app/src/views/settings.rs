@@ -9,6 +9,7 @@ use orca_core::{
         provider_endpoint, remote_http_origin, AgentProtocol, AiAgentConfig, AI_PROVIDER_PRESETS,
     },
     alert_delivery::AlertDeliveryConfig,
+    audio::SynthSound,
     discord_rpc::DiscordRpcStatus,
     news_reader::DetectedLocale,
     AuthProfile,
@@ -286,6 +287,7 @@ pub enum SettingsAction {
     TestAiConnection(AiAgentConfig),
     RetryKeyring,
     AudioChanged,
+    TestAudio(SynthSound),
     SetTheme(ThemePreference),
     SetDarkSurface(DarkSurface),
     SetTimeframe(String),
@@ -419,24 +421,15 @@ fn matrix_row(
             let left_w = (total_w * 0.48).clamp(130.0, 265.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                ui.allocate_ui_with_layout(
-                    vec2(left_w, 0.0),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.set_width(left_w);
-                        ui.set_max_width(left_w);
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(
-                            RichText::new(title)
-                                .size(11.5)
-                                .strong()
-                                .color(theme.text()),
-                        );
-                        if !subtitle.is_empty() {
-                            ui.label(RichText::new(subtitle).size(10.0).color(theme.text_2()));
-                        }
-                    },
-                );
+                ui.allocate_ui_with_layout(vec2(left_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(left_w);
+                    ui.set_max_width(left_w);
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(RichText::new(title).size(11.5).strong().color(theme.text()));
+                    if !subtitle.is_empty() {
+                        ui.label(RichText::new(subtitle).size(10.0).color(theme.text_2()));
+                    }
+                });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     right(ui);
@@ -549,11 +542,17 @@ fn seg_group(
                     } else {
                         theme.bar()
                     };
-                    let btn = Button::new(RichText::new(*lbl).size(10.0).monospace().strong().color(fg))
-                        .fill(bg)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::ZERO)
-                        .min_size(vec2(30.0, 20.0));
+                    let btn = Button::new(
+                        RichText::new(*lbl)
+                            .size(10.0)
+                            .monospace()
+                            .strong()
+                            .color(fg),
+                    )
+                    .fill(bg)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::ZERO)
+                    .min_size(vec2(30.0, 20.0));
                     if ui.add_enabled(enabled, btn).clicked() {
                         clicked = Some(idx);
                     }
@@ -985,9 +984,14 @@ fn render_column_one(
             };
             if ui
                 .add(
-                    Button::new(RichText::new(toggle_text).size(10.0).monospace().color(theme.text_2()))
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::NONE),
+                    Button::new(
+                        RichText::new(toggle_text)
+                            .size(10.0)
+                            .monospace()
+                            .color(theme.text_2()),
+                    )
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::NONE),
                 )
                 .clicked()
             {
@@ -1060,12 +1064,11 @@ fn render_column_one(
             });
 
             if let Some((msg, is_err)) = &state.ai_status {
-                ui.label(
-                    RichText::new(msg)
-                        .size(10.0)
-                        .monospace()
-                        .color(if *is_err { theme.down() } else { theme.up() }),
-                );
+                ui.label(RichText::new(msg).size(10.0).monospace().color(if *is_err {
+                    theme.down()
+                } else {
+                    theme.up()
+                }));
             }
             if let Some(err) = &state.credential_error {
                 ui.horizontal_wrapped(|ui| {
@@ -1110,6 +1113,9 @@ fn render_column_one(
                     if ui.add(btn).clicked() {
                         state.audio.enabled = !state.audio.enabled;
                         actions.push(SettingsAction::AudioChanged);
+                        if state.audio.enabled {
+                            actions.push(SettingsAction::TestAudio(SynthSound::CommandClick));
+                        }
                     }
                 },
             );
@@ -1126,6 +1132,7 @@ fn render_column_one(
                             .monospace()
                             .color(theme.accent()),
                     );
+                    ui.spacing_mut().slider_width = ui.spacing().slider_width.min(96.0);
                     if ui
                         .add_enabled(
                             state.audio.enabled,
@@ -1135,6 +1142,13 @@ fn render_column_one(
                     {
                         actions.push(SettingsAction::AudioChanged);
                     }
+                    if ui
+                        .add_enabled(state.audio.enabled, kbtn(theme, "TEST"))
+                        .on_hover_text("Play preview chime at current volume")
+                        .clicked()
+                    {
+                        actions.push(SettingsAction::TestAudio(SynthSound::AlertChime));
+                    }
                 },
             );
             let toggles = [
@@ -1142,22 +1156,25 @@ fn render_column_one(
                     "Command Execution Clicks",
                     "Tactile acoustic confirmation on command submission",
                     &mut state.audio.clicks,
+                    SynthSound::CommandClick,
                     false,
                 ),
                 (
                     "Realtime Price Tick Pulse",
                     "High-frequency telemetry pulse on incoming trades",
                     &mut state.audio.ticks,
+                    SynthSound::TickUp,
                     false,
                 ),
                 (
                     "Execution & Market Alerts",
                     "Audio chime for order fills & extreme volatility",
                     &mut state.audio.alerts,
+                    SynthSound::OrderFill,
                     true,
                 ),
             ];
-            for (title, sub, val_ptr, is_last) in toggles {
+            for (title, sub, val_ptr, preview, is_last) in toggles {
                 matrix_row(ui, theme, title, sub, is_last, |ui| {
                     let lbl = if *val_ptr { "ON" } else { "OFF" };
                     if ui
@@ -1166,6 +1183,9 @@ fn render_column_one(
                     {
                         *val_ptr = !*val_ptr;
                         actions.push(SettingsAction::AudioChanged);
+                        if *val_ptr {
+                            actions.push(SettingsAction::TestAudio(preview));
+                        }
                     }
                 });
             }
@@ -1197,7 +1217,8 @@ fn render_column_one(
                     ThemePreference::System,
                 ];
                 let active_idx = prefs.iter().position(|p| *p == theme.preference());
-                if let Some(idx) = seg_group(ui, theme, &["DARK", "LIGHT", "SYSTEM"], active_idx, true)
+                if let Some(idx) =
+                    seg_group(ui, theme, &["DARK", "LIGHT", "SYSTEM"], active_idx, true)
                 {
                     actions.push(SettingsAction::SetTheme(prefs[idx]));
                 }
@@ -1244,9 +1265,13 @@ fn render_column_one(
                 |ui| {
                     let tfs = ["1", "5", "15", "60", "240"];
                     let active_idx = tfs.iter().position(|tf| *tf == active_tf);
-                    if let Some(idx) =
-                        seg_group(ui, theme, &["1M", "5M", "15M", "1H", "4H"], active_idx, true)
-                    {
+                    if let Some(idx) = seg_group(
+                        ui,
+                        theme,
+                        &["1M", "5M", "15M", "1H", "4H"],
+                        active_idx,
+                        true,
+                    ) {
                         actions.push(SettingsAction::SetTimeframe(tfs[idx].to_string()));
                     }
                 },
@@ -1376,17 +1401,13 @@ fn render_column_two(
                 {
                     actions.push(SettingsAction::SignIn);
                 }
-                ui.label(
-                    RichText::new(ident)
-                        .size(10.5)
-                        .strong()
-                        .monospace()
-                        .color(if t.auth.is_some() {
-                            theme.text()
-                        } else {
-                            theme.muted()
-                        }),
-                );
+                ui.label(RichText::new(ident).size(10.5).strong().monospace().color(
+                    if t.auth.is_some() {
+                        theme.text()
+                    } else {
+                        theme.muted()
+                    },
+                ));
             });
             kv_row(ui, theme, "WebSocket Gateway", false, |ui| {
                 let (lbl, col) = if t.ws_connected {
@@ -1394,7 +1415,13 @@ fn render_column_two(
                 } else {
                     ("DISCONNECTED", theme.down())
                 };
-                ui.label(RichText::new(lbl).size(10.5).strong().monospace().color(col));
+                ui.label(
+                    RichText::new(lbl)
+                        .size(10.5)
+                        .strong()
+                        .monospace()
+                        .color(col),
+                );
             });
             kv_row(ui, theme, "Messages Ingested", false, |ui| {
                 ui.label(
@@ -1407,11 +1434,14 @@ fn render_column_two(
             });
             kv_row(ui, theme, "Terminal Build Version", false, |ui| {
                 ui.label(
-                    RichText::new(format!("v{}-ENTERPRISE (Native Rust)", env!("CARGO_PKG_VERSION")))
-                        .size(10.5)
-                        .strong()
-                        .monospace()
-                        .color(theme.text()),
+                    RichText::new(format!(
+                        "v{}-ENTERPRISE (Native Rust)",
+                        env!("CARGO_PKG_VERSION")
+                    ))
+                    .size(10.5)
+                    .strong()
+                    .monospace()
+                    .color(theme.text()),
                 );
             });
             kv_row(ui, theme, "Primary Cluster Host", true, |ui| {
@@ -1429,7 +1459,13 @@ fn render_column_two(
     let loc_label = state
         .detected_locale
         .as_ref()
-        .map(|l| format!("{} · {}", l.country_code, l.language_code.to_ascii_uppercase()))
+        .map(|l| {
+            format!(
+                "{} · {}",
+                l.country_code,
+                l.language_code.to_ascii_uppercase()
+            )
+        })
         .unwrap_or_else(|| "IP AUTO".to_string());
     panel_card(
         ui,
@@ -1873,21 +1909,28 @@ fn render_column_two(
                 .unwrap_or_else(|| {
                     "Send a test alert across enabled local and webhook channels".to_string()
                 });
-            matrix_row(ui, theme, "Channel Diagnostics", &test_subtitle, true, |ui| {
-                let lbl = if state.testing_alert_delivery {
-                    "SENDING…"
-                } else {
-                    "TEST ALERT"
-                };
-                if ui
-                    .add_enabled(!state.testing_alert_delivery, kbtn(theme, lbl))
-                    .clicked()
-                {
-                    state.testing_alert_delivery = true;
-                    state.alert_test_status = None;
-                    actions.push(SettingsAction::TestAlertDelivery);
-                }
-            });
+            matrix_row(
+                ui,
+                theme,
+                "Channel Diagnostics",
+                &test_subtitle,
+                true,
+                |ui| {
+                    let lbl = if state.testing_alert_delivery {
+                        "SENDING…"
+                    } else {
+                        "TEST ALERT"
+                    };
+                    if ui
+                        .add_enabled(!state.testing_alert_delivery, kbtn(theme, lbl))
+                        .clicked()
+                    {
+                        state.testing_alert_delivery = true;
+                        state.alert_test_status = None;
+                        actions.push(SettingsAction::TestAlertDelivery);
+                    }
+                },
+            );
         },
     );
 }

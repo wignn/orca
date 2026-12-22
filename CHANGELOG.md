@@ -4,6 +4,19 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.4.4] - 2026-12-21
+
+### Added
+
+- Added pure-Rust in-memory PCM WAV audio synthesizer (`orca_core::audio`) with a single persistent Windows worker thread (`PlaySoundA`) and per-category rate limiting.
+- Wired `CommandClick`, `TickUp`/`TickDown`, `OrderFill`, and `AlertChime` across Settings Card `01` (with `TEST` button and toggle previews), command/view/symbol changes, live active-symbol ticks, DOM/paper order execution, auto-close mark-to-market trades, and Sentinel/price alerts.
+
+### Fixed
+
+- Tightened F1 Monitor Watchlist right-column spacing and badge sizing so `PERP`/`SPOT` badges no longer clip on favorited rows.
+- Replaced `egui::Image` spinner fallback in F2 Alpha Watchlist with `try_load_texture` static monogram badges to stop loading flicker, and added dark circular backdrops for light-on-transparent icons (`XRP`, `HYPE`).
+- Set `CloseOnClickOutside` on `IND`, split layout, and `FLOW` popups so clicking `"Search indicators…"` or toggling checkboxes no longer closes the menu.
+
 ## [3.4.3] - 2026-12-21
 
 ### Changed

@@ -197,7 +197,11 @@ impl OrcaApp {
         self.apply_ai_chart_command_for_slot(None, cmd);
     }
 
-    pub(super) fn apply_ai_chart_command_for_slot(&mut self, slot: Option<usize>, cmd: AiChartCommand) {
+    pub(super) fn apply_ai_chart_command_for_slot(
+        &mut self,
+        slot: Option<usize>,
+        cmd: AiChartCommand,
+    ) {
         if let AiChartCommand::RunPiaScript {
             script,
             initial_capital,
@@ -213,7 +217,9 @@ impl OrcaApp {
                 if s < 1 || s > max_slots {
                     self.push_log(
                         "WARN",
-                        format!("AI command skipped: slot #{s} outside visible range #1..#{max_slots}"),
+                        format!(
+                            "AI command skipped: slot #{s} outside visible range #1..#{max_slots}"
+                        ),
                     );
                     return;
                 }
@@ -396,7 +402,10 @@ impl OrcaApp {
                     ) {
                         Ok(_) => (None, true, false),
                         Err(err) => (
-                            Some(format!("AI Zone skipped on slot #{}: {err}", target_idx + 1)),
+                            Some(format!(
+                                "AI Zone skipped on slot #{}: {err}",
+                                target_idx + 1
+                            )),
                             false,
                             false,
                         ),
@@ -736,7 +745,6 @@ impl OrcaApp {
         }
     }
 
-
     pub(super) fn bars_snapshot_for(chart: &OrcaChartPanel) -> Vec<BarSnapshot> {
         chart
             .bars()
@@ -833,6 +841,7 @@ impl OrcaApp {
             );
             self.push_log("INFO", format!("SENTINEL: {}", alert.summary));
             self.set_cmd_hint(msg);
+            self.play_alert_sound();
             self.alpha_ai.sentinel_alerts.insert(0, alert);
             self.alpha_ai.sentinel_alerts.truncate(20);
         }
@@ -854,5 +863,4 @@ impl OrcaApp {
             self.run_sentinel_scan(false);
         }
     }
-
 }

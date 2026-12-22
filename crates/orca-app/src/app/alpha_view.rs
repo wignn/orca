@@ -230,17 +230,15 @@ impl OrcaApp {
                                     theme.accent(),
                                 );
                                 ui.label(
-                                    RichText::new(
-                                        mapped_sym.unwrap_or("UNSUPPORTED INSTRUMENT"),
-                                    )
-                                    .size(11.0)
-                                    .strong()
-                                    .monospace()
-                                    .color(if mapped_sym.is_some() {
-                                        theme.text()
-                                    } else {
-                                        theme.warn()
-                                    }),
+                                    RichText::new(mapped_sym.unwrap_or("UNSUPPORTED INSTRUMENT"))
+                                        .size(11.0)
+                                        .strong()
+                                        .monospace()
+                                        .color(if mapped_sym.is_some() {
+                                            theme.text()
+                                        } else {
+                                            theme.warn()
+                                        }),
                                 );
                                 for (res_label, tf_code) in
                                     [("1m", "1"), ("5m", "5"), ("15m", "15")]
@@ -450,7 +448,10 @@ impl OrcaApp {
 
         let tabs_rect = egui::Rect::from_min_max(
             hdr_rect.min,
-            egui::Pos2::new((hdr_rect.right() - 28.0).max(hdr_rect.left()), hdr_rect.bottom()),
+            egui::Pos2::new(
+                (hdr_rect.right() - 28.0).max(hdr_rect.left()),
+                hdr_rect.bottom(),
+            ),
         );
         let mut hdr_ui = ui.new_child(
             egui::UiBuilder::new()
@@ -498,7 +499,10 @@ impl OrcaApp {
             }
         }
         let close_rect = egui::Rect::from_min_max(
-            egui::Pos2::new((hdr_rect.right() - 28.0).max(hdr_rect.left()), hdr_rect.top()),
+            egui::Pos2::new(
+                (hdr_rect.right() - 28.0).max(hdr_rect.left()),
+                hdr_rect.top(),
+            ),
             hdr_rect.max,
         );
         let mut close_ui = ui.new_child(
@@ -565,7 +569,8 @@ impl OrcaApp {
                                 let keep_committee = self.alpha_ai.committee_mode;
                                 let keep_sentinel_cfg = self.alpha_ai.sentinel_config.clone();
                                 let keep_sentinel_alerts = self.alpha_ai.sentinel_alerts.clone();
-                                let keep_sentinel_map = self.alpha_ai.sentinel_last_alert_ms.clone();
+                                let keep_sentinel_map =
+                                    self.alpha_ai.sentinel_last_alert_ms.clone();
                                 let keep_risk = self.alpha_ai.latest_risk.clone();
                                 self.alpha_ai = AiAgentPanelState {
                                     committee_mode: keep_committee,
@@ -581,9 +586,12 @@ impl OrcaApp {
                                 if primary_removed > 0 {
                                     let _ = self.persist_alpha_drawings();
                                 }
-                                let active_sec = self.alpha_split.mode.slot_count().saturating_sub(1);
+                                let active_sec =
+                                    self.alpha_split.mode.slot_count().saturating_sub(1);
                                 let mut sec_removed = 0usize;
-                                for sec in self.alpha_split.secondary_slots.iter_mut().take(active_sec) {
+                                for sec in
+                                    self.alpha_split.secondary_slots.iter_mut().take(active_sec)
+                                {
                                     sec_removed += sec.chart.clear_ai_drawings();
                                 }
                                 if sec_removed > 0 {
@@ -698,10 +706,8 @@ impl OrcaApp {
                         .get(&self.active_symbol)
                         .map(|tick| tick.p)
                         .or_else(|| self.chart_panel.bars().last().map(|b| b.close));
-                    let session_vp =
-                        compute_session_volume_profile(self.chart_panel.bars(), 24);
-                    let latest_cvd =
-                        compute_cvd_series(self.chart_panel.bars()).last().copied();
+                    let session_vp = compute_session_volume_profile(self.chart_panel.bars(), 24);
+                    let latest_cvd = compute_cvd_series(self.chart_panel.bars()).last().copied();
                     if let Some(action) = render_dom_ladder_panel(
                         ui,
                         &self.theme,
@@ -719,8 +725,12 @@ impl OrcaApp {
             });
     }
 
-
-    pub(super) fn render_alpha_bottom_dock(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, tab: BottomTab) {
+    pub(super) fn render_alpha_bottom_dock(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        tab: BottomTab,
+    ) {
         Frame::NONE
             .inner_margin(Margin::symmetric(8, 6))
             .show(ui, |ui| {
@@ -773,6 +783,7 @@ impl OrcaApp {
                                 match action {
                                     PaperPanelAction::Changed => self.save_paper_account(),
                                     PaperPanelAction::Opened(pos_id) => {
+                                        self.play_order_fill_sound();
                                         self.save_paper_account();
                                         if let Some(png) =
                                             self.capture_journal_snapshot(ctx, &pos_id, "entry")
@@ -782,9 +793,10 @@ impl OrcaApp {
                                         self.sync_alpha_chart_overlays();
                                     }
                                     PaperPanelAction::Closed(closed) => {
+                                        self.play_order_fill_sound();
                                         self.save_paper_account();
-                                        let exit_png = self
-                                            .capture_journal_snapshot(ctx, &closed.id, "exit");
+                                        let exit_png =
+                                            self.capture_journal_snapshot(ctx, &closed.id, "exit");
                                         self.alpha_journal.record_closed_trade(
                                             &closed,
                                             &self.active_tf,
@@ -803,11 +815,9 @@ impl OrcaApp {
                             }
                         }
                         BottomTab::Journal => {
-                            if let Some(action) = render_journal_panel(
-                                ui,
-                                &self.theme,
-                                &mut self.alpha_journal,
-                            ) {
+                            if let Some(action) =
+                                render_journal_panel(ui, &self.theme, &mut self.alpha_journal)
+                            {
                                 match action {
                                     JournalPanelAction::Changed => self.save_trade_journal(),
                                     JournalPanelAction::ExportCsv => {
@@ -837,7 +847,6 @@ impl OrcaApp {
                     });
             });
     }
-
 
     pub(super) fn render_alpha_date_picker(&mut self, ctx: &egui::Context) {
         if !self.alpha_date_open {
@@ -888,7 +897,6 @@ impl OrcaApp {
         }
         self.alpha_date_open = open;
     }
-
 
     pub(super) fn render_alpha_replay(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let theme = self.theme.clone();
@@ -970,5 +978,4 @@ impl OrcaApp {
             ctx.request_repaint_after(Duration::from_millis(35));
         }
     }
-
 }

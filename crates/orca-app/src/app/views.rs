@@ -61,7 +61,6 @@ impl OrcaApp {
         }
     }
 
-
     pub(super) fn render_log_view(&mut self, ui: &mut egui::Ui) {
         Frame::NONE
             .fill(self.theme.panel())
@@ -143,7 +142,8 @@ impl OrcaApp {
                         .and_then(|json| self.core.db().set_setting(AI_AGENT_CONFIG_KEY, &json))
                     {
                         self.settings_state.ai_status = Some((err, true));
-                    } else if let Err(err) = persist_keyring_credentials(&cfg.base_url, &cfg.api_key)
+                    } else if let Err(err) =
+                        persist_keyring_credentials(&cfg.base_url, &cfg.api_key)
                     {
                         self.settings_state.ai_config = cfg;
                         self.settings_state.credential_error = Some(err);
@@ -200,6 +200,11 @@ impl OrcaApp {
                 SettingsAction::AudioChanged => {
                     if let Ok(json) = serde_json::to_string(&self.settings_state.audio) {
                         let _ = self.core.db().set_setting(AUDIO_CONFIG_KEY, &json);
+                    }
+                }
+                SettingsAction::TestAudio(sound) => {
+                    if self.settings_state.audio.enabled {
+                        orca_core::audio::play_sound(sound, self.settings_state.audio.volume);
                     }
                 }
                 SettingsAction::SetTheme(pref) => {
@@ -284,17 +289,22 @@ impl OrcaApp {
                     });
                 }
                 SettingsAction::AlertDeliveryChanged => {
-                    if let Err(err) = self.settings_state.alert_delivery.save_to_db(self.core.db()) {
+                    if let Err(err) = self
+                        .settings_state
+                        .alert_delivery
+                        .save_to_db(self.core.db())
+                    {
                         self.push_log("WARN", err);
                     }
                 }
                 SettingsAction::TestAlertDelivery => {
                     let cfg = self.settings_state.alert_delivery.clone();
-                    let volume = if self.settings_state.audio.enabled && self.settings_state.audio.alerts {
-                        self.settings_state.audio.volume
-                    } else {
-                        0.0
-                    };
+                    let volume =
+                        if self.settings_state.audio.enabled && self.settings_state.audio.alerts {
+                            self.settings_state.audio.volume
+                        } else {
+                            0.0
+                        };
                     let sym = self.active_symbol.clone();
                     let price = self.ticks.get(&sym).map(|t| t.p).unwrap_or(0.0);
                     let title = format!("ORCA Test Alert · {sym}");
@@ -331,7 +341,6 @@ impl OrcaApp {
             }
         }
     }
-
 
     pub(super) fn render_active_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         match self.active_view {
@@ -435,7 +444,6 @@ impl OrcaApp {
         }
     }
 
-
     pub(super) fn render_research_view(&mut self, ui: &mut egui::Ui) {
         let actions = render_research_view(
             ui,
@@ -457,7 +465,6 @@ impl OrcaApp {
             }
         }
     }
-
 
     pub(super) fn render_global_map_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         while let Ok((key, decoded)) = self.map_tile_rx.try_recv() {
@@ -483,7 +490,6 @@ impl OrcaApp {
             self.spawn_map_tile_fetches();
         }
     }
-
 
     pub(super) fn persist_news_locale(&self) {
         if let Ok(json) = serde_json::to_string(&self.settings_state.news_locale) {
@@ -729,6 +735,44 @@ impl OrcaApp {
                     }
                 }
             }
+        }
+    }
+
+    pub(super) fn play_click_sound(&self) {
+        if self.settings_state.audio.enabled && self.settings_state.audio.clicks {
+            orca_core::audio::play_sound(
+                orca_core::audio::SynthSound::CommandClick,
+                self.settings_state.audio.volume,
+            );
+        }
+    }
+
+    pub(super) fn play_tick_sound(&self, dir: i8) {
+        if self.settings_state.audio.enabled && self.settings_state.audio.ticks && dir != 0 {
+            let sound = if dir > 0 {
+                orca_core::audio::SynthSound::TickUp
+            } else {
+                orca_core::audio::SynthSound::TickDown
+            };
+            orca_core::audio::play_sound(sound, self.settings_state.audio.volume);
+        }
+    }
+
+    pub(super) fn play_order_fill_sound(&self) {
+        if self.settings_state.audio.enabled && self.settings_state.audio.alerts {
+            orca_core::audio::play_sound(
+                orca_core::audio::SynthSound::OrderFill,
+                self.settings_state.audio.volume,
+            );
+        }
+    }
+
+    pub(super) fn play_alert_sound(&self) {
+        if self.settings_state.audio.enabled && self.settings_state.audio.alerts {
+            orca_core::audio::play_sound(
+                orca_core::audio::SynthSound::AlertChime,
+                self.settings_state.audio.volume,
+            );
         }
     }
 }

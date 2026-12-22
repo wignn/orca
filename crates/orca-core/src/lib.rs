@@ -6,6 +6,7 @@ use std::time::Duration;
 pub mod ai_agent;
 pub mod ai_credentials;
 pub mod alert_delivery;
+pub mod audio;
 pub mod auth;
 pub mod chart_history;
 pub mod daily_change;
@@ -139,7 +140,11 @@ pub enum CoreEvent {
     Error(String),
 }
 
-fn push_event(events: &Mutex<Vec<CoreEvent>>, repaint: &(dyn Fn() + Send + Sync), event: CoreEvent) {
+fn push_event(
+    events: &Mutex<Vec<CoreEvent>>,
+    repaint: &(dyn Fn() + Send + Sync),
+    event: CoreEvent,
+) {
     {
         let mut guard = match events.lock() {
             Ok(g) => g,
@@ -498,7 +503,9 @@ mod tests {
             })
         );
         assert_eq!(
-            map_realtime_event(&pia::RealtimeEvent::Orderbook(serde_json::json!({"bids": []}))),
+            map_realtime_event(&pia::RealtimeEvent::Orderbook(
+                serde_json::json!({"bids": []})
+            )),
             None
         );
 

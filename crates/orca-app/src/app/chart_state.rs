@@ -7,7 +7,6 @@ impl OrcaApp {
         self.symbol_search.open();
     }
 
-
     pub(super) fn reset_to_sample_bars(&mut self, tag: &str) {
         self.chart_panel.load_sample_bars();
         self.last_candles_summary = Some(format!(
@@ -233,13 +232,13 @@ impl OrcaApp {
         self.alpha_last_layout_fingerprint = self.current_alpha_layout_fingerprint();
     }
 
-
     pub(super) fn select_symbol(&mut self, symbol: String) {
         let clean = symbol.trim().to_ascii_uppercase();
         if clean.is_empty() {
             return;
         }
         if self.active_symbol != clean {
+            self.play_click_sound();
             self.flush_alpha_state();
             let _ = self.chart_panel.clear_chart_drawings();
             self.alpha_loaded_drawings.remove(&clean);
@@ -313,11 +312,16 @@ impl OrcaApp {
         if self.auth.is_none() || self.core.is_cancelled() {
             return;
         }
-        let targets = self.monitor.collect_daily_change_targets(&self.active_symbol);
+        let targets = self
+            .monitor
+            .collect_daily_change_targets(&self.active_symbol);
         self.enqueue_daily_change_symbols(targets);
     }
 
-    pub(super) fn enqueue_daily_change_symbols(&mut self, symbols: impl IntoIterator<Item = String>) {
+    pub(super) fn enqueue_daily_change_symbols(
+        &mut self,
+        symbols: impl IntoIterator<Item = String>,
+    ) {
         if self.auth.is_none() || self.core.is_cancelled() {
             return;
         }
@@ -390,12 +394,10 @@ impl OrcaApp {
                     Ok(payload) => {
                         let now_ms = Utc::now().timestamp_millis();
                         let computed = orca_core::daily_change::compute_daily_change_from_payload(
-                            &req_sym,
-                            &payload,
-                            now_ms,
+                            &req_sym, &payload, now_ms,
                         );
-                        let ok = computed.baseline_close.is_some()
-                            || computed.spark_closes.len() >= 2;
+                        let ok =
+                            computed.baseline_close.is_some() || computed.spark_closes.len() >= 2;
                         events.emit(CoreEvent::DailyChangeLoaded {
                             symbol: req_sym,
                             baseline_close: computed.baseline_close,
@@ -562,7 +564,10 @@ impl OrcaApp {
         }
         self.detached_charts.push(win);
         self.set_cmd_hint(format!("Detached chart: {clean_sym} ({clean_tf})"));
-        self.push_log("INFO", format!("Opened detached chart {clean_sym} tf={clean_tf}"));
+        self.push_log(
+            "INFO",
+            format!("Opened detached chart {clean_sym} tf={clean_tf}"),
+        );
     }
 
     pub(super) fn symbol_quote(&self, symbol: &str) -> (Option<f64>, Option<f64>) {
@@ -607,9 +612,7 @@ impl OrcaApp {
         if !unique_syms.is_empty() && !self.core.is_cancelled() {
             let pia = Arc::clone(self.core.pia());
             self.core.spawn(async move {
-                let _ = pia
-                    .subscribe_symbols(unique_syms, None, Some(true))
-                    .await;
+                let _ = pia.subscribe_symbols(unique_syms, None, Some(true)).await;
             });
         }
     }
@@ -666,7 +669,8 @@ impl OrcaApp {
     pub(super) fn sync_chart_legend_logos(&mut self, ctx: &egui::Context) {
         self.monitor.symbol_logos.poll_uploads(ctx);
         let active_sec = self.alpha_split.mode.slot_count().saturating_sub(1);
-        let mut needed_syms: Vec<String> = Vec::with_capacity(1 + active_sec + self.detached_charts.len());
+        let mut needed_syms: Vec<String> =
+            Vec::with_capacity(1 + active_sec + self.detached_charts.len());
         needed_syms.push(self.active_symbol.clone());
         for sec in self.alpha_split.secondary_slots.iter().take(active_sec) {
             needed_syms.push(sec.symbol.clone());
@@ -693,7 +697,6 @@ impl OrcaApp {
         }
     }
 
-
     pub(super) fn record_recent_symbol(&mut self, symbol: &str) {
         let clean = symbol.trim().to_ascii_uppercase();
         if clean.is_empty() {
@@ -702,10 +705,10 @@ impl OrcaApp {
         self.recent_symbols.retain(|s| s != &clean);
         self.recent_symbols.insert(0, clean);
         self.recent_symbols.truncate(MAX_RECENT_SYMBOLS);
-        self.symbol_search.set_recent_symbols(self.recent_symbols.clone());
+        self.symbol_search
+            .set_recent_symbols(self.recent_symbols.clone());
         if let Ok(json) = serde_json::to_string(&self.recent_symbols) {
             let _ = self.core.db().set_setting(RECENT_SYMBOLS_KEY, &json);
         }
     }
-
 }
