@@ -1,18 +1,20 @@
 mod analysis;
+mod prompt;
 mod provider;
 mod runner;
-mod tools;
 #[cfg(test)]
 mod tests;
+mod tools;
 
 pub use self::analysis::compute_technical_analysis;
+pub use self::prompt::build_institutional_system_prompt;
 pub use self::provider::{
     load_config_with_keyring, parse_provider_body, persist_keyring_credentials, provider_endpoint,
     redact_secret, remote_http_origin, serialize_config_without_secret, split_thought_and_content,
     test_ai_connection,
 };
 pub use self::runner::run_agent_turn;
-pub use self::tools::{ai_tool_definitions, build_institutional_system_prompt};
+pub use self::tools::ai_tool_definitions;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -83,7 +85,6 @@ pub const AI_PROVIDER_PRESETS: [(&str, &str, &str); 5] = [
     ("Ollama", "http://localhost:11434/v1", "llama3.1"),
 ];
 
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BarSnapshot {
     pub timestamp_secs: i64,
@@ -143,6 +144,12 @@ pub enum AiChartCommand {
         kind: String,
         label: Option<String>,
         color_hex: Option<String>,
+        #[serde(default)]
+        shape: Option<String>,
+        #[serde(default)]
+        ts3: Option<i64>,
+        #[serde(default)]
+        price3: Option<f64>,
     },
     Fibonacci {
         kind: String,
@@ -197,6 +204,20 @@ pub enum AiChartCommand {
         target_ts: Option<i64>,
         target_price: Option<f64>,
         color_hex: Option<String>,
+        #[serde(default)]
+        font_size: Option<f32>,
+    },
+    GenericDrawing {
+        tool: String,
+        points: Vec<(i64, f64)>,
+        label: Option<String>,
+        text: Option<String>,
+        color_hex: Option<String>,
+        fill_hex: Option<String>,
+        line_style: Option<String>,
+        stroke_width: Option<f32>,
+        font_size: Option<f32>,
+        closed: Option<bool>,
     },
     ManageIndicator {
         action: String,
@@ -363,4 +384,3 @@ impl AgentTurnContext {
             .or_else(|| self.visible_charts.first()))
     }
 }
-

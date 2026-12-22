@@ -2,6 +2,7 @@ pub mod ai_agent;
 #[allow(dead_code)] // Wired into AlphaWorkspaceState in Step 6.
 pub mod alerts;
 pub mod dom;
+pub(crate) mod drawing_rail;
 pub mod journal;
 #[allow(dead_code)] // Wired into AlphaWorkspaceState in Step 6.
 pub mod paper;

@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/orca-core", "crates/orca-app"]
 
 [workspace.package]
-version = "3.4.5"
+version = "3.4.6"
 edition = "2021"
 rust-version = "1.95"
 
@@ -24,7 +24,7 @@ pia-sdk = "0.1.1"
 tradingview-rs = { git = "https://github.com/vnquants/tradingview-rs.git", rev = "5794fe4a6f0cfc94383d588f59a389b2ab193389", default-features = false, features = ["rustls-tls"] }
 egui = "0.37"
 eframe = "0.37"
-egui-charts = { git = "https://github.com/userFRM/egui-charts", branch = "main" }
+egui-charts = { git = "https://github.com/userFRM/egui-charts", branch = "main", features = ["color-emoji"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 sha2 = "0.10"
 zip = { version = "2", default-features = false, features = ["deflate"] }

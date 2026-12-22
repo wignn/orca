@@ -258,19 +258,7 @@ impl OrcaApp {
                 DateTime::from_timestamp(secs, 0).unwrap_or_else(Utc::now)
             };
             let parse_color = |hex: Option<&str>, fallback: [u8; 4]| -> [u8; 4] {
-                let Some(raw) = hex.and_then(|h| h.trim().strip_prefix('#')) else {
-                    return fallback;
-                };
-                if raw.len() == 6 {
-                    if let (Ok(r), Ok(g), Ok(b)) = (
-                        u8::from_str_radix(&raw[0..2], 16),
-                        u8::from_str_radix(&raw[2..4], 16),
-                        u8::from_str_radix(&raw[4..6], 16),
-                    ) {
-                        return [r, g, b, 255];
-                    }
-                }
-                fallback
+                parse_rgba_hex(hex, fallback)
             };
             let parse_style = |raw: Option<&str>| -> Option<LineStyle> {
                 match raw?.trim().to_ascii_lowercase().as_str() {
@@ -342,14 +330,32 @@ impl OrcaApp {
                     line_style,
                 } => {
                     let col = parse_color(color_hex.as_deref(), [56, 189, 248, 255]);
-                    let tool = match mode.as_str() {
-                        "ray" => DrawingToolType::Ray,
-                        "extended" => DrawingToolType::ExtendedLine,
-                        _ => DrawingToolType::TrendLine,
+                    let (tool, pts) = match mode.as_str() {
+                        "ray" => (
+                            DrawingToolType::Ray,
+                            vec![(to_dt(ts1), price1), (to_dt(ts2), price2)],
+                        ),
+                        "extended" => (
+                            DrawingToolType::ExtendedLine,
+                            vec![(to_dt(ts1), price1), (to_dt(ts2), price2)],
+                        ),
+                        "info_line" => (
+                            DrawingToolType::InfoLine,
+                            vec![(to_dt(ts1), price1), (to_dt(ts2), price2)],
+                        ),
+                        "trend_angle" => (
+                            DrawingToolType::TrendAngle,
+                            vec![(to_dt(ts1), price1), (to_dt(ts2), price2)],
+                        ),
+                        "cross_line" => (DrawingToolType::CrossLine, vec![(to_dt(ts1), price1)]),
+                        _ => (
+                            DrawingToolType::TrendLine,
+                            vec![(to_dt(ts1), price1), (to_dt(ts2), price2)],
+                        ),
                     };
                     match target_chart.create_styled_drawing(
                         tool,
-                        &[(to_dt(ts1), price1), (to_dt(ts2), price2)],
+                        &pts,
                         Some(col),
                         None,
                         parse_style(line_style.as_deref()),
@@ -377,6 +383,9 @@ impl OrcaApp {
                     kind,
                     label,
                     color_hex,
+                    shape,
+                    ts3,
+                    price3,
                 } => {
                     let default_col = if kind.contains("bull") || kind == "demand" {
                         [34, 197, 94, 220]
@@ -389,9 +398,24 @@ impl OrcaApp {
                     };
                     let col = parse_color(color_hex.as_deref(), default_col);
                     let fill = [col[0], col[1], col[2], 42];
+                    let tool = match shape.as_deref().unwrap_or("rect") {
+                        "rotated_rect" => DrawingToolType::RotatedRect,
+                        "circle" => DrawingToolType::Circle,
+                        "ellipse" => DrawingToolType::Ellipse,
+                        "price_range" => DrawingToolType::PriceRange,
+                        "date_range" => DrawingToolType::DateRange,
+                        "date_and_price_range" => DrawingToolType::DateAndPriceRange,
+                        _ => DrawingToolType::Rect,
+                    };
+                    let mut pts = vec![(to_dt(ts1), price1), (to_dt(ts2), price2)];
+                    if tool == DrawingToolType::RotatedRect {
+                        if let (Some(t3), Some(p3)) = (ts3, price3) {
+                            pts.push((to_dt(t3), p3));
+                        }
+                    }
                     match target_chart.create_styled_drawing(
-                        DrawingToolType::Rect,
-                        &[(to_dt(ts1), price1), (to_dt(ts2), price2)],
+                        tool,
+                        &pts,
                         Some(col),
                         Some(fill),
                         Some(LineStyle::Solid),
@@ -423,23 +447,30 @@ impl OrcaApp {
                     color_hex,
                 } => {
                     let col = parse_color(color_hex.as_deref(), [255, 158, 50, 255]);
-                    let (tool, pts) = if kind == "extension" {
+                    let two_pts = vec![(to_dt(ts1), price1), (to_dt(ts2), price2)];
+                    let three_pts = |two: Vec<(DateTime<Utc>, f64)>| {
                         if let (Some(t3), Some(p3)) = (ts3, price3) {
-                            (
-                                DrawingToolType::FibonacciExtension,
-                                vec![(to_dt(ts1), price1), (to_dt(ts2), price2), (to_dt(t3), p3)],
-                            )
+                            vec![(to_dt(ts1), price1), (to_dt(ts2), price2), (to_dt(t3), p3)]
                         } else {
-                            (
-                                DrawingToolType::FibonacciRetracement,
-                                vec![(to_dt(ts1), price1), (to_dt(ts2), price2)],
-                            )
+                            two
                         }
-                    } else {
-                        (
-                            DrawingToolType::FibonacciRetracement,
-                            vec![(to_dt(ts1), price1), (to_dt(ts2), price2)],
-                        )
+                    };
+                    let (tool, pts) = match kind.as_str() {
+                        "extension" => (DrawingToolType::FibonacciExtension, three_pts(two_pts)),
+                        "channel" => (DrawingToolType::FibonacciChannel, three_pts(two_pts)),
+                        "time_zones" => (DrawingToolType::FibonacciTimeZones, two_pts),
+                        "speed_fan" => (DrawingToolType::FibonacciSpeedFan, two_pts),
+                        "trend_time" => (DrawingToolType::TrendBasedFibTime, three_pts(two_pts)),
+                        "circles" => (DrawingToolType::FibonacciCircles, two_pts),
+                        "spiral" => (DrawingToolType::FibonacciSpiral, two_pts),
+                        "arcs" => (DrawingToolType::FibonacciSpeedResistanceArcs, two_pts),
+                        "wedge" => (DrawingToolType::FibonacciWedge, three_pts(two_pts)),
+                        "pitchfan" => (DrawingToolType::Pitchfan, three_pts(two_pts)),
+                        "gann_box" => (DrawingToolType::GannBox, two_pts),
+                        "gann_fixed" => (DrawingToolType::GannFixed, two_pts),
+                        "gann_square" => (DrawingToolType::GannSquare, two_pts),
+                        "gann_fan" => (DrawingToolType::GannFan, two_pts),
+                        _ => (DrawingToolType::FibonacciRetracement, two_pts),
                     };
                     match target_chart.create_styled_drawing(
                         tool,
@@ -475,27 +506,25 @@ impl OrcaApp {
                     color_hex,
                 } => {
                     let col = parse_color(color_hex.as_deref(), [56, 189, 248, 255]);
+                    let three_pts = vec![
+                        (to_dt(ts1), price1),
+                        (to_dt(ts2), price2),
+                        (to_dt(ts3), price3),
+                    ];
                     let (tool, pts) = match kind.as_str() {
                         "regression" => (
                             DrawingToolType::RegressionTrend,
                             vec![(to_dt(ts1), price1), (to_dt(ts2), price2)],
                         ),
-                        "pitchfork" => (
-                            DrawingToolType::Pitchfork,
-                            vec![
-                                (to_dt(ts1), price1),
-                                (to_dt(ts2), price2),
-                                (to_dt(ts3), price3),
-                            ],
-                        ),
-                        _ => (
-                            DrawingToolType::ParallelChannel,
-                            vec![
-                                (to_dt(ts1), price1),
-                                (to_dt(ts2), price2),
-                                (to_dt(ts3), price3),
-                            ],
-                        ),
+                        "flat_top_bottom" => (DrawingToolType::FlatTopBottom, three_pts),
+                        "disjoint" => (DrawingToolType::DisjointChannel, three_pts),
+                        "pitchfork" => (DrawingToolType::Pitchfork, three_pts),
+                        "schiff_pitchfork" => (DrawingToolType::SchiffPitchfork, three_pts),
+                        "modified_schiff_pitchfork" => {
+                            (DrawingToolType::ModifiedSchiffPitchfork, three_pts)
+                        }
+                        "inside_pitchfork" => (DrawingToolType::InsidePitchfork, three_pts),
+                        _ => (DrawingToolType::ParallelChannel, three_pts),
                     };
                     match target_chart.create_styled_drawing(
                         tool,
@@ -569,9 +598,17 @@ impl OrcaApp {
                     let tool = match pattern.as_str() {
                         "abcd" => DrawingToolType::ABCDPattern,
                         "xabcd" => DrawingToolType::XABCDPattern,
+                        "cypher" => DrawingToolType::CypherPattern,
+                        "head_and_shoulders" => DrawingToolType::HeadAndShoulders,
+                        "three_drives" => DrawingToolType::ThreeDrivesPattern,
                         "elliott_correction" => DrawingToolType::ElliottCorrection,
                         "elliott_impulse" => DrawingToolType::ElliottImpulse,
-                        "head_and_shoulders" => DrawingToolType::HeadAndShoulders,
+                        "elliott_triangle" => DrawingToolType::ElliottTriangle,
+                        "elliott_double_combo" => DrawingToolType::ElliottDoubleCombo,
+                        "elliott_triple_combo" => DrawingToolType::ElliottTripleCombo,
+                        "cyclic_lines" => DrawingToolType::CyclicLines,
+                        "time_cycles" => DrawingToolType::TimeCycles,
+                        "sine_line" => DrawingToolType::SineLine,
                         _ => DrawingToolType::TrianglePattern,
                     };
                     let pts: Vec<(DateTime<Utc>, f64)> =
@@ -606,15 +643,20 @@ impl OrcaApp {
                     price2,
                     label,
                 } => {
-                    let (tool, pts) = if kind == "fixed_range_vp" {
-                        let t2 = ts2.unwrap_or(last_ts);
-                        let p2 = price2.unwrap_or(price1);
-                        (
-                            DrawingToolType::FixedRangeVolumeProfile,
-                            vec![(to_dt(ts1), price1), (to_dt(t2), p2)],
-                        )
-                    } else {
-                        (DrawingToolType::AnchoredVWAP, vec![(to_dt(ts1), price1)])
+                    let (tool, pts) = match kind.as_str() {
+                        "fixed_range_vp" => {
+                            let t2 = ts2.unwrap_or(last_ts);
+                            let p2 = price2.unwrap_or(price1);
+                            (
+                                DrawingToolType::FixedRangeVolumeProfile,
+                                vec![(to_dt(ts1), price1), (to_dt(t2), p2)],
+                            )
+                        }
+                        "anchored_vp" => (
+                            DrawingToolType::AnchoredVolumeProfile,
+                            vec![(to_dt(ts1), price1)],
+                        ),
+                        _ => (DrawingToolType::AnchoredVWAP, vec![(to_dt(ts1), price1)]),
                     };
                     match target_chart.create_styled_drawing(
                         tool,
@@ -646,6 +688,7 @@ impl OrcaApp {
                     target_ts,
                     target_price,
                     color_hex,
+                    font_size,
                 } => {
                     let default_col = match kind.as_str() {
                         "arrow_up" => [34, 197, 94, 255],
@@ -653,49 +696,99 @@ impl OrcaApp {
                         _ => [255, 158, 50, 255],
                     };
                     let col = parse_color(color_hex.as_deref(), default_col);
+                    let two_pt = vec![
+                        (to_dt(ts), price),
+                        (
+                            to_dt(target_ts.unwrap_or(ts)),
+                            target_price.unwrap_or(price),
+                        ),
+                    ];
                     let (tool, pts) = match kind.as_str() {
-                        "callout" => (
-                            DrawingToolType::Callout,
-                            vec![
-                                (to_dt(ts), price),
-                                (
-                                    to_dt(target_ts.unwrap_or(ts)),
-                                    target_price.unwrap_or(price),
-                                ),
-                            ],
-                        ),
-                        "arrow" => (
-                            DrawingToolType::Arrow,
-                            vec![
-                                (to_dt(ts), price),
-                                (
-                                    to_dt(target_ts.unwrap_or(ts)),
-                                    target_price.unwrap_or(price),
-                                ),
-                            ],
-                        ),
+                        "callout" => (DrawingToolType::Callout, two_pt),
+                        "note" => (DrawingToolType::Note, two_pt),
+                        "price_note" => (DrawingToolType::PriceNote, two_pt),
+                        "signpost" => (DrawingToolType::Signpost, two_pt),
+                        "arrow" => (DrawingToolType::Arrow, two_pt),
+                        "arrow_marker" => (DrawingToolType::ArrowMarker, two_pt),
                         "arrow_up" => (DrawingToolType::ArrowMarkUp, vec![(to_dt(ts), price)]),
                         "arrow_down" => (DrawingToolType::ArrowMarkDown, vec![(to_dt(ts), price)]),
+                        "arrow_left" => (DrawingToolType::ArrowMarkLeft, vec![(to_dt(ts), price)]),
+                        "arrow_right" => {
+                            (DrawingToolType::ArrowMarkRight, vec![(to_dt(ts), price)])
+                        }
+                        "anchored_text" => {
+                            (DrawingToolType::AnchoredText, vec![(to_dt(ts), price)])
+                        }
+                        "pin" => (DrawingToolType::AnchoredNote, vec![(to_dt(ts), price)]),
+                        "table" => (DrawingToolType::Table, vec![(to_dt(ts), price)]),
+                        "comment" => (DrawingToolType::Comment, vec![(to_dt(ts), price)]),
+                        "price_label" => (DrawingToolType::PriceLabel, vec![(to_dt(ts), price)]),
+                        "flag" => (DrawingToolType::FlagNote, vec![(to_dt(ts), price)]),
                         "vertical_line" => {
                             (DrawingToolType::VerticalLine, vec![(to_dt(ts), price)])
                         }
+                        "icon" => (DrawingToolType::FontIcon, vec![(to_dt(ts), price)]),
+                        "sticker" => (DrawingToolType::Sticker, vec![(to_dt(ts), price)]),
                         _ => (DrawingToolType::TextLabel, vec![(to_dt(ts), price)]),
                     };
-                    match target_chart.create_styled_drawing(
-                        tool,
-                        &pts,
-                        Some(col),
-                        None,
-                        None,
-                        Some(1.5),
-                        text.clone(),
+                    let style = crate::charts::DrawingStyleSpec {
+                        color: Some(col),
+                        stroke_width: Some(1.5),
+                        font_size,
+                        label: text.clone(),
                         text,
-                        ai_group,
-                    ) {
+                        group: ai_group,
+                        ..Default::default()
+                    };
+                    match target_chart.create_drawing_with_style(tool, &pts, style) {
                         Ok(_) => (None, true, false),
                         Err(err) => (
                             Some(format!(
                                 "AI Annotation skipped on slot #{}: {err}",
+                                target_idx + 1
+                            )),
+                            false,
+                            false,
+                        ),
+                    }
+                }
+                AiChartCommand::GenericDrawing {
+                    tool,
+                    points,
+                    label,
+                    text,
+                    color_hex,
+                    fill_hex,
+                    line_style,
+                    stroke_width,
+                    font_size,
+                    closed,
+                } => {
+                    let Some(resolved) = resolve_ai_drawing_tool(&tool) else {
+                        return;
+                    };
+                    let pts: Vec<(DateTime<Utc>, f64)> =
+                        points.into_iter().map(|(ts, p)| (to_dt(ts), p)).collect();
+                    let style = crate::charts::DrawingStyleSpec {
+                        color: color_hex
+                            .as_deref()
+                            .map(|h| parse_rgba_hex(Some(h), [56, 189, 248, 255])),
+                        fill_color: fill_hex
+                            .as_deref()
+                            .map(|h| parse_rgba_hex(Some(h), [56, 189, 248, 42])),
+                        line_style: parse_style(line_style.as_deref()),
+                        stroke_width,
+                        font_size,
+                        closed,
+                        label,
+                        text,
+                        group: ai_group,
+                    };
+                    match target_chart.create_drawing_with_style(resolved, &pts, style) {
+                        Ok(_) => (None, true, false),
+                        Err(err) => (
+                            Some(format!(
+                                "AI GenericDrawing ({tool}) skipped on slot #{}: {err}",
                                 target_idx + 1
                             )),
                             false,
@@ -863,4 +956,165 @@ impl OrcaApp {
             self.run_sentinel_scan(false);
         }
     }
+}
+
+fn parse_rgba_hex(hex: Option<&str>, fallback: [u8; 4]) -> [u8; 4] {
+    let Some(raw) = hex.and_then(|h| h.trim().strip_prefix('#')) else {
+        return fallback;
+    };
+    if raw.len() == 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&raw[0..2], 16),
+            u8::from_str_radix(&raw[2..4], 16),
+            u8::from_str_radix(&raw[4..6], 16),
+        ) {
+            return [r, g, b, 255];
+        }
+    } else if raw.len() == 8 {
+        if let (Ok(r), Ok(g), Ok(b), Ok(a)) = (
+            u8::from_str_radix(&raw[0..2], 16),
+            u8::from_str_radix(&raw[2..4], 16),
+            u8::from_str_radix(&raw[4..6], 16),
+            u8::from_str_radix(&raw[6..8], 16),
+        ) {
+            return [r, g, b, a];
+        }
+    }
+    fallback
+}
+
+fn resolve_ai_drawing_tool(raw: &str) -> Option<DrawingToolType> {
+    let key = raw.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+    let tool = match key.as_str() {
+        "horizontal_line" | "horizontalline" | "hline" => DrawingToolType::HorizontalLine,
+        "horizontal_ray" | "horizontalray" | "hray" => DrawingToolType::HorizontalRay,
+        "vertical_line" | "verticalline" | "vline" => DrawingToolType::VerticalLine,
+        "cross_line" | "crossline" => DrawingToolType::CrossLine,
+        "trend_line" | "trendline" | "trend" => DrawingToolType::TrendLine,
+        "ray" => DrawingToolType::Ray,
+        "info_line" | "infoline" | "info" => DrawingToolType::InfoLine,
+        "extended_line" | "extendedline" | "extended" => DrawingToolType::ExtendedLine,
+        "trend_angle" | "trendangle" | "angle" => DrawingToolType::TrendAngle,
+        "parallel_channel" | "parallelchannel" | "channel" => DrawingToolType::ParallelChannel,
+        "regression_trend" | "regressiontrend" | "regression" | "linear_regression" => {
+            DrawingToolType::RegressionTrend
+        }
+        "flat_top_bottom" | "flattopbottom" | "flat_channel" => DrawingToolType::FlatTopBottom,
+        "disjoint_channel" | "disjointchannel" => DrawingToolType::DisjointChannel,
+        "pitchfork" | "andrews_pitchfork" | "andrews" => DrawingToolType::Pitchfork,
+        "schiff_pitchfork" | "schiffpitchfork" | "schiff" => DrawingToolType::SchiffPitchfork,
+        "modified_schiff_pitchfork" | "modifiedschiffpitchfork" | "modified_schiff" => {
+            DrawingToolType::ModifiedSchiffPitchfork
+        }
+        "inside_pitchfork" | "insidepitchfork" => DrawingToolType::InsidePitchfork,
+        "fibonacci_retracement" | "fibonacciretracement" | "fib_retracement" | "fib" => {
+            DrawingToolType::FibonacciRetracement
+        }
+        "fibonacci_extension" | "fibonacciextension" | "fib_extension" | "fib_ext" => {
+            DrawingToolType::FibonacciExtension
+        }
+        "fibonacci_channel" | "fibonaccichannel" | "fib_channel" => {
+            DrawingToolType::FibonacciChannel
+        }
+        "fibonacci_time_zones" | "fibonaccitimezones" | "fib_time_zones" => {
+            DrawingToolType::FibonacciTimeZones
+        }
+        "fibonacci_speed_fan" | "fibonaccispeedfan" | "fib_speed_fan" | "speed_fan" => {
+            DrawingToolType::FibonacciSpeedFan
+        }
+        "trend_based_fib_time" | "trendbasedfibtime" | "fib_trend_time" => {
+            DrawingToolType::TrendBasedFibTime
+        }
+        "fibonacci_circles" | "fibonaccicircles" | "fib_circles" => {
+            DrawingToolType::FibonacciCircles
+        }
+        "fibonacci_spiral" | "fibonaccispiral" | "fib_spiral" | "spiral" => {
+            DrawingToolType::FibonacciSpiral
+        }
+        "fibonacci_speed_resistance_arcs"
+        | "fibonaccispeedresistancearcs"
+        | "fib_arcs"
+        | "arcs" => DrawingToolType::FibonacciSpeedResistanceArcs,
+        "fibonacci_wedge" | "fibonacciwedge" | "fib_wedge" => DrawingToolType::FibonacciWedge,
+        "pitchfan" | "pitch_fan" => DrawingToolType::Pitchfan,
+        "gann_box" | "gannbox" => DrawingToolType::GannBox,
+        "gann_square" | "gannsquare" => DrawingToolType::GannSquare,
+        "gann_fixed" | "gannfixed" => DrawingToolType::GannFixed,
+        "gann_fan" | "gannfan" | "gann" => DrawingToolType::GannFan,
+        "xabcd_pattern" | "xabcdpattern" | "xabcd" => DrawingToolType::XABCDPattern,
+        "cypher_pattern" | "cypherpattern" | "cypher" => DrawingToolType::CypherPattern,
+        "head_and_shoulders" | "headandshoulders" | "h&s" => DrawingToolType::HeadAndShoulders,
+        "abcd_pattern" | "abcdpattern" | "abcd" => DrawingToolType::ABCDPattern,
+        "triangle_pattern" | "trianglepattern" => DrawingToolType::TrianglePattern,
+        "three_drives_pattern" | "threedrivespattern" | "three_drives" => {
+            DrawingToolType::ThreeDrivesPattern
+        }
+        "elliott_impulse" | "elliottimpulse" | "impulse_wave" => DrawingToolType::ElliottImpulse,
+        "elliott_correction" | "elliottcorrection" | "abc" => DrawingToolType::ElliottCorrection,
+        "elliott_triangle" | "elliotttriangle" => DrawingToolType::ElliottTriangle,
+        "elliott_double_combo" | "elliottdoublecombo" | "wxy" => {
+            DrawingToolType::ElliottDoubleCombo
+        }
+        "elliott_triple_combo" | "elliotttriplecombo" | "wxyxz" => {
+            DrawingToolType::ElliottTripleCombo
+        }
+        "cyclic_lines" | "cycliclines" | "cyclic" => DrawingToolType::CyclicLines,
+        "time_cycles" | "timecycles" => DrawingToolType::TimeCycles,
+        "sine_line" | "sineline" | "sine" => DrawingToolType::SineLine,
+        "long_pos" | "longpos" | "long_position" | "longposition" | "long" => {
+            DrawingToolType::LongPos
+        }
+        "short_pos" | "shortpos" | "short_position" | "shortposition" | "short" => {
+            DrawingToolType::ShortPos
+        }
+        "forecast" | "prediction" => DrawingToolType::Forecast,
+        "bars_pattern" | "barspattern" => DrawingToolType::BarsPattern,
+        "ghost_feed" | "ghostfeed" => DrawingToolType::GhostFeed,
+        "projection_tool" | "projectiontool" | "projection" => DrawingToolType::ProjectionTool,
+        "anchored_vwap" | "anchoredvwap" | "avwap" => DrawingToolType::AnchoredVWAP,
+        "fixed_range_volume_profile" | "fixedrangevolumeprofile" | "fixed_range_vp" => {
+            DrawingToolType::FixedRangeVolumeProfile
+        }
+        "anchored_volume_profile" | "anchoredvolumeprofile" | "anchored_vp" => {
+            DrawingToolType::AnchoredVolumeProfile
+        }
+        "measure" | "ruler" => DrawingToolType::Measure,
+        "price_range" | "pricerange" => DrawingToolType::PriceRange,
+        "date_range" | "daterange" | "time_range" => DrawingToolType::DateRange,
+        "date_and_price_range" | "dateandpricerange" => DrawingToolType::DateAndPriceRange,
+        "brush" | "freehand" | "paintbrush" => DrawingToolType::Brush,
+        "highlighter" | "highlight" => DrawingToolType::Highlighter,
+        "arrow_marker" | "arrowmarker" => DrawingToolType::ArrowMarker,
+        "arrow" => DrawingToolType::Arrow,
+        "arrow_mark_up" | "arrowmarkup" | "arrow_up" => DrawingToolType::ArrowMarkUp,
+        "arrow_mark_down" | "arrowmarkdown" | "arrow_down" => DrawingToolType::ArrowMarkDown,
+        "arrow_mark_left" | "arrowmarkleft" | "arrow_left" => DrawingToolType::ArrowMarkLeft,
+        "arrow_mark_right" | "arrowmarkright" | "arrow_right" => DrawingToolType::ArrowMarkRight,
+        "rect" | "rectangle" => DrawingToolType::Rect,
+        "rotated_rect" | "rotatedrect" => DrawingToolType::RotatedRect,
+        "path" | "multipath" => DrawingToolType::Path,
+        "circle" => DrawingToolType::Circle,
+        "ellipse" | "oval" => DrawingToolType::Ellipse,
+        "polyline" | "poly_line" | "multiline" => DrawingToolType::Polyline,
+        "triangle" => DrawingToolType::Triangle,
+        "arc" => DrawingToolType::Arc,
+        "sector" => DrawingToolType::Sector,
+        "curve" | "bezier_quadro" => DrawingToolType::Curve,
+        "double_curve" | "doublecurve" | "bezier_cubic" => DrawingToolType::DoubleCurve,
+        "text_label" | "textlabel" | "text" | "label" => DrawingToolType::TextLabel,
+        "anchored_text" | "anchoredtext" => DrawingToolType::AnchoredText,
+        "note" | "text_note" | "textnote" => DrawingToolType::Note,
+        "price_note" | "pricenote" => DrawingToolType::PriceNote,
+        "anchored_note" | "anchorednote" | "pin" => DrawingToolType::AnchoredNote,
+        "table" => DrawingToolType::Table,
+        "callout" => DrawingToolType::Callout,
+        "comment" => DrawingToolType::Comment,
+        "price_label" | "pricelabel" => DrawingToolType::PriceLabel,
+        "signpost" => DrawingToolType::Signpost,
+        "flag_note" | "flagnote" | "flag" | "flagmark" => DrawingToolType::FlagNote,
+        "font_icon" | "fonticon" | "icon" | "emoji" => DrawingToolType::FontIcon,
+        "sticker" => DrawingToolType::Sticker,
+        _ => return None,
+    };
+    Some(tool)
 }

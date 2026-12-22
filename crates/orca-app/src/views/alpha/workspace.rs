@@ -2,7 +2,6 @@ use egui::{
     vec2, Align, Button, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Ui,
 };
 use egui_charts::{
-    config::DrawingToolType,
     icons::{icons, Icon},
     model::ChartType,
     widget::SeriesId,
@@ -67,12 +66,7 @@ pub(crate) enum Action {
     ToggleSidebar(SidebarTab),
     ToggleBottom(BottomTab),
     CloseBottom,
-    Drawing(Option<DrawingToolType>),
-    Erase,
-    RemoveDrawing,
-    Magnet,
-    LockDrawings,
-    HideDrawings,
+    ShowDrawingToolbar,
     Undo,
     Redo,
     Replay,
@@ -88,7 +82,6 @@ pub(crate) enum Action {
     Range(Range),
     GoToDate,
     Latest,
-    Zoom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,7 +220,7 @@ fn separator(ui: &mut Ui, theme: &OrcaTheme) {
     ui.painter().rect_filled(rect, 0.0, theme.line());
 }
 
-fn rail_divider(ui: &mut Ui, theme: &OrcaTheme) {
+pub(crate) fn rail_divider(ui: &mut Ui, theme: &OrcaTheme) {
     ui.add_space(2.0);
     let (rect, _) = ui.allocate_exact_size(vec2(20.0, 1.0), Sense::hover());
     ui.painter().rect_filled(rect, 0.0, theme.line());
@@ -684,93 +677,6 @@ fn compact_symbol(symbol: &str) -> String {
     }
 }
 
-pub(crate) fn drawing_rail(
-    ui: &mut Ui,
-    theme: &OrcaTheme,
-    current: Option<DrawingToolType>,
-    magnet: bool,
-    locked: bool,
-    hidden: bool,
-) -> Option<Action> {
-    use DrawingToolType as Tool;
-    let mut action = None;
-    ui.vertical_centered(|ui| {
-        ui.spacing_mut().item_spacing.y = 3.0;
-        ui.add_space(4.0);
-        for (icon, label, tool) in [
-            (icons::CROSSHAIR, "Crosshair", None),
-            (icons::TREND_LINE, "Trend line", Some(Tool::TrendLine)),
-            (
-                icons::FIB_RETRACEMENT,
-                "Fibonacci retracement",
-                Some(Tool::FibonacciRetracement),
-            ),
-            (
-                icons::XABCD_PATTERN,
-                "XABCD pattern",
-                Some(Tool::XABCDPattern),
-            ),
-            (
-                icons::LONG_POSITION,
-                "Long position measurement",
-                Some(Tool::LongPos),
-            ),
-            (icons::BRUSH, "Brush", Some(Tool::Brush)),
-            (icons::TEXT, "Text", Some(Tool::TextLabel)),
-            (icons::EMOJI_ICON, "Chart icon", Some(Tool::FontIcon)),
-        ] {
-            if icon_button(ui, theme, icon, label, current == tool, vec2(28.0, 26.0)).clicked() {
-                action = Some(Action::Drawing(tool.filter(|_| current != tool)));
-            }
-        }
-        rail_divider(ui, theme);
-        for (icon, label, selected, next) in [
-            (
-                icons::MEASURE,
-                "Measure",
-                current == Some(Tool::Measure),
-                Action::Drawing(Some(Tool::Measure)),
-            ),
-            (icons::ZOOM_IN, "Zoom in", false, Action::Zoom),
-            (
-                icons::MAGNET,
-                "Snap drawings to price",
-                magnet,
-                Action::Magnet,
-            ),
-            (
-                if locked { icons::LOCK } else { icons::UNLOCK },
-                "Lock drawings",
-                locked,
-                Action::LockDrawings,
-            ),
-            (
-                if hidden { icons::EYE_HIDE } else { icons::EYE },
-                "Hide drawings",
-                hidden,
-                Action::HideDrawings,
-            ),
-            (
-                icons::ERASER,
-                "Erase drawings by clicking",
-                current == Some(Tool::Eraser),
-                Action::Erase,
-            ),
-            (
-                icons::TRASH,
-                "Delete selected drawings",
-                false,
-                Action::RemoveDrawing,
-            ),
-        ] {
-            if icon_button(ui, theme, icon, label, selected, vec2(28.0, 26.0)).clicked() {
-                action = Some(next);
-            }
-        }
-    });
-    action
-}
-
 pub(crate) fn tools_rail(
     ui: &mut Ui,
     theme: &OrcaTheme,
@@ -882,6 +788,7 @@ pub(crate) fn range_bar(
     data_span: i64,
     status: &str,
     message: Option<&str>,
+    show_restore_tools: bool,
 ) -> Option<Action> {
     let mut action = None;
     Frame::NONE
@@ -890,6 +797,16 @@ pub(crate) fn range_bar(
             ui.horizontal_centered(|ui| {
                 ui.set_height(RANGE_HEIGHT - 1.0);
                 ui.spacing_mut().item_spacing.x = 2.0;
+                if show_restore_tools {
+                    if ui
+                        .add(terminal_button(theme, "TOOLS", false))
+                        .on_hover_text("Show drawing toolbar")
+                        .clicked()
+                    {
+                        action = Some(Action::ShowDrawingToolbar);
+                    }
+                    separator(ui, theme);
+                }
                 for (label, range) in [
                     ("1D", Range::Days(1)),
                     ("5D", Range::Days(5)),

@@ -122,6 +122,9 @@ use egui_charts::{
     config::DrawingToolType,
     icons::icons,
     model::{LineStyle, Marker, PriceLine},
+    ui::drawing_toolbar::{
+        utilities::RemoveMenu, DrawingToolbar, DrawingToolbarAction, MagnetType,
+    },
 };
 use orca_core::piascript::PiaScriptEngine;
 
@@ -239,6 +242,8 @@ pub struct OrcaApp {
     alpha_piascript: PiaScriptPanelState,
     alpha_ai: AiAgentPanelState,
     alpha_screener: ScreenerFilter,
+    alpha_drawing_toolbar: DrawingToolbar,
+    alpha_glyph_ui: crate::views::alpha::drawing_rail::GlyphPickerUiState,
     alpha_sidebar: Option<SidebarTab>,
     alpha_bottom_panel: Option<BottomTab>,
     alpha_watchlist_filter: String,
@@ -510,6 +515,8 @@ impl OrcaApp {
             alpha_piascript: PiaScriptPanelState::default(),
             alpha_ai: AiAgentPanelState::default(),
             alpha_screener: ScreenerFilter::default(),
+            alpha_drawing_toolbar: build_alpha_drawing_toolbar(),
+            alpha_glyph_ui: crate::views::alpha::drawing_rail::GlyphPickerUiState::default(),
             alpha_sidebar: None,
             alpha_bottom_panel: None,
             alpha_watchlist_filter: String::new(),
@@ -825,6 +832,26 @@ fn load_last_chart_from_db(core: &CoreServices) -> (String, String) {
         .map(str::to_string)
         .unwrap_or(default_tf);
     (sym, tf)
+}
+
+fn build_alpha_drawing_toolbar() -> DrawingToolbar {
+    use egui_charts::drawings::ToolAvailability;
+    use egui_charts::ui::Control;
+
+    let mut toolbar = DrawingToolbar::new();
+    toolbar.set_control_visible(Control::Trading, false);
+    toolbar.set_control_visible(Control::Templates, false);
+    let mut hidden = ToolAvailability::default();
+    hidden.visible = false;
+    hidden.enabled = false;
+    for tool in [
+        DrawingToolType::Tweet,
+        DrawingToolType::Idea,
+        DrawingToolType::Image,
+    ] {
+        toolbar.registry.set_availability(tool, hidden);
+    }
+    toolbar
 }
 
 async fn load_all_symbols(pia: &PiaService) -> Result<Vec<String>, String> {

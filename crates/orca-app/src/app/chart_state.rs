@@ -622,9 +622,15 @@ impl OrcaApp {
         self.alpha_split.set_drawing_tool_all(tool);
     }
 
-    pub(super) fn set_alpha_drawing_magnet_all(&mut self, enabled: bool) {
-        self.chart_panel.set_drawing_magnet(enabled);
-        self.alpha_split.set_drawing_magnet_all(enabled);
+    pub(super) fn start_alpha_glyph_insertion_all(&mut self, icon_name: &str, size: Option<f32>) {
+        self.chart_panel.start_glyph_insertion(icon_name, size);
+        self.alpha_split
+            .start_glyph_insertion_all(icon_name, size);
+    }
+
+    pub(super) fn set_alpha_zoom_mode_all(&mut self, active: bool) {
+        self.chart_panel.set_zoom_mode(active);
+        self.alpha_split.set_zoom_mode_all(active);
     }
 
     pub(super) fn any_alpha_drawing_tool_active(&self) -> bool {
@@ -657,9 +663,7 @@ impl OrcaApp {
         self.alpha_split
             .hydrate_from_candle_cache(self.core.db(), online_loading);
         self.alpha_split
-            .set_drawing_tool_all(self.chart_panel.active_drawing_tool());
-        self.alpha_split
-            .set_drawing_magnet_all(self.chart_panel.drawing_magnet());
+            .sync_drawing_settings_from(&self.chart_panel);
         self.persist_alpha_split_prefs();
         self.alpha_last_layout_fingerprint = self.current_alpha_layout_fingerprint();
         self.spawn_split_fetches(fetches);

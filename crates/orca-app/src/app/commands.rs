@@ -141,8 +141,36 @@ impl OrcaApp {
                 if self.alpha_date_open {
                     self.alpha_date_open = false;
                 } else if !any_modal_open && self.active_view == ViewId::Alpha {
-                    if self.any_alpha_drawing_tool_active() {
+                    let toolbar_overlay_open = self
+                        .alpha_drawing_toolbar
+                        .state
+                        .expanded_category
+                        .is_some()
+                        || self.alpha_drawing_toolbar.state.search_open
+                        || self.alpha_drawing_toolbar.state.show_color_picker;
+                    let any_zoom_active = self.chart_panel.is_zoom_mode_active()
+                        || self
+                            .alpha_split
+                            .secondary_slots
+                            .iter()
+                            .take(self.alpha_split.mode.slot_count().saturating_sub(1))
+                            .any(|s| s.chart.is_zoom_mode_active());
+                    if toolbar_overlay_open {
+                        if let Some(cat) = self.alpha_drawing_toolbar.state.expanded_category.take()
+                        {
+                            egui::Popup::close_id(
+                                ctx,
+                                crate::views::alpha::drawing_rail::flyout_id(&cat),
+                            );
+                        }
+                        self.alpha_drawing_toolbar.state.search_open = false;
+                        self.alpha_drawing_toolbar.state.search_query.clear();
+                        self.alpha_drawing_toolbar.state.show_color_picker = false;
+                    } else if self.any_alpha_drawing_tool_active() || any_zoom_active {
                         self.set_alpha_drawing_tool_all(None);
+                        self.set_alpha_zoom_mode_all(false);
+                        self.alpha_drawing_toolbar.clear_selection();
+                        self.alpha_drawing_toolbar.state.zoom_mode_active = false;
                     } else {
                         self.alpha_sidebar = None;
                         self.alpha_bottom_panel = None;
@@ -172,6 +200,7 @@ impl OrcaApp {
             self.focus_cmd_requested = true;
             ctx.memory_mut(|mem| mem.request_focus(command_bar_id()));
             ctx.input_mut(|input| {
+                input.consume_key(egui::Modifiers::NONE, Key::Slash);
                 input.events.retain(
                     |ev| !matches!(ev, egui::Event::Text(text) if text == "/" || text == "`"),
                 );

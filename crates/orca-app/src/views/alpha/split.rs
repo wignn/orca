@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use egui::{Align, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Stroke};
 use egui_charts::config::DrawingToolType;
+use egui_charts::ui::drawing_toolbar::{categories::cursors::CursorType, MagnetType};
 use egui_charts::widget::VisibleTimeRange;
 use orca_core::market_ipc::MarketTick;
 use orca_core::Database;
@@ -373,7 +374,9 @@ impl AlphaSplitState {
             let tf = saved
                 .map(|c| c.timeframe.clone())
                 .filter(|t| !t.trim().is_empty())
-                .unwrap_or_else(|| DEFAULT_SECONDARY_TFS[sec_idx % DEFAULT_SECONDARY_TFS.len()].to_string());
+                .unwrap_or_else(|| {
+                    DEFAULT_SECONDARY_TFS[sec_idx % DEFAULT_SECONDARY_TFS.len()].to_string()
+                });
             let slot_layout = saved.and_then(|c| c.layout.as_ref()).or(primary_layout);
             let slot_drawings = saved.and_then(|c| c.drawings_json.as_deref());
             to_fetch.push((sym.clone(), tf.clone()));
@@ -411,7 +414,8 @@ impl AlphaSplitState {
         if self.mode == SplitGridMode::Single {
             0
         } else {
-            self.active_slot.min(self.mode.slot_count().saturating_sub(1))
+            self.active_slot
+                .min(self.mode.slot_count().saturating_sub(1))
         }
     }
 
@@ -618,10 +622,84 @@ impl AlphaSplitState {
         }
     }
 
-    pub fn set_drawing_magnet_all(&mut self, enabled: bool) {
+    pub fn start_glyph_insertion_all(&mut self, icon_name: &str, size: Option<f32>) {
         for slot in &mut self.secondary_slots {
-            slot.chart.set_drawing_magnet(enabled);
+            slot.chart.start_glyph_insertion(icon_name, size);
         }
+    }
+
+    pub fn set_cursor_type_all(&mut self, cursor: CursorType) {
+        for slot in &mut self.secondary_slots {
+            slot.chart.set_cursor_type(cursor);
+        }
+    }
+
+    pub fn set_eraser_mode_all(&mut self, enabled: bool) {
+        for slot in &mut self.secondary_slots {
+            slot.chart.set_eraser_mode(enabled);
+        }
+    }
+
+    pub fn set_magnet_options_all(&mut self, enabled: bool, strong: bool) {
+        for slot in &mut self.secondary_slots {
+            slot.chart.set_magnet_options(enabled, strong);
+        }
+    }
+
+    pub fn set_snap_to_indicators_all(&mut self, enabled: bool) {
+        for slot in &mut self.secondary_slots {
+            slot.chart.set_snap_to_indicators(enabled);
+        }
+    }
+
+    pub fn set_stay_in_drawing_mode_all(&mut self, enabled: bool) {
+        for slot in &mut self.secondary_slots {
+            slot.chart.set_stay_in_drawing_mode(enabled);
+        }
+    }
+
+    pub fn set_default_drawing_color_all(&mut self, rgba: [u8; 4]) {
+        for slot in &mut self.secondary_slots {
+            slot.chart.set_default_drawing_color(rgba);
+        }
+    }
+
+    pub fn set_tooltip_enabled_all(&mut self, enabled: bool) {
+        for slot in &mut self.secondary_slots {
+            slot.chart.set_tooltip_enabled(enabled);
+        }
+    }
+
+    pub fn set_crosshair_snapping_all(&mut self, close_only: bool) {
+        for slot in &mut self.secondary_slots {
+            slot.chart.set_crosshair_snapping(close_only);
+        }
+    }
+
+    pub fn set_zoom_mode_all(&mut self, active: bool) {
+        for slot in &mut self.secondary_slots {
+            slot.chart.set_zoom_mode(active);
+        }
+    }
+
+    pub fn sync_drawing_settings_from(&mut self, primary: &OrcaChartPanel) {
+        let domain = primary.drawing_toolbar_domain_state();
+        let close_snap = primary.crosshair_close_snap();
+        let tooltip = primary.values_tooltip_enabled();
+        let strong = domain.magnet_type != MagnetType::Weak;
+        self.set_cursor_type_all(domain.current_cursor_type);
+        self.set_magnet_options_all(domain.magnet_mode, strong);
+        self.set_snap_to_indicators_all(domain.snap_to_indicators);
+        self.set_stay_in_drawing_mode_all(domain.stay_in_drawing_mode);
+        self.set_default_drawing_color_all(domain.drawing_color);
+        self.set_crosshair_snapping_all(close_snap);
+        self.set_tooltip_enabled_all(tooltip);
+        if domain.eraser_mode_enabled {
+            self.set_eraser_mode_all(true);
+        } else {
+            self.set_drawing_tool_all(domain.sel_tool);
+        }
+        self.set_zoom_mode_all(primary.is_zoom_mode_active());
     }
 
     pub fn sync_crosshair_and_range(&mut self, primary: &mut OrcaChartPanel) {
@@ -684,7 +762,8 @@ impl AlphaSplitState {
                         primary.set_synced_visible_time_range(range);
                         self.primary_last_range = Some(range);
                     }
-                    for (idx, slot) in self.secondary_slots.iter_mut().take(active_sec).enumerate() {
+                    for (idx, slot) in self.secondary_slots.iter_mut().take(active_sec).enumerate()
+                    {
                         if idx + 1 != leader {
                             slot.chart.set_synced_visible_time_range(range);
                             slot.last_visible_range = Some(range);
@@ -700,7 +779,10 @@ impl AlphaSplitState {
 pub enum SplitPaneAction {
     ActivateSlot(usize),
     OpenSymbolPickerForSlot(usize),
-    ChangeSlotTimeframe { slot: usize, timeframe: String },
+    ChangeSlotTimeframe {
+        slot: usize,
+        timeframe: String,
+    },
     MaximizeSlot(usize),
     SecondaryChartMutated {
         slot: usize,
@@ -741,7 +823,11 @@ fn render_slot_pane_header(
     ui.painter().rect_filled(
         hdr_rect,
         CornerRadius::ZERO,
-        if is_active { theme.bar() } else { theme.bar_2() },
+        if is_active {
+            theme.bar()
+        } else {
+            theme.bar_2()
+        },
     );
     ui.painter().line_segment(
         [hdr_rect.left_bottom(), hdr_rect.right_bottom()],
@@ -857,13 +943,8 @@ pub fn render_split_grid(
     let mut primary_flags = ChartMutationFlags::default();
     let mut actions = Vec::new();
     let total = ui.available_rect_before_wrap();
-    let rects = compute_split_rects_with_ratios(
-        total,
-        split.mode,
-        4.0,
-        split.col_ratio,
-        split.row_ratio,
-    );
+    let rects =
+        compute_split_rects_with_ratios(total, split.mode, 4.0, split.col_ratio, split.row_ratio);
     let active_count = rects.len();
 
     for (slot_idx, cell_rect) in rects.iter().copied().enumerate() {
@@ -922,9 +1003,12 @@ pub fn render_split_grid(
         );
         body_child.set_clip_rect(body_rect.intersect(ui.clip_rect()));
 
-        if body_child
-            .input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| cell_rect.contains(p)))
-        {
+        if body_child.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| cell_rect.contains(p))
+        }) {
             actions.push(SplitPaneAction::ActivateSlot(slot_idx));
         }
 
@@ -934,12 +1018,11 @@ pub fn render_split_grid(
             sec.chart.set_alpha_workspace(true);
             let sec_flags = sec.chart.show(&mut body_child);
             if sec.chart.bars().is_empty() {
-                let msg = if sec
-                    .status
-                    .as_deref()
-                    .is_some_and(|s| s.contains("NO DATA"))
-                {
-                    format!("No candle data for {slot_sym} ({})", format_short_tf(&slot_tf))
+                let msg = if sec.status.as_deref().is_some_and(|s| s.contains("NO DATA")) {
+                    format!(
+                        "No candle data for {slot_sym} ({})",
+                        format_short_tf(&slot_tf)
+                    )
                 } else {
                     format!("Loading {slot_sym} ({})…", format_short_tf(&slot_tf))
                 };
@@ -987,8 +1070,13 @@ pub fn render_split_grid(
         } else {
             theme.line()
         };
-        ui.painter()
-            .line_segment([Pos2::new(mid_x, total.top()), Pos2::new(mid_x, total.bottom())], Stroke::new(1.5, color));
+        ui.painter().line_segment(
+            [
+                Pos2::new(mid_x, total.top()),
+                Pos2::new(mid_x, total.bottom()),
+            ],
+            Stroke::new(1.5, color),
+        );
         if resp.double_clicked() {
             split.col_ratio = 0.5;
             actions.push(SplitPaneAction::RatiosChanged);
@@ -1002,7 +1090,11 @@ pub fn render_split_grid(
         }
     }
     if matches!(split.mode, SplitGridMode::Split2V | SplitGridMode::Grid2x2) {
-        let bot_idx = if split.mode == SplitGridMode::Grid2x2 { 2 } else { 1 };
+        let bot_idx = if split.mode == SplitGridMode::Grid2x2 {
+            2
+        } else {
+            1
+        };
         if rects.len() > bot_idx {
             let mid_y = rects[0].bottom() + 2.0;
             let h_rect = Rect::from_min_max(
@@ -1022,14 +1114,20 @@ pub fn render_split_grid(
             } else {
                 theme.line()
             };
-            ui.painter()
-                .line_segment([Pos2::new(total.left(), mid_y), Pos2::new(total.right(), mid_y)], Stroke::new(1.5, color));
+            ui.painter().line_segment(
+                [
+                    Pos2::new(total.left(), mid_y),
+                    Pos2::new(total.right(), mid_y),
+                ],
+                Stroke::new(1.5, color),
+            );
             if resp.double_clicked() {
                 split.row_ratio = 0.5;
                 actions.push(SplitPaneAction::RatiosChanged);
             } else if resp.dragged() {
                 if let Some(ptr) = ui.input(|i| i.pointer.interact_pos()) {
-                    split.row_ratio = ((ptr.y - total.top()) / total.height().max(1.0)).clamp(0.2, 0.8);
+                    split.row_ratio =
+                        ((ptr.y - total.top()) / total.height().max(1.0)).clamp(0.2, 0.8);
                 }
             }
             if resp.drag_stopped() {
@@ -1063,7 +1161,10 @@ mod tests {
                 assert!(rects[i].width() > 20.0 && rects[i].height() > 20.0);
                 for j in (i + 1)..rects.len() {
                     let inter = rects[i].intersect(rects[j]);
-                    assert!(!inter.is_positive(), "mode {mode:?} rects {i} and {j} overlap");
+                    assert!(
+                        !inter.is_positive(),
+                        "mode {mode:?} rects {i} and {j} overlap"
+                    );
                 }
             }
         }
@@ -1280,8 +1381,7 @@ mod tests {
                     egui::CentralPanel::default()
                         .frame(egui::Frame::NONE)
                         .show(ui, |ui| {
-                            let (_, acts) =
-                                render_split_grid(ui, &theme, primary, split, &ticks);
+                            let (_, acts) = render_split_grid(ui, &theme, primary, split, &ticks);
                             captured = acts;
                         });
                 },
@@ -1324,7 +1424,10 @@ mod tests {
         };
 
         let plot_center = |r: Rect| {
-            Pos2::new(r.left() + r.width() * 0.42, r.top() + 22.0 + (r.height() - 56.0) * 0.45)
+            Pos2::new(
+                r.left() + r.width() * 0.42,
+                r.top() + 22.0 + (r.height() - 56.0) * 0.45,
+            )
         };
 
         // Pane #2: HorizontalLine while active_slot starts at 0 (#1)
@@ -1375,7 +1478,10 @@ mod tests {
         let db = Database::open_isolated(&paths).expect("db opens");
 
         // Cache only XAUUSD 15 (leave US500 and DXY uncached)
-        let xau_bars = vec![json_bar(1_700_000_000, 3650.0), json_bar(1_700_000_900, 3658.5)];
+        let xau_bars = vec![
+            json_bar(1_700_000_000, 3650.0),
+            json_bar(1_700_000_900, 3658.5),
+        ];
         db.save_candle_cache("XAUUSD", "15", &xau_bars, "PIA")
             .expect("save XAUUSD cache");
 
@@ -1421,13 +1527,19 @@ mod tests {
         assert!(!split.secondary_slots[0].chart.is_sample_data());
         assert_eq!(split.secondary_slots[0].chart.bars().len(), 2);
         assert!((split.secondary_slots[0].chart.bars()[1].close - 3658.5).abs() < 1e-6);
-        assert!(split.secondary_slots[0].status.as_deref().is_some_and(|s| s.contains("CACHE")));
+        assert!(split.secondary_slots[0]
+            .status
+            .as_deref()
+            .is_some_and(|s| s.contains("CACHE")));
 
         // Uncached online slots must be empty (no fake sine wave bars) and show LOADING
         for idx in [1usize, 2] {
             assert!(!split.secondary_slots[idx].chart.is_sample_data());
             assert!(split.secondary_slots[idx].chart.bars().is_empty());
-            assert_eq!(split.secondary_slots[idx].status.as_deref(), Some("LOADING…"));
+            assert_eq!(
+                split.secondary_slots[idx].status.as_deref(),
+                Some("LOADING…")
+            );
         }
 
         // Headless render shows loading status without panic

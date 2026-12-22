@@ -372,20 +372,7 @@ impl OrcaApp {
                 }
                 self.alpha_last_layout_fingerprint = self.current_alpha_layout_fingerprint();
             }
-            AlphaAction::RemoveAllStudies => {
-                if active_slot > 0 {
-                    if let Some(sec) = self.alpha_split.secondary_slots.get_mut(active_slot - 1) {
-                        sec.chart.remove_all_studies(&[]);
-                    }
-                    self.persist_alpha_split_prefs();
-                } else {
-                    let excluded = self.excluded_alpha_series();
-                    self.chart_panel.remove_all_studies(&excluded);
-                    self.persist_alpha_chart_prefs();
-                    let _ = self.persist_alpha_indicators();
-                }
-                self.alpha_last_layout_fingerprint = self.current_alpha_layout_fingerprint();
-            }
+            AlphaAction::RemoveAllStudies => self.remove_active_slot_studies(),
             AlphaAction::Preset(enabled) => {
                 if active_slot > 0 {
                     if let Some(sec) = self.alpha_split.secondary_slots.get_mut(active_slot - 1) {
@@ -407,66 +394,8 @@ impl OrcaApp {
             AlphaAction::CloseBottom => {
                 self.alpha_bottom_panel = None;
             }
-            AlphaAction::Drawing(tool) => {
-                self.set_alpha_drawing_tool_all(tool);
-            }
-            AlphaAction::Erase => {
-                let current_tool = if active_slot > 0 {
-                    self.alpha_split
-                        .secondary_slots
-                        .get(active_slot - 1)
-                        .and_then(|s| s.chart.active_drawing_tool())
-                } else {
-                    self.chart_panel.active_drawing_tool()
-                };
-                let next = (current_tool != Some(DrawingToolType::Eraser))
-                    .then_some(DrawingToolType::Eraser);
-                self.set_alpha_drawing_tool_all(next);
-            }
-            AlphaAction::RemoveDrawing => {
-                let before_primary = self.chart_panel.drawing_count();
-                self.chart_panel.delete_selected_drawings();
-                if self.chart_panel.drawing_count() != before_primary {
-                    let _ = self.persist_alpha_drawings();
-                }
-                let active_sec = self.alpha_split.mode.slot_count().saturating_sub(1);
-                let mut sec_changed = false;
-                for sec in self.alpha_split.secondary_slots.iter_mut().take(active_sec) {
-                    let before = sec.chart.drawing_count();
-                    sec.chart.delete_selected_drawings();
-                    if sec.chart.drawing_count() != before {
-                        sec_changed = true;
-                    }
-                }
-                if sec_changed {
-                    self.persist_alpha_split_prefs();
-                }
-            }
-            AlphaAction::Magnet => {
-                let next = !self.chart_panel.drawing_magnet();
-                self.set_alpha_drawing_magnet_all(next);
-            }
-            AlphaAction::LockDrawings => {
-                if active_slot > 0 {
-                    if let Some(sec) = self.alpha_split.secondary_slots.get_mut(active_slot - 1) {
-                        sec.chart.toggle_drawings_lock();
-                    }
-                    self.persist_alpha_split_prefs();
-                } else {
-                    self.chart_panel.toggle_drawings_lock();
-                    let _ = self.persist_alpha_drawings();
-                }
-            }
-            AlphaAction::HideDrawings => {
-                if active_slot > 0 {
-                    if let Some(sec) = self.alpha_split.secondary_slots.get_mut(active_slot - 1) {
-                        sec.chart.toggle_drawings_hidden();
-                    }
-                    self.persist_alpha_split_prefs();
-                } else {
-                    self.chart_panel.toggle_drawings_hidden();
-                    let _ = self.persist_alpha_drawings();
-                }
+            AlphaAction::ShowDrawingToolbar => {
+                self.alpha_drawing_toolbar.state.preferences.hidden = false;
             }
             AlphaAction::Undo => {
                 if active_slot > 0 {
@@ -596,19 +525,244 @@ impl OrcaApp {
                 self.alpha_range = None;
                 self.alpha_last_layout_fingerprint = self.current_alpha_layout_fingerprint();
             }
-            AlphaAction::Zoom => {
+        }
+    }
+
+    fn remove_active_slot_studies(&mut self) {
+        let active_slot = self.alpha_split.effective_active_slot();
+        if active_slot > 0 {
+            if let Some(sec) = self.alpha_split.secondary_slots.get_mut(active_slot - 1) {
+                sec.chart.remove_all_studies(&[]);
+            }
+            self.persist_alpha_split_prefs();
+        } else {
+            let excluded = self.excluded_alpha_series();
+            self.chart_panel.remove_all_studies(&excluded);
+            self.persist_alpha_chart_prefs();
+            let _ = self.persist_alpha_indicators();
+        }
+        self.alpha_last_layout_fingerprint = self.current_alpha_layout_fingerprint();
+    }
+
+    pub(super) fn sync_alpha_drawing_toolbar_from_active_slot(&mut self, active_slot: usize) {
+        let chart = if active_slot > 0 {
+            self.alpha_split
+                .secondary_slots
+                .get(active_slot - 1)
+                .map(|s| &s.chart)
+                .unwrap_or(&self.chart_panel)
+        } else {
+            &self.chart_panel
+        };
+        let domain = chart.drawing_toolbar_domain_state();
+        self.alpha_drawing_toolbar.state.zoom_mode_active = chart.is_zoom_mode_active();
+        self.alpha_drawing_toolbar.state.has_zoom_history = chart.has_zoom_history();
+        self.alpha_drawing_toolbar.sync_from_domain_state(&domain);
+        self.alpha_drawing_toolbar.state.hide_indicators = chart.is_indicators_hidden();
+        self.alpha_drawing_toolbar.state.hide_drawings = chart.is_drawings_hidden();
+        self.alpha_drawing_toolbar.state.lock_all = chart.is_drawings_locked();
+        self.alpha_drawing_toolbar
+            .state
+            .values_tooltip_on_long_press = chart.values_tooltip_enabled();
+        self.alpha_drawing_toolbar.state.crosshair_close_snap = chart.crosshair_close_snap();
+    }
+
+    pub(super) fn handle_alpha_drawing_toolbar_action(&mut self, action: DrawingToolbarAction) {
+        if action == DrawingToolbarAction::None {
+            return;
+        }
+        let active_slot = self.alpha_split.effective_active_slot();
+        let has_locked = if active_slot > 0 {
+            self.alpha_split
+                .secondary_slots
+                .get(active_slot - 1)
+                .is_some_and(|s| s.chart.has_locked_user_drawings())
+        } else {
+            self.chart_panel.has_locked_user_drawings()
+        };
+        let action = RemoveMenu::request(action, has_locked, &mut self.alpha_drawing_toolbar.state);
+        match action {
+            DrawingToolbarAction::None => {}
+            DrawingToolbarAction::SetToolbarVisible(visible) => {
+                self.alpha_drawing_toolbar.state.preferences.hidden = !visible;
+            }
+            DrawingToolbarAction::SetLockedDrawingRemoval(include) => {
+                self.alpha_drawing_toolbar.state.preferences.remove_locked = Some(include);
+            }
+            DrawingToolbarAction::SelectTool(tool) => {
+                self.set_alpha_drawing_tool_all(Some(tool));
+                self.set_alpha_zoom_mode_all(false);
+            }
+            DrawingToolbarAction::InsertGlyph { icon_name, size } => {
+                self.start_alpha_glyph_insertion_all(icon_name, Some(size));
+                self.set_alpha_zoom_mode_all(false);
+            }
+            DrawingToolbarAction::InsertEmoji { icon_name } => {
+                self.start_alpha_glyph_insertion_all(icon_name, None);
+                self.set_alpha_zoom_mode_all(false);
+            }
+            DrawingToolbarAction::SetCursorType(cursor) => {
+                self.chart_panel.set_cursor_type(cursor);
+                self.alpha_split.set_cursor_type_all(cursor);
+            }
+            DrawingToolbarAction::ToggleEraserMode => {
+                let active_eraser = if active_slot > 0 {
+                    self.alpha_split
+                        .secondary_slots
+                        .get(active_slot - 1)
+                        .is_some_and(|s| s.chart.active_drawing_tool() == Some(DrawingToolType::Eraser))
+                } else {
+                    self.chart_panel.active_drawing_tool() == Some(DrawingToolType::Eraser)
+                };
+                let next = !active_eraser;
+                self.chart_panel.set_eraser_mode(next);
+                self.alpha_split.set_eraser_mode_all(next);
+            }
+            DrawingToolbarAction::ToggleMagnet => {
+                let next = !self.chart_panel.drawing_magnet();
+                let strong = self.alpha_drawing_toolbar.state.magnet_type != MagnetType::Weak;
+                self.chart_panel.set_magnet_options(next, strong);
+                self.alpha_split.set_magnet_options_all(next, strong);
+            }
+            DrawingToolbarAction::SetMagnetType(kind) => {
+                let strong = kind != MagnetType::Weak;
+                self.chart_panel.set_magnet_options(true, strong);
+                self.alpha_split.set_magnet_options_all(true, strong);
+            }
+            DrawingToolbarAction::SetSnapToIndicators(enabled) => {
+                self.chart_panel.set_snap_to_indicators(enabled);
+                self.alpha_split.set_snap_to_indicators_all(enabled);
+            }
+            DrawingToolbarAction::ToggleStayInDrawingMode => {
+                let next = !self
+                    .chart_panel
+                    .drawing_toolbar_domain_state()
+                    .stay_in_drawing_mode;
+                self.chart_panel.set_stay_in_drawing_mode(next);
+                self.alpha_split.set_stay_in_drawing_mode_all(next);
+            }
+            DrawingToolbarAction::ColorChanged(rgba) => {
+                self.chart_panel.set_default_drawing_color(rgba);
+                self.alpha_split.set_default_drawing_color_all(rgba);
+            }
+            DrawingToolbarAction::ToggleValuesTooltip => {
+                let enabled = self
+                    .alpha_drawing_toolbar
+                    .state
+                    .values_tooltip_on_long_press;
+                self.chart_panel.set_tooltip_enabled(enabled);
+                self.alpha_split.set_tooltip_enabled_all(enabled);
+            }
+            DrawingToolbarAction::SetCrosshairCloseSnap(on) => {
+                self.chart_panel.set_crosshair_snapping(on);
+                self.alpha_split.set_crosshair_snapping_all(on);
+            }
+            DrawingToolbarAction::ZoomIn => {
+                let active = self.alpha_drawing_toolbar.state.zoom_mode_active;
                 if active_slot > 0 {
                     if let Some(sec) = self.alpha_split.secondary_slots.get_mut(active_slot - 1) {
-                        sec.chart.zoom_chart(1);
+                        sec.chart.set_zoom_mode(active);
+                    }
+                } else {
+                    self.chart_panel.set_zoom_mode(active);
+                }
+            }
+            DrawingToolbarAction::ZoomOut => {
+                if active_slot > 0 {
+                    if let Some(sec) = self.alpha_split.secondary_slots.get_mut(active_slot - 1) {
+                        sec.chart.zoom_back();
                     }
                     self.persist_alpha_split_prefs();
                 } else {
-                    self.chart_panel.zoom_chart(1);
+                    self.chart_panel.zoom_back();
                     self.persist_alpha_chart_prefs();
                 }
                 self.alpha_range = None;
                 self.alpha_last_layout_fingerprint = self.current_alpha_layout_fingerprint();
             }
+            DrawingToolbarAction::LockAllDrawings => {
+                let locked = self.alpha_drawing_toolbar.state.lock_all;
+                if active_slot > 0 {
+                    if let Some(sec) = self.alpha_split.secondary_slots.get_mut(active_slot - 1) {
+                        sec.chart.set_drawings_locked(locked);
+                    }
+                    self.persist_alpha_split_prefs();
+                } else {
+                    self.chart_panel.set_drawings_locked(locked);
+                    let _ = self.persist_alpha_drawings();
+                }
+            }
+            DrawingToolbarAction::HideAllDrawings => {
+                let hidden = self.alpha_drawing_toolbar.state.hide_drawings;
+                if active_slot > 0 {
+                    if let Some(sec) = self.alpha_split.secondary_slots.get_mut(active_slot - 1) {
+                        sec.chart.set_drawings_hidden(hidden);
+                    }
+                    self.persist_alpha_split_prefs();
+                } else {
+                    self.chart_panel.set_drawings_hidden(hidden);
+                    let _ = self.persist_alpha_drawings();
+                }
+            }
+            DrawingToolbarAction::HideAllIndicators => {
+                let hidden = self.alpha_drawing_toolbar.state.hide_indicators;
+                if active_slot > 0 {
+                    if let Some(sec) = self.alpha_split.secondary_slots.get_mut(active_slot - 1) {
+                        sec.chart.set_toolbar_indicators_hidden(hidden);
+                    }
+                } else {
+                    self.chart_panel.set_toolbar_indicators_hidden(hidden);
+                }
+            }
+            DrawingToolbarAction::HideAll => {
+                let hide_drawings = self.alpha_drawing_toolbar.state.hide_drawings;
+                let hide_indicators = self.alpha_drawing_toolbar.state.hide_indicators;
+                if active_slot > 0 {
+                    if let Some(sec) = self.alpha_split.secondary_slots.get_mut(active_slot - 1) {
+                        sec.chart.set_drawings_hidden(hide_drawings);
+                        sec.chart.set_toolbar_indicators_hidden(hide_indicators);
+                    }
+                    self.persist_alpha_split_prefs();
+                } else {
+                    self.chart_panel.set_drawings_hidden(hide_drawings);
+                    self.chart_panel
+                        .set_toolbar_indicators_hidden(hide_indicators);
+                    let _ = self.persist_alpha_drawings();
+                }
+            }
+            DrawingToolbarAction::RemoveAllIndicators | DrawingToolbarAction::RemoveAllStudies => {
+                self.remove_active_slot_studies();
+            }
+            DrawingToolbarAction::RemoveDrawings {
+                include_locked,
+                include_indicators,
+            } => {
+                if active_slot > 0 {
+                    if let Some(sec) = self.alpha_split.secondary_slots.get_mut(active_slot - 1) {
+                        sec.chart.clear_all_drawings_with_locked(include_locked);
+                    }
+                    self.persist_alpha_split_prefs();
+                } else {
+                    self.chart_panel
+                        .clear_all_drawings_with_locked(include_locked);
+                    let _ = self.persist_alpha_drawings();
+                }
+                if include_indicators {
+                    self.remove_active_slot_studies();
+                }
+            }
+            DrawingToolbarAction::ClearAllDrawings | DrawingToolbarAction::RemoveAllDrawings => {
+                if active_slot > 0 {
+                    if let Some(sec) = self.alpha_split.secondary_slots.get_mut(active_slot - 1) {
+                        sec.chart.clear_all_drawings_with_locked(false);
+                    }
+                    self.persist_alpha_split_prefs();
+                } else {
+                    self.chart_panel.clear_all_drawings_with_locked(false);
+                    let _ = self.persist_alpha_drawings();
+                }
+            }
+            _ => {}
         }
     }
 

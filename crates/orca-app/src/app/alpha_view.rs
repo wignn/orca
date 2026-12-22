@@ -93,28 +93,29 @@ impl OrcaApp {
             });
         let rail_frame = Frame::NONE.fill(theme.panel());
         let bar_frame = Frame::NONE.fill(theme.bar());
-        Panel::left("alpha_drawing_rail")
-            .exact_size(workspace::DRAWING_RAIL_WIDTH)
-            .frame(rail_frame)
-            .show_separator_line(true)
-            .show(ui, |ui| {
-                let (tool, magnet, locked, hidden) = if active_slot > 0 {
-                    self.alpha_split
-                        .secondary_slots
-                        .get(active_slot - 1)
-                        .map(|s| s.chart.drawing_toolbar_state())
-                        .unwrap_or_else(|| self.chart_panel.drawing_toolbar_state())
-                } else {
-                    self.chart_panel.drawing_toolbar_state()
-                };
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        actions.extend(workspace::drawing_rail(
-                            ui, &theme, tool, magnet, locked, hidden,
-                        ));
-                    });
-            });
+        self.sync_alpha_drawing_toolbar_from_active_slot(active_slot);
+        let mut rail_action = crate::views::alpha::drawing_rail::RailExtraAction::None;
+        if self.alpha_drawing_toolbar.state.preferences.hidden {
+            rail_action = crate::views::alpha::drawing_rail::show_compact_drawing_rail(
+                ui,
+                &theme,
+                &mut self.alpha_drawing_toolbar,
+                &mut self.alpha_glyph_ui,
+            );
+        } else {
+            Panel::left("alpha_drawing_rail")
+                .exact_size(workspace::DRAWING_RAIL_WIDTH)
+                .frame(rail_frame)
+                .show_separator_line(true)
+                .show(ui, |ui| {
+                    rail_action = crate::views::alpha::drawing_rail::show_compact_drawing_rail(
+                        ui,
+                        &theme,
+                        &mut self.alpha_drawing_toolbar,
+                        &mut self.alpha_glyph_ui,
+                    );
+                });
+        }
         Panel::right("alpha_tools_rail")
             .exact_size(workspace::TOOLS_RAIL_WIDTH)
             .frame(rail_frame)
@@ -200,6 +201,7 @@ impl OrcaApp {
                     span,
                     status,
                     self.cmd_hint.as_deref(),
+                    self.alpha_drawing_toolbar.state.preferences.hidden,
                 ));
             });
         if self.alpha_replay.is_active() {
@@ -434,6 +436,36 @@ impl OrcaApp {
                 self.persist_alpha_split_prefs();
                 self.alpha_last_layout_fingerprint = current_layout_fp;
             }
+        }
+        match rail_action {
+            crate::views::alpha::drawing_rail::RailExtraAction::None => {}
+            crate::views::alpha::drawing_rail::RailExtraAction::Toolbar(a) => {
+                self.handle_alpha_drawing_toolbar_action(a);
+            }
+            crate::views::alpha::drawing_rail::RailExtraAction::DeleteSelected => {
+                let before_primary = self.chart_panel.drawing_count();
+                self.chart_panel.delete_selected_drawings();
+                if self.chart_panel.drawing_count() != before_primary {
+                    let _ = self.persist_alpha_drawings();
+                }
+                let active_sec = self.alpha_split.mode.slot_count().saturating_sub(1);
+                let mut sec_changed = false;
+                for sec in self.alpha_split.secondary_slots.iter_mut().take(active_sec) {
+                    let before = sec.chart.drawing_count();
+                    sec.chart.delete_selected_drawings();
+                    if sec.chart.drawing_count() != before {
+                        sec_changed = true;
+                    }
+                }
+                if sec_changed {
+                    self.persist_alpha_split_prefs();
+                }
+            }
+        }
+        let confirm_action =
+            RemoveMenu::show_confirmation(ctx, &mut self.alpha_drawing_toolbar.state);
+        if confirm_action != DrawingToolbarAction::None {
+            self.handle_alpha_drawing_toolbar_action(confirm_action);
         }
         for action in actions {
             self.handle_alpha_action(ctx, action);

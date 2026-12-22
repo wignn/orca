@@ -29,12 +29,15 @@ use self::indicators::{is_ema_period, stored_indicators};
 use chrono::{DateTime, TimeDelta, Utc};
 
 use egui_charts::{
-    config::{ChartConfig, DrawingToolType, NavigationButtons},
+    config::{ChartConfig, CrosshairMode, CrosshairStyle, DrawingToolType, NavigationButtons},
     data::Datafeed,
     drawings::Drawing,
     model::{Bar, BarClock, ChartType, LineStyle, Marker, PriceLine, Timeframe},
     scales::PriceScaleMode,
     studies::{CustomIndicator, Indicator, IndicatorFactory, Volume},
+    ui::drawing_toolbar::{
+        categories::cursors::CursorType, DrawingToolbarDomainState, MagnetType,
+    },
     widget::{ChartEvent, ImageExportOptions, SeriesId, StudyEventKind},
     Chart, ChartBuilder,
 };
@@ -86,6 +89,19 @@ impl Default for ChartViewLayout {
             price_scale_mode: None,
         }
     }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct DrawingStyleSpec {
+    pub color: Option<[u8; 4]>,
+    pub fill_color: Option<[u8; 4]>,
+    pub line_style: Option<LineStyle>,
+    pub stroke_width: Option<f32>,
+    pub font_size: Option<f32>,
+    pub closed: Option<bool>,
+    pub label: Option<String>,
+    pub text: Option<String>,
+    pub group: Option<String>,
 }
 
 /// Interactive candlestick chart widget wrapping [`egui_charts::Chart`] with
@@ -505,14 +521,6 @@ impl OrcaChartPanel {
         self.chart.enable_tracking_mode();
     }
 
-    pub fn zoom_chart(&mut self, delta: i32) {
-        self.pending_time_scale = None;
-        self.saved_alpha_time_scale = None;
-        let (spacing, offset) = self.chart.get_time_scale_state();
-        self.chart
-            .apply_synced_time_scale(spacing * 1.25_f32.powi(delta), offset);
-    }
-
     /// Sets a real pair/instrument badge texture in the chart legend (replacing the default initial disc).
     pub fn set_legend_logo(&mut self, texture: Option<&egui::TextureHandle>) {
         let badge = texture.map(|tex| {
@@ -689,35 +697,159 @@ impl OrcaChartPanel {
         )
     }
 
-    pub fn drawing_toolbar_state(&self) -> (Option<DrawingToolType>, bool, bool, bool) {
-        let drawings = self.chart.drawings();
-        (
-            self.active_drawing_tool(),
-            drawings.options.magnet_mode,
-            drawings.is_locked(),
-            drawings.is_hidden(),
-        )
+    pub fn drawing_toolbar_domain_state(&self) -> DrawingToolbarDomainState {
+        let dm = self.chart.drawings();
+        let options = self.chart.chart_options();
+        let magnet_type = if dm.options.strong_magnet {
+            MagnetType::Strong
+        } else {
+            MagnetType::Weak
+        };
+        let current_cursor_type = match options.crosshair.style {
+            CrosshairStyle::Full => CursorType::Cross,
+            CrosshairStyle::Dot => CursorType::Dot,
+            CrosshairStyle::Arrow | CrosshairStyle::Hidden => CursorType::Arrow,
+            CrosshairStyle::Demonstration => CursorType::Demonstration,
+            CrosshairStyle::Magic => CursorType::Magic,
+            _ => CursorType::Cross,
+        };
+        DrawingToolbarDomainState {
+            sel_tool: dm.active_tool(),
+            sel_custom_tool: dm.active_custom_tool().map(str::to_owned),
+            magnet_mode: dm.options.magnet_mode,
+            magnet_type,
+            snap_to_indicators: dm.options.snap_to_indicators,
+            current_cursor_type,
+            eraser_mode_enabled: dm.is_eraser_mode(),
+            stay_in_drawing_mode: dm.stay_in_drawing_mode,
+            drawing_color: dm
+                .new_drawing(0, dm.active_tool().unwrap_or(DrawingToolType::TrendLine))
+                .color,
+        }
+    }
+
+    pub fn is_zoom_mode_active(&self) -> bool {
+        self.chart.is_zoom_mode_active()
+    }
+
+    pub fn has_zoom_history(&self) -> bool {
+        self.chart.state().has_zoom_history()
+    }
+
+    pub fn set_zoom_mode(&mut self, active: bool) {
+        self.chart.set_zoom_mode(active);
+    }
+
+    pub fn zoom_back(&mut self) -> bool {
+        self.chart.zoom_back()
     }
 
     pub fn drawing_magnet(&self) -> bool {
         self.chart.drawings().options.magnet_mode
     }
 
-    pub fn set_drawing_magnet(&mut self, enabled: bool) {
-        self.chart.drawings_mut().options.magnet_mode = enabled;
+    pub fn set_magnet_options(&mut self, enabled: bool, strong: bool) {
+        let close_only = self.crosshair_close_snap();
+        let dm = self.chart.drawings_mut();
+        dm.options.magnet_mode = enabled;
+        dm.options.strong_magnet = strong;
+        dm.update_snap_options();
+        self.set_crosshair_snapping(close_only);
     }
 
-    pub fn toggle_drawings_lock(&mut self) {
-        let next = !self.chart.drawings().is_locked();
-        self.chart.drawings_mut().set_locked(next);
+    pub fn set_snap_to_indicators(&mut self, enabled: bool) {
+        self.chart.drawings_mut().options.snap_to_indicators = enabled;
+    }
+
+    pub fn is_drawings_locked(&self) -> bool {
+        self.chart.drawings().is_locked()
+    }
+
+    pub fn set_drawings_locked(&mut self, locked: bool) {
+        self.chart.drawings_mut().set_locked(locked);
         if !self.monitor_readonly {
-            self.alpha_drawings_locked = next;
+            self.alpha_drawings_locked = locked;
         }
     }
 
-    pub fn toggle_drawings_hidden(&mut self) {
-        let drawings = self.chart.drawings_mut();
-        drawings.set_hidden(!drawings.is_hidden());
+    pub fn is_drawings_hidden(&self) -> bool {
+        self.chart.drawings().is_hidden()
+    }
+
+    pub fn set_drawings_hidden(&mut self, hidden: bool) {
+        self.chart.drawings_mut().set_hidden(hidden);
+    }
+
+    pub fn is_indicators_hidden(&self) -> bool {
+        self.chart.indicators_hidden() || self.chart.editable_indicators_hidden()
+    }
+
+    pub fn set_toolbar_indicators_hidden(&mut self, hidden: bool) {
+        self.chart.set_editable_indicators_hidden(hidden);
+        if !hidden {
+            self.chart.set_indicators_hidden(false);
+        }
+    }
+
+    pub fn values_tooltip_enabled(&self) -> bool {
+        self.chart.chart_options().tooltip.enabled
+    }
+
+    pub fn set_tooltip_enabled(&mut self, enabled: bool) {
+        self.chart.set_tooltip_enabled(enabled);
+    }
+
+    pub fn crosshair_close_snap(&self) -> bool {
+        self.chart.chart_options().crosshair.mode == CrosshairMode::MagnetClose
+    }
+
+    pub fn set_crosshair_snapping(&mut self, close_only: bool) {
+        self.chart.set_crosshair_mode(if close_only {
+            CrosshairMode::MagnetClose
+        } else if self.chart.drawings().options.magnet_mode {
+            CrosshairMode::Magnet
+        } else {
+            CrosshairMode::Normal
+        });
+    }
+
+    pub fn set_cursor_type(&mut self, cursor: CursorType) {
+        self.chart.set_crosshair_style(match cursor {
+            CursorType::Cross => CrosshairStyle::Full,
+            CursorType::Dot => CrosshairStyle::Dot,
+            CursorType::Arrow | CursorType::Eraser => CrosshairStyle::Arrow,
+            CursorType::Demonstration => CrosshairStyle::Demonstration,
+            CursorType::Magic => CrosshairStyle::Magic,
+        });
+        let dm = self.chart.drawings_mut();
+        dm.set_active_tool(None);
+        dm.set_eraser_mode(cursor == CursorType::Eraser);
+        self.chart.set_zoom_mode(false);
+    }
+
+    pub fn set_eraser_mode(&mut self, enabled: bool) {
+        self.chart.drawings_mut().set_eraser_mode(enabled);
+    }
+
+    pub fn set_stay_in_drawing_mode(&mut self, enabled: bool) {
+        self.chart.drawings_mut().stay_in_drawing_mode = enabled;
+    }
+
+    pub fn set_default_drawing_color(&mut self, rgba: [u8; 4]) {
+        self.chart.drawings_mut().options.default_color = Some(rgba);
+    }
+
+    pub fn has_locked_user_drawings(&self) -> bool {
+        let dm = self.chart.drawings();
+        dm.drawings
+            .iter()
+            .any(|d| d.user_edit_enabled && (d.locked || dm.is_locked()))
+    }
+
+    pub fn clear_all_drawings_with_locked(&mut self, include_locked: bool) {
+        self.chart
+            .drawings_mut()
+            .clear_all_with_locked(include_locked);
     }
 
     pub fn delete_selected_drawings(&mut self) {
@@ -1232,10 +1364,24 @@ impl OrcaChartPanel {
         let drawings = self.chart.drawings_mut();
         match tool {
             Some(DrawingToolType::Eraser) => drawings.set_eraser_mode(true),
-            Some(DrawingToolType::FontIcon) => drawings.start_icon_insertion("★".to_owned()),
+            Some(DrawingToolType::FontIcon) => {
+                drawings.set_eraser_mode(false);
+                drawings.start_icon_insertion("icon:solid-star".to_owned());
+            }
             other => {
                 drawings.set_eraser_mode(false);
                 drawings.set_active_tool(other);
+            }
+        }
+    }
+
+    pub fn start_glyph_insertion(&mut self, icon_name: &str, size: Option<f32>) {
+        let dm = self.chart.drawings_mut();
+        dm.set_eraser_mode(false);
+        dm.start_icon_insertion(icon_name.to_owned());
+        if let Some(px) = size {
+            if let Some(drawing) = dm.curr_drawing_mut() {
+                drawing.font_size = px;
             }
         }
     }
@@ -1264,26 +1410,55 @@ impl OrcaChartPanel {
         text: Option<String>,
         group: Option<String>,
     ) -> Result<usize, String> {
+        self.create_drawing_with_style(
+            tool,
+            points,
+            DrawingStyleSpec {
+                color,
+                fill_color,
+                line_style,
+                stroke_width,
+                font_size: None,
+                closed: None,
+                label,
+                text,
+                group,
+            },
+        )
+    }
+
+    pub fn create_drawing_with_style(
+        &mut self,
+        tool: DrawingToolType,
+        points: &[(DateTime<Utc>, f64)],
+        style: DrawingStyleSpec,
+    ) -> Result<usize, String> {
         let mut drawing = Drawing::new(0, tool);
-        if let Some(c) = color {
+        if let Some(c) = style.color {
             drawing.color = c;
         }
-        if let Some(fc) = fill_color {
+        if let Some(fc) = style.fill_color {
             drawing.fill_color = Some(fc);
         }
-        if let Some(ls) = line_style {
+        if let Some(ls) = style.line_style {
             drawing.line_style = ls;
         }
-        if let Some(sw) = stroke_width {
+        if let Some(sw) = style.stroke_width {
             drawing.stroke_width = sw;
         }
-        if let Some(lbl) = label {
+        if let Some(fs) = style.font_size {
+            drawing.font_size = fs;
+        }
+        if let Some(closed) = style.closed {
+            drawing.closed = closed;
+        }
+        if let Some(lbl) = style.label {
             drawing.label = Some(lbl);
         }
-        if let Some(txt) = text {
+        if let Some(txt) = style.text {
             drawing.text = Some(txt);
         }
-        if let Some(grp) = group {
+        if let Some(grp) = style.group {
             drawing.group = Some(grp);
         }
         self.chart
