@@ -12,6 +12,8 @@ pub mod chart_history;
 pub mod daily_change;
 pub mod db;
 pub mod discord_rpc;
+pub mod econ;
+pub mod econ_store;
 pub mod ffmpeg;
 pub mod flights;
 pub mod footprint;
@@ -137,6 +139,11 @@ pub enum CoreEvent {
         summary: String,
         ok: bool,
     },
+    EconUpdated(econ::EconEvent),
+    EconSeriesUpdated {
+        request: u64,
+        event: econ::EconEvent,
+    },
     Error(String),
 }
 
@@ -220,6 +227,7 @@ pub struct CoreServices {
     fallback: Arc<MarketFallback>,
     treasury: Arc<treasury::TreasuryFeed>,
     discord: Arc<discord_rpc::DiscordRpc>,
+    econ: Arc<econ::EconService>,
     events: EventSink,
 }
 
@@ -255,6 +263,7 @@ impl CoreServices {
         let fallback = Arc::new(MarketFallback::new());
         let treasury = Arc::new(treasury::TreasuryFeed::new());
         let discord = Arc::new(discord_rpc::DiscordRpc::new());
+        let econ = Arc::new(econ::EconService::new(Arc::clone(&db), &paths));
 
         Ok(Self {
             paths,
@@ -267,6 +276,7 @@ impl CoreServices {
             fallback,
             treasury,
             discord,
+            econ,
             events,
         })
     }
@@ -364,6 +374,10 @@ impl CoreServices {
         &self.discord
     }
 
+    pub fn econ(&self) -> &Arc<econ::EconService> {
+        &self.econ
+    }
+
     /// Drains all queued [`CoreEvent`] items in FIFO order.
     pub fn drain_events(&self) -> Vec<CoreEvent> {
         self.events.drain()
@@ -380,6 +394,7 @@ impl CoreServices {
         self.pia.shutdown();
         self.treasury.shutdown();
         self.discord.shutdown();
+        self.econ.shutdown();
 
         let runtime = {
             let mut guard = match self.runtime.lock() {

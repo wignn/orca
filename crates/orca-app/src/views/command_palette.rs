@@ -197,9 +197,16 @@ fn build_palette_entries(
         },
         PaletteEntry {
             badge: "VIEW".into(),
-            label: "Settings & Webhooks (F8)".into(),
+            label: "Economic Monitor (F8)".into(),
+            detail: "Energy, World Bank indicators, minerals, food and regional data".into(),
+            keywords: "f8 econ economy worldbank eia inventory nightlights".into(),
+            action: CommandPaletteAction::ExecuteCommand("ECON".into()),
+        },
+        PaletteEntry {
+            badge: "VIEW".into(),
+            label: "Settings & Webhooks (F9)".into(),
             detail: "AI provider, Alert toast/webhooks, Discord RPC, updates".into(),
-            keywords: "f8 settings config webhooks discord telegram".into(),
+            keywords: "f9 settings config webhooks discord telegram".into(),
             action: CommandPaletteAction::OpenSettings,
         },
         PaletteEntry {

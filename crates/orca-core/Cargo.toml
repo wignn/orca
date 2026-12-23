@@ -24,6 +24,7 @@ directories = { workspace = true }
 open = { workspace = true }
 pia-sdk = { workspace = true }
 tradingview-rs = { workspace = true }
+orca-econ = { path = "../orca-econ" }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }

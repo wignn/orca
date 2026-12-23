@@ -130,6 +130,7 @@ pub enum ViewId {
     SystemLog,
     Settings,
     Macro,
+    Econ,
     Research,
 }
 
@@ -141,8 +142,8 @@ pub struct ViewNavEntry {
     pub command: &'static str,
 }
 
-/// Primary `F1`–`F8` navigation items matching `src/lib/view-navigation.ts`.
-pub const VIEW_NAVIGATION: [ViewNavEntry; 8] = [
+/// Primary desktop workspace tabs, in function-key order.
+pub const VIEW_NAVIGATION: [ViewNavEntry; 9] = [
     ViewNavEntry {
         fkey: "F1",
         id: ViewId::Monitor,
@@ -187,6 +188,12 @@ pub const VIEW_NAVIGATION: [ViewNavEntry; 8] = [
     },
     ViewNavEntry {
         fkey: "F8",
+        id: ViewId::Econ,
+        label: "ECON",
+        command: "ECON",
+    },
+    ViewNavEntry {
+        fkey: "F9",
         id: ViewId::Settings,
         label: "SETTINGS",
         command: "SET",
@@ -204,6 +211,7 @@ impl ViewId {
             Self::SystemLog => "SYSTEM LOG",
             Self::Settings => "SETTINGS",
             Self::Macro => "MACRO DESK",
+            Self::Econ => "ECON",
             Self::Research => "RESEARCH",
         }
     }
@@ -218,6 +226,7 @@ impl ViewId {
             Self::SystemLog => "LOG",
             Self::Settings => "SET",
             Self::Macro => "MACRO",
+            Self::Econ => "ECON",
             Self::Research => "RESEARCH",
         }
     }
@@ -231,7 +240,8 @@ impl ViewId {
             Key::F5 => Some(Self::News),
             Key::F6 => Some(Self::SystemLog),
             Key::F7 => Some(Self::Macro),
-            Key::F8 => Some(Self::Settings),
+            Key::F8 => Some(Self::Econ),
+            Key::F9 => Some(Self::Settings),
             _ => None,
         }
     }
@@ -402,9 +412,10 @@ pub fn parse_command(raw: &str) -> CommandAction {
         "MACRO" | "CORR" | "CORRELATION" | "CAL" | "CALENDAR" | "F7" => {
             CommandAction::Navigate(ViewId::Macro)
         }
-        "SET" | "SETTINGS" | "CONFIG" | "PREF" | "F8" => {
-            CommandAction::Navigate(ViewId::Settings)
+        "ECON" | "ECONOMY" | "WORLDBANK" | "ANOMALIES" | "TIMEMACHINE" | "CONTAGION" | "F8" => {
+            CommandAction::Navigate(ViewId::Econ)
         }
+        "SET" | "SETTINGS" | "CONFIG" | "PREF" | "F9" => CommandAction::Navigate(ViewId::Settings),
         "RESEARCH" => CommandAction::Navigate(ViewId::Research),
         "DOM" | "LADDER" => CommandAction::OpenAlphaTool("dom".to_string()),
         "JOURNAL" | "JRNL" => CommandAction::OpenAlphaTool("journal".to_string()),
@@ -1342,8 +1353,26 @@ pub fn render_fkeys(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
+                let width = ui.available_width();
+                let compact = width < 1020.;
+                let keys_only = width < 775.;
                 for entry in VIEW_NAVIGATION {
                     let is_active = active_view == entry.id;
+                    let label = if keys_only && entry.id != ViewId::Econ {
+                        ""
+                    } else if compact {
+                        match entry.id {
+                            ViewId::Monitor => "MON",
+                            ViewId::Alpha => "ALPHA",
+                            ViewId::Heatmap => "HEAT",
+                            ViewId::GlobalMap => "MAP",
+                            ViewId::SystemLog => "LOG",
+                            ViewId::Settings => "SET",
+                            _ => entry.label,
+                        }
+                    } else {
+                        entry.label
+                    };
                     let key_bg = if is_active {
                         theme.on_accent()
                     } else {
@@ -1362,12 +1391,17 @@ pub fn render_fkeys(
                         key_fg,
                     );
                     let lbl_galley = ui.painter().layout_no_wrap(
-                        entry.label.to_string(),
+                        label.to_string(),
                         egui::FontId::proportional(11.0),
                         label_fg,
                     );
                     let key_box_w = key_galley.size().x + 8.0;
-                    let total_w = 4.0 + key_box_w + 6.0 + lbl_galley.size().x + 10.0;
+                    let total_w = key_box_w
+                        + if label.is_empty() {
+                            8.
+                        } else {
+                            lbl_galley.size().x + if compact { 14. } else { 20. }
+                        };
                     let total_h = 20.0;
                     let (rect, resp) =
                         ui.allocate_exact_size(egui::vec2(total_w, total_h), Sense::click());
@@ -1417,6 +1451,15 @@ pub fn render_fkeys(
                     }
                 }
 
+                if ui.available_width()
+                    < if signed_in && research_enabled {
+                        152.
+                    } else {
+                        80.
+                    }
+                {
+                    return;
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     if signed_in {
@@ -1471,6 +1514,18 @@ pub fn render_fkeys(
                                 selected = Some(FKeysAction::ToggleInspector);
                             }
 
+                            let symbol_width = ui
+                                .painter()
+                                .layout_no_wrap(
+                                    active_symbol.to_owned(),
+                                    egui::FontId::monospace(10.5),
+                                    theme.text(),
+                                )
+                                .size()
+                                .x;
+                            if ui.available_width() < symbol_width + 66. {
+                                return;
+                            }
                             Frame::NONE
                                 .fill(theme.panel())
                                 .stroke(Stroke::new(1.0, theme.line()))
@@ -1734,6 +1789,85 @@ mod tests {
     }
 
     #[test]
+    fn econ_primary_tab_is_visible_and_clickable_with_inspector_and_research() {
+        for width in [1280., 960., 820.] {
+            let ctx = egui::Context::default();
+            let theme = OrcaTheme::default();
+            theme.apply_to_egui(&ctx);
+            let frame = |events| {
+                let mut action = None;
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 60.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        action = render_fkeys(
+                            ui,
+                            &theme,
+                            ViewId::Macro,
+                            "BTCUSDT_SPOT",
+                            true,
+                            true,
+                            false,
+                        );
+                    },
+                );
+                let labels = out
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) => {
+                            Some((t.galley.text().to_owned(), t.visual_bounding_rect()))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                out.drop_without_applying_deltas();
+                (labels, action)
+            };
+            let (labels, _) = frame(vec![]);
+            let rect = |text: &str| labels.iter().find(|(s, _)| s == text).unwrap().1;
+            let econ = rect("ECON");
+            assert!(
+                econ.right() < rect("INSPECTOR").left() && econ.right() < width,
+                "{width}: {labels:?}"
+            );
+            let pos = econ.center();
+            for pressed in [true, false] {
+                let (_, action) = frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+                if !pressed {
+                    assert_eq!(action, Some(FKeysAction::SelectView(ViewId::Econ)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn econ_tab_precedes_settings_and_shortcuts_match_tab_order() {
+        for (index, key, fkey, label, view) in [
+            (6, Key::F7, "F7", "MACRO", ViewId::Macro),
+            (7, Key::F8, "F8", "ECON", ViewId::Econ),
+            (8, Key::F9, "F9", "SETTINGS", ViewId::Settings),
+        ] {
+            let tab = VIEW_NAVIGATION[index];
+            assert_eq!((tab.fkey, tab.label, tab.id), (fkey, label, view));
+            assert_eq!(ViewId::from_function_key(key), Some(view));
+            assert_eq!(parse_command(fkey), CommandAction::Navigate(view));
+            assert_eq!(parse_command(tab.command), CommandAction::Navigate(view));
+        }
+    }
+
+    #[test]
     fn world_clocks_format_utc_and_titlebar_renders_clocks_on_wide_viewport() {
         let dt = chrono::DateTime::from_timestamp(1_700_000_000, 0)
             .expect("valid timestamp")
@@ -1790,12 +1924,20 @@ mod tests {
             CommandAction::OpenAlphaTool("dom".to_string())
         );
         assert_eq!(parse_command("cmd"), CommandAction::OpenCommandPalette);
-        assert_eq!(parse_command("macro"), CommandAction::Navigate(ViewId::Macro));
-        assert_eq!(parse_command("corr"), CommandAction::Navigate(ViewId::Macro));
+        assert_eq!(
+            parse_command("macro"),
+            CommandAction::Navigate(ViewId::Macro)
+        );
+        assert_eq!(
+            parse_command("corr"),
+            CommandAction::Navigate(ViewId::Macro)
+        );
         assert_eq!(parse_command("f7"), CommandAction::Navigate(ViewId::Macro));
-        assert_eq!(parse_command("f8"), CommandAction::Navigate(ViewId::Settings));
-        assert_eq!(ViewId::from_function_key(Key::F7), Some(ViewId::Macro));
-        assert_eq!(ViewId::from_function_key(Key::F8), Some(ViewId::Settings));
+        assert_eq!(parse_command("f8"), CommandAction::Navigate(ViewId::Econ));
+        assert_eq!(
+            parse_command("f9"),
+            CommandAction::Navigate(ViewId::Settings)
+        );
     }
 
     #[test]

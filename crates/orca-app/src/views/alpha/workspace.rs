@@ -756,7 +756,7 @@ pub(crate) fn tools_rail(
         &mut bot_ui,
         theme,
         icons::SETTINGS_NUT,
-        "Terminal Settings (F8)",
+        "Terminal Settings (F9)",
         false,
         vec2(28.0, 26.0),
     )
