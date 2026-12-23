@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 orca-core = { path = "../orca-core" }
+orca-econ = { path = "../orca-econ" }
 egui = { workspace = true }
 eframe = { workspace = true }
 egui-charts = { workspace = true }

@@ -1231,6 +1231,8 @@ use super::*;
         for (key, expected_view) in [
             (Key::Num2, ViewId::Alpha),
             (Key::Num4, ViewId::GlobalMap),
+            (Key::Num8, ViewId::Econ),
+            (Key::Num9, ViewId::Settings),
             (Key::Comma, ViewId::Settings),
             (Key::Num1, ViewId::Monitor),
         ] {
@@ -1647,7 +1649,7 @@ use super::*;
         out.drop_without_applying_deltas();
         assert_eq!(app.active_view, ViewId::Macro);
 
-        // F8 switches to ViewId::Settings
+        // F8 opens the independent ECON dashboard.
         ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -1669,10 +1671,30 @@ use super::*;
             },
         )
         .drop_without_applying_deltas();
-        assert_eq!(app.active_view, ViewId::Settings);
+        assert_eq!(app.active_view, ViewId::Econ);
 
-        // Switch back to Macro for ingestion & compact viewport verification
-        app.set_active_view(ViewId::Macro);
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: Key::F9,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |_| app.handle_global_shortcuts(&ctx),
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.active_view, ViewId::Settings);
+        for alias in ["ECON", "F8", "ECONOMY", "WORLDBANK", "CONTAGION"] {
+            app.execute_command(&ctx, "CORR");
+            assert_eq!(app.active_view, ViewId::Macro);
+            app.execute_command(&ctx, alias);
+            assert_eq!(app.active_view.command(), "ECON");
+        }
+        app.execute_command(&ctx, "CORR");
 
         // Command aliases MACRO / CORR navigate to ViewId::Macro
         assert_eq!(

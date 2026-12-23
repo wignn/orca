@@ -84,6 +84,8 @@ impl OrcaApp {
         for event in self.core.drain_events() {
             match event {
                 CoreEvent::AuthChanged(profile) => {
+                    self.core.econ().set_offline(false);
+                    self.econ_desk = Default::default();
                     self.stop_alpha_replay();
                     self.auth_checked = true;
                     self.auth_busy = false;
@@ -510,7 +512,7 @@ impl OrcaApp {
                         self.alpha_ai.cancel_flag = None;
                         let hint = if should_show_agent_settings_hint(&error) {
                             format!(
-                                "[Agent Error] {error}\nVerify Base URL, Model ID, API key, and protocol in F8 > Settings."
+                                "[Agent Error] {error}\nVerify Base URL, Model ID, API key, and protocol in F9 > Settings."
                             )
                         } else {
                             format!("[Agent Error] {error}")
@@ -641,6 +643,46 @@ impl OrcaApp {
                         if ok { "INFO" } else { "WARN" },
                         format!("Alert delivery: {summary}"),
                     );
+                }
+                CoreEvent::EconSeriesUpdated { request, .. }
+                    if !self.core.econ().current_series_request(request) =>
+                {
+                    continue
+                }
+                CoreEvent::EconSeriesUpdated { event: ev, .. } | CoreEvent::EconUpdated(ev) => {
+                    use orca_core::econ::EconEvent;
+                    match ev {
+                        EconEvent::Feed(update) => {
+                            if self.core.econ().current_feed_request(update.request) {
+                                self.econ_desk.apply_feed(update);
+                            }
+                        }
+                        EconEvent::SeriesLoaded {
+                            observations,
+                            freshness,
+                            source_note,
+                            dataset_id,
+                            indicator,
+                        } => {
+                            if dataset_id != self.econ_desk.selected_dataset
+                                || indicator != self.econ_desk.selected_indicator
+                            {
+                                continue;
+                            }
+                            self.econ_desk.apply_series_update(
+                                observations,
+                                freshness,
+                                source_note,
+                            );
+                        }
+                        EconEvent::ProvidersLoaded(providers) => {
+                            self.econ_desk.providers = providers;
+                        }
+                        EconEvent::DatasetsLoaded(_) => {}
+                        EconEvent::SyncError { message, .. } => {
+                            self.econ_desk.status_note = message;
+                        }
+                    }
                 }
             }
         }

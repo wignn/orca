@@ -322,7 +322,7 @@ impl OrcaApp {
                             direction_label: "TEST".to_string(),
                             target_desc: "Channel verification".to_string(),
                             triggered_price: price,
-                            note: Some("Sent from F8 Settings Diagnostics".to_string()),
+                            note: Some("Sent from F9 Settings Diagnostics".to_string()),
                             timestamp_iso: Utc::now().to_rfc3339(),
                         };
                         let events = self.core.event_sink();
@@ -352,6 +352,7 @@ impl OrcaApp {
             ViewId::SystemLog => self.render_log_view(ui),
             ViewId::Settings => self.render_settings_view(ui, ctx),
             ViewId::Macro => self.render_macro_desk_view(ui),
+            ViewId::Econ => self.render_econ_view(ui),
             ViewId::Research => self.render_research_view(ui),
         }
     }
@@ -439,6 +440,85 @@ impl OrcaApp {
                     if self.auth.is_some() && !self.offline_preview && !cfg!(test) {
                         self.spawn_calendar_fetch();
                     }
+                }
+            }
+        }
+    }
+
+    fn render_econ_view(&mut self, ui: &mut egui::Ui) {
+        use crate::views::econ::{render_econ_intelligence_view, EconDeskAction};
+        let offline_preview = self.auth.is_none() || self.offline_preview;
+        if self.econ_desk.preview != offline_preview {
+            self.econ_desk.preview = offline_preview;
+            self.econ_desk.initialized = false;
+        }
+        for econ_act in render_econ_intelligence_view(ui, &self.theme, &mut self.econ_desk) {
+            let econ = Arc::clone(self.core.econ());
+            let scope = orca_core::econ_store::account_scope_for_email(
+                self.auth.as_ref().and_then(|p| p.email.as_deref()),
+            );
+            let online = !offline_preview && !cfg!(test) && !self.econ_desk.offline_mode;
+            let base = econ.base_url();
+            self.econ_desk.backend_url = base.clone();
+            match econ_act {
+                EconDeskAction::RefreshFeeds => {
+                    let request = econ.begin_feed_refresh();
+                    let sink = self.core.event_sink();
+                    self.core.spawn(async move {
+                        econ.refresh_feeds(request, base, scope, online, sink).await;
+                    });
+                }
+                EconDeskAction::LoadLocal {
+                    dataset_id,
+                    countries,
+                    indicator,
+                } => {
+                    let request = econ.begin_series_request();
+                    let sink = self.core.event_sink();
+                    self.core.spawn(async move {
+                        if let Ok(event) = econ.read_local_series(
+                            &scope,
+                            &dataset_id,
+                            &countries,
+                            (!indicator.is_empty()).then_some(indicator.as_str()),
+                        ) {
+                            sink.emit(CoreEvent::EconSeriesUpdated { request, event });
+                        }
+                        if online && econ.current_series_request(request) {
+                            let event = econ
+                                .sync_series(
+                                    base, scope, dataset_id, countries, indicator, false, request,
+                                )
+                                .await;
+                            sink.emit(CoreEvent::EconSeriesUpdated { request, event });
+                        }
+                    });
+                }
+                EconDeskAction::SyncRemote {
+                    dataset_id,
+                    countries,
+                    indicator,
+                    force_full,
+                } => {
+                    if online {
+                        let sink = self.core.event_sink();
+                        let request = econ.begin_series_request();
+                        self.core.spawn(async move {
+                            let event = econ
+                                .sync_series(
+                                    base, scope, dataset_id, countries, indicator, force_full,
+                                    request,
+                                )
+                                .await;
+                            sink.emit(CoreEvent::EconSeriesUpdated { request, event });
+                        });
+                    }
+                }
+                EconDeskAction::TogglePin { dataset_id, pinned } => {
+                    let _ = econ.toggle_pin(&dataset_id, pinned);
+                }
+                EconDeskAction::SetOffline(off) => {
+                    econ.set_offline(off);
                 }
             }
         }

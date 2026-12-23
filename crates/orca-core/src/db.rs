@@ -590,6 +590,14 @@ impl Database {
         Ok(())
     }
 
+    pub(crate) fn with_conn<F, R>(&self, f: F) -> Result<R, String>
+    where
+        F: FnOnce(&mut Connection) -> Result<R, String>,
+    {
+        let mut conn = self.lock_conn()?;
+        f(&mut conn)
+    }
+
     fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>, String> {
         self.conn
             .lock()
@@ -680,6 +688,9 @@ fn run_migrations(conn: &mut Connection) -> Result<(), String> {
     }
     if current_version < 7 {
         migrate_v7(conn)?;
+    }
+    if current_version < 8 {
+        migrate_v8(conn)?;
     }
 
     Ok(())
@@ -1153,6 +1164,99 @@ fn migrate_v7(conn: &mut Connection) -> Result<(), String> {
         .map_err(|e| format!("failed to commit v7 migration: {e}"))
 }
 
+fn migrate_v8(conn: &mut Connection) -> Result<(), String> {
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("failed to start v8 migration transaction: {e}"))?;
+
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS econ_datasets (
+            account_scope TEXT NOT NULL DEFAULT 'public',
+            dataset_id TEXT NOT NULL,
+            provider_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            schema_version INTEGER NOT NULL DEFAULT 1,
+            dataset_version INTEGER NOT NULL DEFAULT 0,
+            latest_seq INTEGER NOT NULL DEFAULT 0,
+            observation_count INTEGER NOT NULL DEFAULT 0,
+            checksum_sha256 TEXT NOT NULL DEFAULT '',
+            frequency TEXT NOT NULL,
+            license_name TEXT NOT NULL,
+            attribution_text TEXT NOT NULL,
+            delay_disclosure TEXT NOT NULL,
+            last_modified_at TEXT,
+            size_bytes INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (account_scope, dataset_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS econ_observations (
+            account_scope TEXT NOT NULL DEFAULT 'public',
+            obs_id TEXT NOT NULL,
+            dataset_id TEXT NOT NULL,
+            country_iso3 TEXT NOT NULL,
+            region_code TEXT,
+            indicator_code TEXT NOT NULL,
+            observation_date TEXT NOT NULL,
+            publication_date TEXT,
+            revision_date TEXT,
+            value REAL,
+            currency TEXT,
+            unit TEXT NOT NULL,
+            frequency TEXT NOT NULL,
+            seasonal_adjustment TEXT NOT NULL,
+            quality TEXT NOT NULL,
+            source_attribution TEXT NOT NULL,
+            dataset_version INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (account_scope, obs_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_econ_obs_lookup
+            ON econ_observations (account_scope, dataset_id, indicator_code, country_iso3, observation_date);
+        CREATE INDEX IF NOT EXISTS idx_econ_obs_pubdate
+            ON econ_observations (account_scope, publication_date);
+
+        CREATE TABLE IF NOT EXISTS econ_revisions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_scope TEXT NOT NULL DEFAULT 'public',
+            obs_id TEXT NOT NULL,
+            dataset_id TEXT NOT NULL,
+            previous_value REAL,
+            new_value REAL,
+            revised_at TEXT NOT NULL,
+            previous_version INTEGER NOT NULL,
+            new_version INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS econ_sync_meta (
+            account_scope TEXT NOT NULL DEFAULT 'public',
+            dataset_id TEXT NOT NULL,
+            local_version INTEGER NOT NULL DEFAULT 0,
+            local_seq INTEGER NOT NULL DEFAULT 0,
+            last_synced_at TEXT,
+            pinned INTEGER NOT NULL DEFAULT 0,
+            checksum_sha256 TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (account_scope, dataset_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS econ_blobs (
+            account_scope TEXT NOT NULL DEFAULT 'public',
+            blob_key TEXT NOT NULL,
+            codec INTEGER NOT NULL DEFAULT 0,
+            payload BLOB NOT NULL,
+            checksum_sha256 TEXT NOT NULL,
+            uncompressed_bytes INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (account_scope, blob_key)
+        );",
+    )
+    .map_err(|e| format!("failed to execute v8 economic intelligence migration: {e}"))?;
+
+    set_schema_version(&tx, 8)?;
+    tx.commit()
+        .map_err(|e| format!("failed to commit v8 migration: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1181,12 +1285,12 @@ mod tests {
     }
 
     #[test]
-    fn fresh_db_creates_all_11_tables_and_reaches_schema_version_7() {
+    fn fresh_db_creates_all_16_tables_and_reaches_schema_version_8() {
         let dir = TempDirGuard::new("orca-db-fresh");
         let paths = dir.paths();
         let db = Database::open_isolated(&paths).expect("open_isolated should succeed");
 
-        assert_eq!(db.schema_version().expect("schema_version"), 7);
+        assert_eq!(db.schema_version().expect("schema_version"), 8);
 
         let tables = db.list_tables().expect("list_tables");
         let expected_tables = [
@@ -1195,6 +1299,11 @@ mod tests {
             "chart_layouts",
             "chart_settings",
             "drawings",
+            "econ_blobs",
+            "econ_datasets",
+            "econ_observations",
+            "econ_revisions",
+            "econ_sync_meta",
             "indicators",
             "market_memory_episodes",
             "paper_accounts",
@@ -1208,7 +1317,11 @@ mod tests {
                 "missing table {table} in {tables:?}"
             );
         }
-        assert_eq!(tables.len(), 11, "expected exactly 11 tables, got {tables:?}");
+        assert_eq!(
+            tables.len(),
+            16,
+            "expected exactly 16 tables, got {tables:?}"
+        );
 
         let conn = db.conn.lock().expect("lock db");
         let (wl_name, wl_symbols): (String, String) = conn
@@ -1266,7 +1379,7 @@ mod tests {
             std::fs::read(paths.legacy_db_path()).expect("read legacy db bytes before");
 
         let db = Database::open_isolated(&paths).expect("open_isolated should succeed");
-        assert_eq!(db.schema_version().expect("schema_version"), 7);
+        assert_eq!(db.schema_version().expect("schema_version"), 8);
         assert_eq!(
             db.get_setting("legacy_pref").expect("get legacy_pref"),
             Some("\"enabled\"".to_string())
@@ -1305,7 +1418,7 @@ mod tests {
 
         let db = Database::open_isolated(&paths)
             .expect("open_isolated should recover cleanly from corrupt legacy header");
-        assert_eq!(db.schema_version().expect("schema_version"), 7);
+        assert_eq!(db.schema_version().expect("schema_version"), 8);
         assert_eq!(
             std::fs::read(paths.legacy_db_path()).expect("read legacy db"),
             bad_bytes,
@@ -1323,7 +1436,7 @@ mod tests {
 
         let db2 = Database::open_isolated(&paths2)
             .expect("open_isolated should recover cleanly when quick_check fails");
-        assert_eq!(db2.schema_version().expect("schema_version"), 7);
+        assert_eq!(db2.schema_version().expect("schema_version"), 8);
         assert_eq!(
             std::fs::read(paths2.legacy_db_path()).expect("read corrupt-body legacy db"),
             fake_sqlite,
@@ -1388,9 +1501,11 @@ mod tests {
             .unwrap();
         }
 
-        let db = Database::open_at(&v5_path).expect("upgrade v5 -> v7");
-        assert_eq!(db.schema_version().expect("schema_version"), 7);
-        assert_eq!(db.list_tables().expect("tables").len(), 11);
+        let db = Database::open_at(&v5_path).expect("upgrade v5 -> v8");
+        assert_eq!(db.schema_version().expect("schema_version"), 8);
+        let tables = db.list_tables().expect("tables");
+        assert_eq!(tables.len(), 16);
+        assert!(tables.iter().any(|t| t == "econ_blobs"));
 
         let migrated = db
             .migrate_legacy_kline_drawings_for_symbol("btcusdt_perp")
@@ -1427,7 +1542,7 @@ mod tests {
     fn db_crud_roundtrips_drawings_indicators_alerts_paper_account_and_layouts() {
         let dir = TempDirGuard::new("orca-db-crud");
         let db = Database::open_isolated(&dir.paths()).expect("open isolated");
-        assert_eq!(db.schema_version().expect("v7"), 7);
+        assert_eq!(db.schema_version().expect("v8"), 8);
 
         db.save_egui_drawings_json("BTCUSDT_PERP", r#"{"drawings":[1]}"#)
             .expect("save drawings");
