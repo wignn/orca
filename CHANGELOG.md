@@ -4,6 +4,16 @@ Changes to ORCA Enterprise Terminal are recorded here. Version numbers follow
 semantic versioning. An unreleased entry does not indicate a published installer
 or an available automatic update.
 
+## [3.4.7] - 2026-12-23
+
+### Added
+
+- **econ:** add desktop Economic Monitor on F8 and move Settings to F9 (v3.4.7) (`ad89282`)
+
+### Changed
+
+- Merge pull request #1 from wignn/feat/desktop-econ-sync (`b73300c`)
+
 ## [3.4.5] - 2026-12-22
 
 ### Fixed
